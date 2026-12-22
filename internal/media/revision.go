@@ -88,13 +88,13 @@ func checkRevision(old Record) error {
 // The digest is used only for equality; the writer preserves the original
 // picture in the container until a replacement is explicitly requested.
 func (r *Record) CompactArtwork() {
-	if len(r.Cover) > 128<<10 {
+	if len(r.Cover) > 0 {
 		r.artDigest = sha256.Sum256(r.Cover)
 		r.Cover = nil
 	}
 }
 func (r Record) SameCover(b []byte) bool {
-	if r.artDigest != [32]byte{} {
+	if len(r.Cover) == 0 && r.HasCover && r.artDigest != [32]byte{} {
 		return sha256.Sum256(b) == r.artDigest
 	}
 	return bytes.Equal(r.Cover, b)

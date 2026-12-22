@@ -9,6 +9,7 @@ import (
 	"meikotag/internal/media"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -251,5 +252,57 @@ func TestConcurrentPreviewDraftAndRestart(t *testing.T) {
 	}
 	if saved, e := db.LastBatch(t.Context()); e != nil || saved != r.BatchStats {
 		t.Fatal("preview erased prior report", e)
+	}
+}
+func TestStopFromStatusAndContinueAfterReopening(t *testing.T) {
+	path, _ := sampleJob(t, 7)
+	open := func(c *simulatedCatalog) (*App, *ui.Tester) {
+		db, err := library.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := New(db, nil)
+		a.online = c
+		tt := ui.NewTester(a.View, 1130, 720)
+		eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.querying.Peek() && a.ids.Peek().Len() == 7 })
+		tt.Advance(time.Second)
+		return a, tt
+	}
+	first := &simulatedCatalog{Client: match.NewClient(), first: "Song2", gate: make(chan struct{})}
+	a, tt := open(first)
+	a.c.Post(func() { a.toggleAll() })
+	tt.Frame()
+	tt.Advance(time.Second)
+	clickControl(t, tt, "批量补全")
+	tt.Advance(time.Second)
+	if !tt.Checked("跳过已补全") || a.parallel.Peek() != 4 {
+		t.Fatal("new jobs should skip completed tracks and use four workers")
+	}
+	clickControl(t, tt, "仅歌词")
+	clickControl(t, tt, "确认写入")
+	eventually(t, tt, func() bool { return strings.Contains(a.status.Peek(), "已写入 1") })
+	clickControl(t, tt, "停止")
+	eventually(t, tt, func() bool { return a.report.Peek() != nil && !a.writing.Peek() })
+	if r := a.report.Peek(); r.Written != 1 || r.Done != 1 || r.Total != 7 || first.peak.Load() < 2 {
+		t.Fatal(r, first.peak.Load())
+	}
+	tt.Close()
+	a.db.Close()
+	next := &simulatedCatalog{Client: match.NewClient()}
+	a, tt = open(next)
+	defer a.db.Close()
+	defer tt.Close()
+	a.c.Post(a.reopenReport)
+	eventually(t, tt, func() bool { return a.report.Peek() != nil })
+	tt.Advance(time.Second)
+	clickControl(t, tt, "继续未完成项")
+	tt.Advance(time.Second)
+	if a.prompt.Peek() == nil {
+		t.Fatal("missing review")
+	}
+	clickControl(t, tt, "继续未完成项")
+	eventually(t, tt, func() bool { return a.report.Peek() != nil && a.report.Peek().Done == 7 })
+	if slices.Contains(next.seen, "Song2") || len(next.seen) != 6 || a.report.Peek().Written != 7 {
+		t.Fatal(next.seen, a.report.Peek())
 	}
 }

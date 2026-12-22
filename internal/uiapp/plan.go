@@ -196,7 +196,13 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 	if o.batch != nil && o.batch.source == webSource && o.batch.scope != "" && !o.batch.drafts {
 		return a.onlinePlan(ctx, p)
 	}
-	files := make([]media.Record, len(o.ids))
+	ctx, closeDB := library.EchoSession(ctx)
+	defer closeDB()
+	var files []media.Record
+	if len(o.tracks) > 0 || o.mode == numberMode {
+		files = make([]media.Record, len(o.ids))
+	}
+	var page map[int64]media.Summary
 	art := make(map[string]organize.Artwork)
 	artErrors := make(map[string]error)
 	dests := map[string]int{}
@@ -217,15 +223,27 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			if row.before, err = a.readDraft(ctx, id); err != nil {
 				return nil, err
 			}
+			budget -= len(row.before.patch.Cover) + int(payloadSize(row.before.patch.Tags))
+			if budget < 0 {
+				return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
+			}
 		}
 		row.original.ID = id
-		t, e := a.db.Track(id)
-		if e != nil {
-			row.problem = e.Error()
+		if i%128 == 0 {
+			page, err = a.db.Page(ctx, o.ids[i:min(i+128, len(o.ids))])
+			if err != nil {
+				return nil, err
+			}
+		}
+		t, ok := page[id]
+		if !ok {
+			row.problem = "已移出曲库"
 			continue
 		}
 		row.original.Summary = t
-		files[i].Summary = t
+		if files != nil {
+			files[i].Summary = t
+		}
 		r, e := media.Read(t.Path)
 		if e != nil {
 			row.problem = e.Error()
@@ -254,7 +272,9 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		row.original = r
 		row.original.CompactArtwork()
 		local := row.local()
-		files[i] = local
+		if files != nil {
+			files[i] = local
+		}
 		if o.mode == saveMode {
 			local = r
 		}
@@ -328,8 +348,10 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 				row.note = "已有草稿，已跳过"
 				continue
 			}
-			row.proposal, row.note, e = a.batchPatch(ctx, local, *o.batch)
-			if !o.batch.drafts {
+			if o.batch.drafts {
+				row.proposal = row.before.patch
+			} else {
+				row.proposal, row.note, e = a.batchPatch(ctx, local, *o.batch)
 				budget -= len(row.proposal.Cover)
 				for _, vs := range row.proposal.Tags {
 					for _, v := range vs {
@@ -425,23 +447,4 @@ func (a *App) acceptPlan(p *reviewPlan) {
 		a.refreshDrafts(next)
 		a.c.Toast(fmt.Sprintf("已暂存 %d 首歌曲，Ctrl+Z 可撤销", len(next)))
 	}
-}
-
-func (a *App) orderedSelection() []int64 {
-	ids := a.selectedIDs()
-	if len(ids) < 2 || a.selectAll.Peek() {
-		return ids
-	}
-	selected := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
-	order := a.ids.Peek()
-	ids = ids[:0]
-	for i := 0; i < order.Len(); i++ {
-		if id := order.At(i); selected[id] {
-			ids = append(ids, id)
-		}
-	}
-	return slices.Clip(ids)
 }

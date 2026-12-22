@@ -37,17 +37,8 @@ func (a *App) toggleAll() {
 	a.selectAll.Set(next)
 }
 func (a *App) selectedIDs() []int64 {
-	if a.selectAll.Peek() {
-		if a.checked.PeekLen() == 0 {
-			return a.ids.Peek().All()
-		}
-		return slices.DeleteFunc(a.ids.Peek().All(), a.checked.PeekHas)
-	}
-	ids := a.checked.PeekKeys()
-	if len(ids) == 0 && !a.multi.Peek() && a.active.Peek() != 0 {
-		return []int64{a.active.Peek()}
-	}
-	return ids
+	selection := a.selectedSet()
+	return slices.AppendSeq(make([]int64, 0, selection.n), selection.ids)
 }
 func (a *App) toggleRow(id int64, i int) {
 	a.checkTrack(id, i, a.c.Modifiers())

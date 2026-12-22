@@ -96,8 +96,9 @@ type trackSet struct {
 	ids iter.Seq[int64]
 }
 
-func sliceSet(ids []int64) trackSet { return trackSet{len(ids), slices.Values(ids)} }
-func (a *App) selectedSet() trackSet {
+func sliceSet(ids []int64) trackSet  { return trackSet{len(ids), slices.Values(ids)} }
+func (a *App) selectedSet() trackSet { return a.selectionSnapshot(false) }
+func (a *App) selectionSnapshot(inDisplayOrder bool) trackSet {
 	order, all := a.ids.Peek(), a.selectAll.Peek()
 	n := a.checked.PeekLen()
 	if n == 0 {
@@ -114,8 +115,21 @@ func (a *App) selectedSet() trackSet {
 		v := *b
 		frozen.blocks[page] = &v
 	}
-	if !all {
+	if !all && (!inDisplayOrder || n == 1) {
 		return trackSet{n, frozen.keys}
+	}
+	if !all {
+		return trackSet{n, func(yield func(int64) bool) {
+			remaining := n
+			for id := range order.Range(0, order.Len()) {
+				if frozen.PeekHas(id) {
+					remaining--
+					if !yield(id) || remaining == 0 {
+						return
+					}
+				}
+			}
+		}}
 	}
 	return trackSet{max(0, order.Len()-n), func(yield func(int64) bool) {
 		for id := range order.Range(0, order.Len()) {

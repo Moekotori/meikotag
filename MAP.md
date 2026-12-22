@@ -9,12 +9,14 @@
 | 包 | 主要入口与职责 | 允许依赖 |
 | --- | --- | --- |
 | [uiapp](internal/uiapp/) | `app.go`、`workspace.go` 组织界面，`plan.go` 构建预览，`history.go` 管理草稿历史，`edit.go`、`batch.go` 编排保存任务，`playback.go` 控制试听 | artwork、audition、echo、library、lyrics、match、media、organize |
-| [audition](internal/audition/) | `open.go` 将按需解码器接到 MyGo 试听播放器。`packets.go` 处理 Ogg 与 Matroska 的音频包，复用 MyGo 的 FLAC、AAC 接口，使用 Pion 补足 Opus 解码。文件读写端无需依赖播放器或窗口 | media |
+| [audition](internal/audition/) | `open.go` 将按需解码器接到 MyGo 试听播放器。`packets.go` 处理 Ogg 与 Matroska 的音频包，复用 MyGo 的 FLAC、AAC 接口，使用 Pion 补足 Opus 解码。由 `record.go` 选择内置解码、DSD 或外部解码 | media、dsd、preview |
+| [dsd](internal/dsd/) | `decoder.go` 读取 DSD 位流，按需降采样并定位 | 无 |
+| [preview](internal/preview/) | `stream.go` 调用可选的外部 FFmpeg 进行本地流式解码，随试听结束释放进程 | 无 |
 | [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调本地文件更名和索引更新，`order.go` 管理结果顺序，`report.go` 记录批次结果 | echo、media |
 | [echo](internal/echo/) | `catalog.go`、`detail.go` 读取 ECHO 源库，`table.go` 转换标签表 | lyrics、media |
 | [match](internal/match/) | `client.go`、`additional.go` 请求各来源，`search.go` 补搜与重试，`album.go` 查询整专，`score.go` 评分，`routing.go`、`resolve.go` 生成候选变更 | media |
 | [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件 | lyrics、match、media |
-| [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复。`caf.go`、`matroska*.go`、`mobile_audio.go` 处理容器，`pcm.go`、`ogg_audio.go`、`matroska_audio.go` 提供可定位的音频读取接口，`adts.go` 统计 AAC 帧 | 无 |
+| [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复。`caf.go`、`matroska*.go`、`mobile_audio.go` 处理容器，`pcm.go`、`ogg_audio.go`、`matroska_audio.go` 提供可定位的音频读取接口，`adts.go` 统计 AAC 帧。`disc.go` 和 `sidecar.go` 处理整碟与独立标签 | dsd |
 | [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对同名分轨，`midi.go` 只读提取。格式解析汇入 `sheet.go` 的行与词，`timing.go` 调度偏移与转换，`sheet_output.go`、`extra_output.go`、`portable_output.go` 生成目标格式 | 无 |
 | [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现 | 无 |
 
@@ -30,12 +32,14 @@
 | 要改的行为 | 从这里追踪 |
 | --- | --- |
 | 单曲打开、目录扫描 | `uiapp/app.go` → `library/scan.go` 的 `OpenForEdit` → 单曲优先用 `media.Read`，其余交给 `Scan` 按需调用 `media.Probe` → 索引 |
-| 单曲、批量保存 | [edit.go](internal/uiapp/edit.go) 的 `save` 或 [batch.go](internal/uiapp/batch.go) 的 `process` → `CheckEcho` → `media.Save` → `Store.RecordSave` |
+| 单曲、批量保存 | [edit.go](internal/uiapp/edit.go) 的 `save` 或 [batch.go](internal/uiapp/batch.go) 的 `process` → `CheckEcho` → `media.SaveGuarded` → `Store.RecordFill`，已保存的摘要、备份版本和补全标记在同一事务中更新 |
+| 批量补全与恢复 | `uiapp/selection.go` 固定选择，`library/queue.go` 分段排队和持久化每项结果。`uiapp/job.go` 调度受限并发，`plan_online.go` 按原顺序收集预览。两条路径共享 `job.readFile` 和 `App.propose`。`match/detail_batch.go` 合并可共用的详情请求 |
+| 草稿与表格 | `uiapp/recovery.go` 合并草稿写入，`library/drafts.go` 负责暂存，`uiapp/conflict.go` 逐项选择冲突值。`uiapp/table.go` 校验多份 ECHO 表格，`export_parts.go` 暂存导出分卷 |
 | 整理与导入 | `uiapp/organizer.go` 获取按屏幕顺序排列的选区，`organize` 独立处理剪贴板、文件命名规则、专辑配对和编号。这些操作需要跨多首曲目核对，单首候选评分无法保证一对一分配。`uiapp/plan.go` 生成差异，`plan_view.go` 核对后按组暂存。 |
 | 表格编辑与撤销 | `uiapp/cell.go` 从实际标签初始化输入，`history.go` 按组发布不可变草稿快照。保存或移除曲目后从历史中剔除对应 ID，部分失败不清除其他文件的草稿。 |
 | 多来源补全 | `uiapp/online.go` 和 `sources.go` 保存每个字段的显式选择。批量按类别指定来源时，由 `match/routing.go` 检查每个候选和跨来源录音的一致性。 |
 | 模板重命名 | `organize/template.go` 仅生成同目录文件名。由 `library/rename.go` 校验文件身份与关联，独占移动音频和现有备份，并在同一 SQLite 事务中更新路径、搜索文档与恢复记录。提交失败尝试回退，重命名不改写音频内容。 |
-| 恢复原文件 | `uiapp/edit.go` 的 `undo` → `media.Restore` → `Store.RecordSave` 刷新摘要与恢复记录 |
+| 恢复原文件 | `uiapp/edit.go` 的 `undo` → `media.RestoreGuarded` → `Store.RecordSave` 刷新摘要与恢复记录 |
 | 歌词导入、导出 | `lyrics.FindSidecars` 与 `uiapp/offline.go` 校验分轨，详细编辑和批量导入共用配对逻辑。单曲由 `lyrics.ExportTrack` 合并已对齐的轨道，工作台显式导出使用 `Sheet.Render` 和 `lyrics.Export`。整理导出见 `organize/files.go`，名称共用 `lyrics.Suffix`，内嵌歌词走音频保存流程 |
 | 音频与附件保存 | Matroska 只移动标签与附件，保留音频块偏移并修正索引。各格式统一交给 `media.Save` 回读校验、备份和替换。Windows 替换与恢复遇到文件短暂占用时最多重试三次，重试前核对两端状态 |
 | 检索与列表 | `uiapp/catalog.go` 处理搜索、多选和焦点 → `library/store.go`、`order.go` 查询并组织编号 → `uiapp/cache.go`、`track_row.go` 按需显示 |

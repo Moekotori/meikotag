@@ -21,4 +21,4 @@ go-taglib 的 LGPL 许可文本见 `licenses/go.senan.xyz-taglib-LICENSE.txt`。
 
 联网功能调用网易云音乐、[LRCLIB](https://lrclib.net/docs)、[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API)、[Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API) 和 [iTunes Search](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/) 的查询服务。歌曲、封面及歌词归相应权利人所有。使用、展示或分发查询内容时请遵守适用条款。
 
-欢迎页使用本项目生成的海边列车插图。成品未附带音乐、用户曲库、测试封面或外部播放器。FFmpeg 仅用于开发机上的可选互操作检查。
+欢迎页使用本项目生成的海边列车插图。成品未附带音乐、用户曲库、测试封面或外部播放器。开发机可用 FFmpeg 进行互操作检查。需要额外解码器时，可调用用户另行安装的 FFmpeg 试听本地音频。发布包不含 FFmpeg。

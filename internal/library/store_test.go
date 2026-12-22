@@ -119,4 +119,28 @@ func TestMillion(t *testing.T) {
 		t.Fatal("draft query", err, drafts.IDs.Len())
 	}
 	t.Logf("three drafts sorted by title %v", time.Since(start))
+	start = time.Now()
+	job, e := s.PrepareBatch(ctx, results.IDs.Len(), results.IDs.Range(0, results.IDs.Len()), "{}")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Logf("paged staging for 1M files %v", time.Since(start))
+	start = time.Now()
+	head, e := s.WorkPage(ctx, job.Started, 0, AnyState, "test")
+	if e != nil || len(head) != 128 || head[0].ID != 1 {
+		t.Fatal(e, len(head))
+	}
+	tail, e := s.WorkPage(ctx, job.Started, 999_904, AnyState, "test")
+	if e != nil || len(tail) != 96 || tail[95].ID != 1000000 {
+		t.Fatal(e, len(tail))
+	}
+	job.Done, job.Written = 1, 1
+	if e = s.Checkpoint(ctx, job, AnyState, []QueueResult{{Seq: head[2].Seq, Outcome: Outcome{ID: head[2].ID, State: Written}}}); e != nil {
+		t.Fatal(e)
+	}
+	resumed, e := s.WorkPage(ctx, job.Started, 0, AnyState, "test")
+	if e != nil || len(resumed) != 128 || resumed[2].ID != 4 || resumed[0].ID != 1 {
+		t.Fatal("out-of-order resume", e)
+	}
+	t.Logf("head, tail, checkpoint and resume %v", time.Since(start))
 }
