@@ -20,6 +20,7 @@ type Query struct {
 	FromName                   bool
 }
 type Candidate struct {
+	NumericID  string
 	Source, ID string
 	Query
 	Tags                                          media.Tags
@@ -90,6 +91,9 @@ func variant(a, b string) bool {
 	}
 	return false
 }
+
+// VersionConflict is shared with the album matcher.
+func VersionConflict(a, b string) bool { return variant(a, b) }
 
 // Normalized edit distance, in one working row. Limit input from third-party
 // responses so a corrupt tag cannot cause quadratic work on megabytes of text.

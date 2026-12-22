@@ -157,7 +157,7 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 	}
 	defer src.Close()
 	var parts []splice
-	native := isChunked(old.Format) || old.nativeMP3 || old.Format == "TAK" || old.flac || old.oggFLAC
+	native := isChunked(old.Format) || matroska(old.Format) || old.nativeMP3 || old.Format == "TAK" || old.Format == "CAF" || old.flac || old.oggFLAC
 	switch {
 	case old.oggFLAC:
 		// Written as a packet stream below.
@@ -165,6 +165,10 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 		parts, err = flacChanges(src, old, p)
 	case old.Format == "TAK":
 		parts, err = takChanges(src, old, p)
+	case old.Format == "CAF":
+		parts, err = cafChanges(src, old, p)
+	case matroska(old.Format):
+		parts, err = mkChanges(src, old, p)
 	case native:
 		r := Record{Summary: Summary{Path: path, Format: old.Format, Stamp: old.Stamp}, Tags: make(Tags)}
 		l := layout{src: src, r: &r, full: true}

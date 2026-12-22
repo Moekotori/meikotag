@@ -44,11 +44,8 @@ func FindSidecars(ctx context.Context, path string) []string {
 			break
 		}
 	}
-	var files []string
-	for _, suffix := range sidecarExtensions {
-		if base := found[suffix]; base != "" {
-			files = append(files, filepath.Join(filepath.Dir(path), base))
-		}
+	if ctx.Err() != nil {
+		return nil
 	}
-	return files
+	return sidecarMatches(path, found)
 }

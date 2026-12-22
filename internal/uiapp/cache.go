@@ -162,6 +162,10 @@ func (c *artCache) showActive(e *editor) {
 	key := artKey{e.record.Path, e.record.Stamp}
 	original := !e.patch.ChangeCover
 	data := e.art()
+	if e.externalArt() {
+		data = e.external.Data
+		original = false
+	}
 	if len(data) == 0 {
 		e.cover.Set(nil)
 		return

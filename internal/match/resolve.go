@@ -104,9 +104,10 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
-	Candidate Candidate
-	Cover     []byte
-	Problems  []string
+	WordSource string
+	Candidate  Candidate
+	Cover      []byte
+	Problems   []string
 }
 
 // Resolve only the scope that the user requested. No artwork is downloaded
@@ -114,6 +115,11 @@ type Resolved struct {
 func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Resolved {
 	cand.Tags = cand.Tags.Copy()
 	r := Resolved{}
+	if cand.Source == QQ && (scope == OnlyLyrics || scope == All) {
+		if e := c.qqLyrics(ctx, &cand); e != nil {
+			r.Problems = append(r.Problems, e.Error())
+		}
+	}
 	if cand.Source == NetEase {
 		if scope != OnlyLyrics {
 			if e := c.detail(ctx, &cand); e != nil {

@@ -61,14 +61,8 @@ func jsonLines(kind, text string) []echoLyric {
 		return nil
 	}
 	var doc struct {
-		Events []struct {
-			TStartMs, DDurationMs int64
-			Segs                  []struct {
-				Utf8      string
-				TOffsetMs int64
-			}
-		}
-		Body []struct {
+		Events []captionEvent
+		Body   []struct {
 			From, To float64
 			Content  string
 		}

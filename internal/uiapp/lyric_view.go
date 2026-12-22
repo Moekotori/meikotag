@@ -14,14 +14,15 @@ import (
 )
 
 func (d *lyricDesk) view() {
+	d.matches = ui.NewMemoFunc(d.matchRows, slices.Equal[[]int])
 	d.top()
 	ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
-		ui.Column().Style(grow, s.Padding(0, 19, 0, 20)).Children(func() {
+		ui.Column().Style(grow,d.a.wallFill(wallPage,paper), s.Padding(0, 19, 0, 20)).Children(func() {
 			d.searchBar()
 			d.rows()
 			d.timeline()
 		})
-		ui.Column().Style(s.Width(s.Percent(35)), s.MinWidth(398), s.MaxWidth(620), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line)).Children(func() {
+		ui.Column().Style(s.Width(s.Percent(35)), s.MinWidth(398), s.MaxWidth(620), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), d.a.wallFill(wallSidebar,paper),d.a.wallBorder()).Children(func() {
 			d.side()
 		})
 	})
@@ -30,7 +31,7 @@ func (d *lyricDesk) view() {
 	ui.Dialog(d.adjust, d.adjustDialog)
 	ui.DialogFor(d.importing, d.importDialog)
 	ui.Dialog(d.sourceOpen, d.sourceDialog)
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() { d.choose(lyrics.Main) })
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() { d.choose(lyrics.Main, "") })
 	if d.file == nil && d.main() {
 		ui.Shortcut(ui.Cmd, ui.KeyM, func() { d.a.startMatch(match.OnlyLyrics) })
 	}
@@ -38,17 +39,23 @@ func (d *lyricDesk) view() {
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, func() { d.stamp(true) })
 	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { d.history(false) })
 	ui.Shortcut(ui.Cmd, ui.KeyY, func() { d.history(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { d.selectRow(d.current.Peek()+1, true, true) })
-	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { d.selectRow(d.current.Peek()-1, true, true) })
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-		if d.searchInput.Valid() {
-			d.searchInput.Focus()
-		}
-	})
+	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { d.follow.Set(false); d.selectRow(d.current.Peek()+1, true, true) })
+	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { d.follow.Set(false); d.selectRow(d.current.Peek()-1, true, true) })
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(d.searchInput, d.search) })
+	ui.Shortcut(0, ui.KeyF3, func() { d.find(1) })
+	ui.Shortcut(ui.Shift, ui.KeyF3, func() { d.find(-1) })
+	ui.Shortcut(ui.Alt, ui.KeyLeft, func() { d.nudge(-10, true) })
+	ui.Shortcut(ui.Alt, ui.KeyRight, func() { d.nudge(10, true) })
 	ui.Shortcut(ui.Cmd, ui.KeyH, func() { d.replace.Set(true) })
 	ui.Shortcut(ui.Cmd, ui.KeyS, func() { d.apply(true) })
 	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() { d.apply(false) })
-	ui.Shortcut(0, ui.KeyEscape, d.back)
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if d.search.Peek() != "" {
+			d.search.Set("")
+			return
+		}
+		d.back()
+	})
 	ui.Watch(d.a.player.ms.Get, func(ms, _ int64) {
 		idx := d.at(ms)
 		d.playing.Set(idx)
@@ -60,7 +67,7 @@ func (d *lyricDesk) view() {
 
 func (d *lyricDesk) top() {
 	e := d.e
-	ui.Row().Style(s.Height(70), s.Padding(0, 20), s.Gap(9), s.NoShrink(true), rowline, panelIn, s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(60))).Children(func() {
+	ui.Row().Style(s.Height(70), s.Padding(0, 20), s.Gap(9), s.NoShrink(true), rowline,d.a.wallFill(wallPage,paper),d.a.wallBorder(), panelIn, s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(60))).Children(func() {
 		tool("arrow-left", "返回曲库", d.back)
 		vline(23).Style(s.Margin(0, 7))
 		if d.file == nil {
@@ -124,12 +131,38 @@ func (d *lyricDesk) searchBar() {
 			ui.Text(func() string { d.tick.Get(); return fmt.Sprintf("  ·  已打轴 %d", len(d.order)) }).Style(caption, s.Padding(5, 0, 0, 0))
 		})
 		ui.Spacer()
-		ui.Row().Style(searchSurface, s.Width(s.Percent(36)), s.MinWidth(152), s.MaxWidth(338)).Children(func() {
+		ui.Row().Style(searchSurface, s.Width(s.Percent(43)), s.MinWidth(217), s.MaxWidth(395), s.Gap(5), s.Padding(0, 5, 0, 9)).Children(func() {
 			icon("search", 15).Style(s.TextColor(muted))
-			ui.TextInput(d.search).Placeholder("查找原文或译文").OnSubmit(func() { d.find(1) }).Label("查找歌词").Style(grow, s.FontSize(13), s.Padding(0), s.Height(31), s.BorderWidth(0), s.Background(s.Transparent), s.Focused(s.BorderWidth(0), s.Background(s.Transparent))).Ref(&d.searchInput)
+			d.searchInput = ui.TextInput(d.search).Placeholder("查找原文、译文或读音").OnSubmit(func() { d.find(1) })
+			d.searchInput.Label("查找歌词").Style(searchInput).OnShortcut(ui.Shift, ui.KeyEnter, func() { d.find(-1) }).
+				OnShortcut(0, ui.KeyEscape, func() {
+					if d.search.Peek() != "" {
+						d.search.Set("")
+						return
+					}
+					if d.list != nil && d.list.Valid() {
+						d.list.Focus()
+					}
+				})
 			ui.Show(func() bool { return d.search.Get() != "" }, func() {
-				tool("chevron-up", "上一个匹配", func() { d.find(-1) }).Style(s.Width(19), s.Height(23))
-				tool("chevron-down", "下一个匹配", func() { d.find(1) }).Style(s.Width(19), s.Height(23))
+				empty := func() bool { return len(d.matches.Get()) == 0 }
+				ui.Text(func() string {
+					rows := d.matches.Get()
+					if len(rows) == 0 {
+						return "无匹配"
+					}
+					if i, found := slices.BinarySearch(rows, d.current.Get()); found {
+						return fmt.Sprintf("%d / %d", i+1, len(rows))
+					}
+					return count(len(rows)) + " 行"
+				}).Style(caption, figures, s.FontSize(12), s.NoShrink(true), s.When(empty, s.TextColor(amber)))
+				for _, arrow := range []struct {
+					icon, label, tip string
+					dir              int
+				}{{"chevron-up", "上一个匹配", "上一个匹配  ·  Shift+F3", -1}, {"chevron-down", "下一个匹配", "下一个匹配  ·  F3", 1}} {
+					tool(arrow.icon, arrow.label, func() { d.find(arrow.dir) }).Style(s.Width(23), s.Height(26)).KeepFocus().Tooltip(arrow.tip).Disabled(empty)
+				}
+				tool("x", "清空歌词查找", func() { d.search.Set(""); d.searchInput.Focus() }).Style(s.Width(23), s.Height(26)).KeepFocus()
 			})
 		})
 		tool("replace", "查找和替换  ·  Ctrl+H", func() { d.replace.Set(true) })
@@ -169,15 +202,31 @@ func (d *lyricDesk) rows() {
 			selected := func() bool { return d.current.Get() == i }
 			now := func() bool { return d.playing.Get() == i && d.a.player.playing.Get() }
 			data := func() lyrics.Cue { d.tick.Get(); return d.cue(i) }
-			ui.Row().Style(s.Height(62), s.Padding(0, 12), s.Gap(13), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(now, s.Background(soft)), s.When(selected, s.Background(tint)), wash).Label(fmt.Sprintf("歌词第%d行", i+1)).OnClick(func() { d.follow.Set(false); d.selectRow(i, true, false) }).Children(func() {
+			highlight := func() *ui.TextHighlight {
+				return &ui.TextHighlight{Terms: func() []string { return []string{strings.TrimSpace(d.search.Get())} }, Color: matchMark}
+			}
+			ui.Row().Style(s.Height(62), s.Padding(0, 12), s.Gap(13), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(now, d.a.rowFill(soft,ink.Alpha(.08))), s.When(selected, d.a.rowFill(tint,cobalt.Alpha(.16))), wash).
+				Label(fmt.Sprintf("歌词第%d行", i+1)).OnClick(func() { d.list.Focus(); d.follow.Set(false); d.selectRow(i, true, false) }).Children(func() {
+				selectionMark(selected, 16)
 				ui.Box().Style(s.Width(31), s.NoShrink(true)).Children(func() {
 					ui.Show(now, func() { icon("audio-lines", 16).Style(s.TextColor(blue), appear) }, func() { ui.Text(fmt.Sprintf("%02d", i+1)).Style(caption, s.When(selected, s.TextColor(blue))) })
 				})
 				ui.Text(func() string { return prettyTime(data().Start) }).Style(s.Width(89), figures, wash, s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(muted), s.NoShrink(true), s.When(selected, s.TextColor(blue)), s.When(func() bool { v := data(); return i > 0 && v.Start >= 0 && v.Start < d.cue(i-1).Start }, s.TextColor(amber)))
-				ui.Column().Style(grow, s.Gap(4)).Children(func() {
-					ui.Text(func() string { return first(data().Text, "空行") }).Style(subhead, s.FontSize(16), wash, s.When(selected, s.TextColor(blue)), s.When(now, s.TextColor(blue)), s.When(func() bool { return data().Text == "" }, s.TextColor(muted))).Tooltip(func() string { return data().Text })
+				ui.Column().Style(grow, s.Gap(4)).HighlightText(highlight()).Children(func() {
+					ui.Text(func() string { return first(data().Text, "空行") }).Style(label, s.FontSize(16), s.TextColor(ink), s.FontWeight(s.Medium), wash, s.When(selected, s.TextColor(blue), s.FontWeight(s.Semibold)), s.When(now, s.TextColor(blue)), s.When(func() bool { return data().Text == "" }, s.TextColor(muted))).Tooltip(func() string { return data().Text })
 					sub := func() string {
 						c := data()
+						if q := strings.ToLower(strings.TrimSpace(d.search.Get())); q != "" {
+							if !wide() && strings.Contains(strings.ToLower(c.Translation), q) {
+								return c.Translation
+							}
+							if strings.Contains(strings.ToLower(c.Kana), q) {
+								return c.Kana
+							}
+							if strings.Contains(strings.ToLower(c.Roman), q) {
+								return c.Roman
+							}
+						}
 						if !wide() {
 							return cmp.Or(c.Translation, c.Roman, c.Kana, c.AgentName)
 						}
@@ -186,7 +235,7 @@ func (d *lyricDesk) rows() {
 					ui.Show(func() bool { return sub() != "" }, func() { ui.Text(sub).Style(caption) })
 				})
 				ui.Show(wide, func() {
-					ui.Text(func() string { return data().Translation }).Style(label, s.FontSize(13.5), s.Width(s.Percent(31)), s.TextColor(muted)).Tooltip(func() string { return data().Translation })
+					ui.Text(func() string { return data().Translation }).Style(label, s.FontSize(13.5), s.Width(s.Percent(31)), s.TextColor(muted)).Tooltip(func() string { return data().Translation }).HighlightText(highlight())
 				})
 				ui.Text(func() string {
 					n := len(data().Words)
@@ -197,7 +246,9 @@ func (d *lyricDesk) rows() {
 				}).Style(caption, s.Width(40), s.TextAlign(s.End), s.When(func() bool { return len(data().Words) > 0 }, s.TextColor(blue)))
 			})
 		}).RowHeight(62).Overscan(2)
-		d.list.Style(grow).Label("歌词时间轴")
+		step := func(delta int) { d.follow.Set(false); d.selectRow(d.current.Peek()+delta, true, true) }
+		d.list.Style(grow).Label("歌词时间轴").Focusable().
+			OnShortcut(0, ui.KeyUp, func() { step(-1) }).OnShortcut(0, ui.KeyDown, func() { step(1) })
 		if d.current.Peek() > 0 {
 			d.visible(d.current.Peek())
 		}
@@ -211,7 +262,7 @@ func prettyTime(ms int64) string {
 }
 func (d *lyricDesk) bottom() {
 	p := d.a.player
-	ui.Row().Style(before, s.NoShrink(true), s.Background(mist), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
+	ui.Row().Style(before, s.NoShrink(true), d.a.wallFill(wallPlayer,mist),d.a.wallBorder(), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
 		if d.file != nil {
 			tool("music-2", "选择试听文件", d.chooseAudio)
 			ui.DynamicOn(d.file.reference.Get, func(e *editor) {

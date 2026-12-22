@@ -79,6 +79,7 @@ func (p *playback) seekbar(e *editor) {
 		return 0
 	}, ui.Animation{Duration: 125 * time.Millisecond})
 	ui.Watch(hovering.Get, func(_, _ float32) { slider.Repaint() })
+	ui.Watch(probe.Get, func(_, _ int64) { slider.Repaint() })
 	var marks []int64
 	if desk != nil {
 		ui.Watch(desk.tick.Get, func(_, _ int) {
@@ -138,13 +139,24 @@ func (p *playback) seekbar(e *editor) {
 		if paint.Pressed() {
 			hot = 1
 		}
-		h := 3 + hot
+		h := 3 + 2*hot
 		at := w * float32(p.fraction.Peek())
+		// Only interpolate from the decoder when a short clip would jump
+		// visibly between clock ticks. Paused and idle views request nothing.
+		if length := duration(); p.playing.Peek() && p.player != nil && length > 0 && float32(length) < w*100 && !paint.ReduceMotion() && !paint.Pressed() {
+			at = w * max(0, min(1, float32(p.player.Position().Milliseconds())/float32(length)))
+			paint.RepaintAfter(time.Second / 30)
+		}
 		paint.Fill(ui.Rect{X: x, Y: y - h/2, W: w, H: h}, edge, 2)
 		if at > 0 {
 			paint.Fill(ui.Rect{X: x, Y: y - h/2, W: at, H: h}, blue, 2)
 		}
 		if length := duration(); length > 0 {
+			if ms := probe.Peek(); ms >= 0 && hot > 0 && !paint.Pressed() {
+				dx := min(w, w*float32(ms)/float32(length))
+				paint.Fill(ui.Rect{X: x + min(dx, at), Y: y - h/2, W: max(dx, at) - min(dx, at), H: h}, blue.Alpha(.24*hot), 2)
+				paint.Fill(ui.Rect{X: x + dx - 1, Y: y - 8, W: 2, H: 16}, blue.Alpha(.86*hot), 1)
+			}
 			last := float32(-5)
 			for _, ms := range marks {
 				dx := w * float32(ms) / float32(length)
@@ -160,6 +172,9 @@ func (p *playback) seekbar(e *editor) {
 			}
 		}
 		r := 4.5 + 1.8*hot
+		if hot > 0 {
+			paint.Fill(ui.Rect{X: x + at - 11, Y: y - 11, W: 22, H: 22}, blue.Alpha(.11*hot), 11)
+		}
 		paint.Fill(ui.Rect{X: x + at - r - 1, Y: y - r - 1, W: 2*r + 2, H: 2*r + 2}, paper, r+1)
 		paint.Fill(ui.Rect{X: x + at - r, Y: y - r, W: 2 * r, H: 2 * r}, blue, r)
 	})

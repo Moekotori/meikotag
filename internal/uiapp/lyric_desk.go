@@ -47,7 +47,8 @@ type lyricDesk struct {
 	importing                                 *ui.Signal[*lyricImport]
 	invalid                                   map[string]bool
 	list                                      *ui.ListElement[int, int]
-	searchInput                               ui.Element
+	searchInput                               *ui.TextInputElement
+	matches                                   *ui.Memo[[]int]
 }
 
 func newDesk(a *App, e *editor, book *lyrics.Sheet) *lyricDesk {
@@ -329,8 +330,41 @@ func (d *lyricDesk) apply(save bool) {
 	}
 }
 func (d *lyricDesk) moveLine(ms int64) {
-	i := d.current.Peek()
-	d.mutate(func(b *lyrics.Sheet) error { return b.Shift(i, i+1, ms) })
+	d.nudge(ms, false)
+}
+
+// Fine keyboard adjustments share drag constraints and move the preceding
+// end with a shared boundary. Only the affected cue enters undo history.
+func (d *lyricDesk) nudge(ms int64, word bool) {
+	if len(d.invalid) > 0 {
+		d.a.c.Toast("请先修正标红的时间")
+		return
+	}
+	i, j := d.current.Peek(), d.word.Peek()
+	c := d.cue(i)
+	if word && d.mode.Peek() == "word" && j >= 0 && j < len(c.Words) {
+		from := c.Words[j].Start
+		if from < 0 {
+			d.a.c.Toast("请先标记这个字的开始时间")
+			return
+		}
+		next, to := moveBoundary(c, d.book.EndAt(i), boundary{index: j, at: from}, from+ms)
+		if from == to {
+			return
+		}
+		c = next
+	} else {
+		next, err := c.Shift(ms)
+		if err != nil {
+			d.a.notice(err)
+			return
+		}
+		c = next
+	}
+	d.follow.Set(false)
+	d.remember(i, "")
+	d.book.Cues[i] = c
+	d.mark(true, false)
 }
 func (d *lyricDesk) stamp(end bool) {
 	ms := d.a.player.position()
@@ -374,20 +408,39 @@ func (d *lyricDesk) stamp(end bool) {
 		d.selectRow(row+1, false, true)
 	}
 }
-func (d *lyricDesk) find(next int) {
-	q := strings.ToLower(strings.TrimSpace(d.search.Peek()))
-	if q == "" {
-		return
+func (d *lyricDesk) matchRows() []int {
+	query := strings.ToLower(strings.TrimSpace(d.search.Get()))
+	if query == "" {
+		return nil
 	}
-	n := len(d.book.Cues)
-	for k := 1; k <= n; k++ {
-		idx := (d.current.Peek() + k*next + n) % n
-		c := d.cue(idx)
-		if strings.Contains(strings.ToLower(strings.Join([]string{c.Text, c.Translation, c.Roman, c.Kana}, "\n")), q) {
-			d.follow.Set(false)
-			d.selectRow(idx, false, true)
-			return
+	d.tick.Get()
+	var rows []int
+	for i, c := range d.book.Cues {
+		for _, v := range [...]string{c.Text, c.Translation, c.Roman, c.Kana} {
+			if strings.Contains(strings.ToLower(v), query) {
+				rows = append(rows, i)
+				break
+			}
 		}
 	}
-	d.a.c.Toast("没有找到匹配的歌词")
+	return rows
+}
+
+func (d *lyricDesk) find(next int) {
+	if strings.TrimSpace(d.search.Peek()) == "" {
+		focusSearch(d.searchInput, d.search)
+		return
+	}
+	rows := ui.Untrack(d.matches.Get)
+	if len(rows) == 0 {
+		return
+	}
+	j, found := slices.BinarySearch(rows, d.current.Peek())
+	if next < 0 {
+		j--
+	} else if found {
+		j++
+	}
+	d.follow.Set(false)
+	d.selectRow(rows[(j+len(rows))%len(rows)], false, true)
 }

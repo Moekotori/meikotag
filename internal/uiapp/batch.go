@@ -14,6 +14,7 @@ import (
 	"meikotag/internal/library"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
+	"meikotag/internal/organize"
 )
 
 type batchPanel struct {
@@ -48,6 +49,10 @@ func (a *App) saveAll() {
 }
 
 type job struct {
+	options                match.Options
+	renames                map[int64]library.RenamePlan
+	output                 string
+	exportArt, exportWords bool
 	batchPanel
 	source            string
 	threshold         int
@@ -70,6 +75,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	scope := ui.NewSignal(p.scope)
 	source := ui.NewSignal(webSource)
 	empty := ui.NewSignal(a.emptyOnly.Peek())
+	route := map[string]*ui.Signal[string]{match.OnlyTags: ui.NewSignal(""), match.OnlyLyrics: ui.NewSignal(""), match.OnlyCover: ui.NewSignal("")}
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
 	} else if p.scope != "" {
@@ -105,6 +111,27 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 					}
 				})
 			}
+			if selected == webSource {
+				ui.Row().Style(s.Gap(9), s.NoShrink(true)).Children(func() {
+					for _, choice := range scopes[1:] {
+						k := choice.id
+						ui.Show(func() bool { return scope.Get() == match.All || scope.Get() == k }, func() {
+							sources := []string{"", match.NetEase, match.QQ, match.MusicBrainz, match.ITunes}
+							if k == match.OnlyLyrics {
+								sources = []string{"", match.NetEase, match.QQ, match.LRCLib}
+								if a.amll.Peek() {
+									sources = append(sources, match.ITunes)
+								}
+							}
+							ui.Column().Style(grow, s.Gap(5)).Children(func() {
+								name := strings.TrimPrefix(choice.name, "仅")
+								ui.Text(name + "来源").Style(caption)
+								ui.SelectNamed(route[k], sources, func(v string) string { return first(v, "自动") }).Style(s.Width(s.Fill))
+							})
+						})
+					}
+				})
+			}
 			ui.Text(info).Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
 		})
 		ui.Checkbox(empty, "只填入空字段")
@@ -136,12 +163,20 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			ui.Spacer()
 		}
 		action("", "取消", button, func() { a.batch.Set(nil) })
-		action("save-all", "确认写入", primary, func() {
+		submit := func(preview bool) {
 			if !a.canWrite() {
 				return
 			}
 			work := job{batchPanel: *p, threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
 			work.scope = scope.Peek()
+			work.options = a.onlineOptions()
+			selectedSource := func(k string) string {
+				if work.scope == match.All || work.scope == k {
+					return route[k].Peek()
+				}
+				return ""
+			}
+			work.options.Routes = match.Routes{Tags: selectedSource(match.OnlyTags), Lyrics: selectedSource(match.OnlyLyrics), Cover: selectedSource(match.OnlyCover)}
 			work.source = source.Peek()
 			for k, v := range fields {
 				if t := fieldValues(k, v.Peek()); len(t) != 0 {
@@ -157,8 +192,14 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				work.pending[id] = d
 			}
 			a.batch.Set(nil)
-			a.runJob(work)
-		})
+			if preview {
+				a.previewBatch(work)
+			} else {
+				a.runJob(work)
+			}
+		}
+		action("save-all", "确认写入", button, func() { submit(false) }).Tooltip("直接写入上面指定的内容")
+		action("table-2", "预览差异", primary, func() { submit(true) })
 	})
 }
 func (a *App) runJob(work job) {
@@ -195,7 +236,7 @@ func (a *App) runJob(work job) {
 			if errors.Is(err, context.Canceled) {
 				break
 			}
-			if wrote && work.drafts {
+			if wrote && work.output == "" {
 				saved = append(saved, id)
 			}
 			item := library.Outcome{ID: id, Note: result}
@@ -231,6 +272,7 @@ func (a *App) runJob(work job) {
 		a.c.Post(func() {
 			a.writing.Set(false)
 			a.status.Set("")
+			a.forgetHistory(saved)
 			for _, id := range saved {
 				delete(a.drafts, id)
 				a.dirty.Delete(id)
@@ -245,7 +287,28 @@ func (a *App) runJob(work job) {
 	}()
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
-	pending, ok := j.pending[t.ID]
+	if j.renames != nil {
+		p, ok := j.renames[t.ID]
+		if !ok {
+			return "", false, errors.New("缺少重命名预览")
+		}
+		if err := a.db.Rename(ctx, p); err != nil {
+			return "", false, err
+		}
+		return p.To, true, nil
+	}
+	if j.output != "" {
+		r, err := media.Read(t.Path)
+		if err != nil {
+			return "", false, err
+		}
+		names, err := organize.Export(ctx, j.output, r, j.exportWords, j.exportArt)
+		if len(names) == 0 && err == nil {
+			return "没有可导出的内嵌内容", false, nil
+		}
+		return strings.Join(names, "、"), len(names) > 0, err
+	}
+	_, ok := j.pending[t.ID]
 	if !j.drafts && ok {
 		return "已有未保存的草稿", false, nil
 	}
@@ -260,63 +323,9 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if t.Modified >= 0 && r.Stamp != t.Stamp && !ok {
 		return "", false, media.ErrChanged
 	}
-	var patch media.Patch
-	note := ""
-	switch {
-	case j.drafts:
-		if r.Stamp != pending.stamp {
-			return "", false, media.ErrChanged
-		}
-		patch = pending.patch
-	case j.source == fileSource || j.source == echoSource:
-		patch, note, err = a.offlinePatch(ctx, r, j)
-		if err != nil {
-			return "", false, err
-		}
-		if patch.Empty() {
-			return note + " · 未写入", false, nil
-		}
-	case j.scope != "":
-		if j.emptyOnly && (j.scope == match.OnlyLyrics && r.HasLyrics || j.scope == match.OnlyCover && r.HasCover) {
-			return "已有内容", false, nil
-		}
-		var fallback media.Tags
-		if r.Title == "" || r.Artist == "" {
-			if info := a.db.EchoDetails(ctx, t.ID); len(info) > 0 && info[0].Warning == "" {
-				fallback = info[0].Tags
-			}
-		}
-		result := a.online.Search(ctx, matchQuery(r, fallback), j.scope, nil)
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		if len(result.List) == 0 && len(result.Problems) > 0 {
-			return "", false, errors.New(strings.Join(result.Problems, " / "))
-		}
-		winner, reason := match.Automatic(result.List, j.threshold, j.scope == match.OnlyLyrics)
-		if reason != "" {
-			if len(result.List) > 0 {
-				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
-			}
-			return reason, false, nil
-		}
-		d := a.online.Resolve(ctx, winner, j.scope)
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		patch = d.ForTrack(j.scope, r, j.emptyOnly)
-		note = winner.Source + "  " + strconv.Itoa(winner.Score.Total) + "%"
-		if len(d.Problems) > 0 {
-			note += " · " + strings.Join(d.Problems, " / ")
-		}
-	default:
-		patch.Tags = media.Tags{}
-		for k, values := range j.values {
-			if j.emptyOnly && len(r.Tags[k]) > 0 || slices.Equal(r.Tags[k], values) {
-				continue
-			}
-			patch.Tags[k] = values
-		}
+	patch, note, err := a.batchPatch(ctx, r, j)
+	if err != nil {
+		return note, false, err
 	}
 	if patch.Empty() {
 		return "无可写差异 " + note, false, nil
@@ -332,4 +341,71 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		return note, true, fmt.Errorf("写入成功，但索引更新失败 · %w", err)
 	}
 	return note, true, nil
+}
+func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
+	var patch media.Patch
+	note := ""
+	var err error
+	switch {
+	case j.drafts:
+		pending := j.pending[r.ID]
+		if r.Stamp != pending.stamp {
+			return patch, "", media.ErrChanged
+		}
+		patch = pending.patch
+	case j.source == fileSource || j.source == echoSource:
+		patch, note, err = a.offlinePatch(ctx, r, j)
+		if err != nil {
+			return patch, "", err
+		}
+		if patch.Empty() {
+			return patch, note + " · 未写入", nil
+		}
+	case j.scope != "":
+		if j.emptyOnly && (j.scope == match.OnlyLyrics && r.HasLyrics || j.scope == match.OnlyCover && r.HasCover) {
+			return patch, "已有内容", nil
+		}
+		var fallback media.Tags
+		if r.Title == "" || r.Artist == "" {
+			if info := a.db.EchoDetails(ctx, r.ID); len(info) > 0 && info[0].Warning == "" {
+				fallback = info[0].Tags
+			}
+		}
+		result := a.online.SearchWith(ctx, matchQuery(r, fallback), j.scope, j.options, nil, nil)
+		if ctx.Err() != nil {
+			return patch, "", ctx.Err()
+		}
+		if len(result.List) == 0 && len(result.Problems) > 0 {
+			return patch, "", errors.New(strings.Join(result.Problems, " / "))
+		}
+		if j.options.Routes != (match.Routes{}) {
+			return a.online.RoutedPatch(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
+		}
+		winner, reason := match.Automatic(result.List, j.threshold, j.scope == match.OnlyLyrics)
+		if reason != "" {
+			if len(result.List) > 0 {
+				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
+			}
+			return patch, reason, nil
+		}
+		d := a.online.ResolveWith(ctx, winner, j.scope, j.options)
+		if ctx.Err() != nil {
+			return patch, "", ctx.Err()
+		}
+		patch = d.ForTrack(j.scope, r, j.emptyOnly)
+		note = winner.Source + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		if len(d.Problems) > 0 {
+			note += " · " + strings.Join(d.Problems, " / ")
+		}
+	default:
+		patch.Tags = media.Tags{}
+		for k, values := range j.values {
+			if j.emptyOnly && len(r.Tags[k]) > 0 || slices.Equal(r.Tags[k], values) {
+				continue
+			}
+			patch.Tags[k] = values
+		}
+	}
+
+	return patch, note, nil
 }

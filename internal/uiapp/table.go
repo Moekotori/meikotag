@@ -111,10 +111,11 @@ func (a *App) tableFile(path string, export, withLyrics bool) {
 				a.c.Toast("所选文件与表格没有差异")
 				return
 			}
+			next := changeset{}
 			for _, c := range changes {
-				a.drafts[c.ID] = draft{c.Stamp, c.Patch}
-				a.dirty.Add(c.ID)
+				next[c.ID] = draft{stamp: c.Stamp, patch: c.Patch}
 			}
+			a.publish(next, "")
 			a.clearChecks()
 			a.search.Set("")
 			a.filter.Set("dirty")

@@ -22,42 +22,9 @@ const (
 // A second possible source for the same lane is ambiguous. Never pick it
 // according to filesystem order or merge unrelated versions automatically.
 func companionTracks(ctx context.Context, files []string) (media.Tags, error) {
-	tags := media.Tags{}
-	total := 0
-	for _, path := range files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		key := lyrics.Companion(path)
-		if len(tags[key]) != 0 {
-			return nil, fmt.Errorf("发现多份%s，请单独选择 · %s", lyricName(key), filepath.Base(path))
-		}
-		doc, err := lyrics.Open(path, "")
-		if err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(doc.Text) == "" {
-			continue
-		}
-		total += len(doc.Text)
-		if total > media.MaxText {
-			return nil, fmt.Errorf("歌词文件合计超过 4 MiB")
-		}
-		if key == "LYRICS" && lyrics.Detect(doc.Text) == lyrics.EchoJSON {
-			tracks, err := lyrics.EchoTracks(doc.Text)
-			if err != nil {
-				return nil, err
-			}
-			for k, v := range tracks {
-				if len(tags[k]) > 0 {
-					return nil, fmt.Errorf("ECHO 文档和同名文件都含有%s，请单独选择", lyricName(k))
-				}
-				tags[k] = v
-			}
-			tags["LYRICS:ECHO"] = []string{doc.Text}
-		} else {
-			tags[key] = []string{doc.Text}
-		}
+	tags, err := readCompanions(ctx, files, "", "", nil)
+	if err != nil {
+		return nil, err
 	}
 	if err := (media.Patch{Tags: tags}).Validate(); err != nil {
 		return nil, err
@@ -65,6 +32,78 @@ func companionTracks(ctx context.Context, files []string) (media.Tags, error) {
 	return tags, nil
 }
 
+// Batch import keeps both the original ECHO document and split tags.
+// The editor loads that document once so vocal roles and word metadata
+// cannot be overwritten by the same tracks exported as separate files.
+func readCompanions(ctx context.Context, files []string, forced, charset string, desk *lyricImport) (media.Tags, error) {
+	tags := media.Tags{}
+	var echoTracks map[string][]string
+	total := 0
+	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !lyrics.Supported(path) {
+			return nil, fmt.Errorf("请选择歌词文件")
+		}
+		key := forced
+		if key == "" {
+			key = lyrics.CompanionIn(path, files)
+		}
+		doc, err := lyrics.Open(path, charset)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(doc.Text) == "" {
+			if desk != nil {
+				return nil, fmt.Errorf("歌词文件为空 · %s", filepath.Base(path))
+			}
+			continue
+		}
+		total += len(doc.Text)
+		if total > media.MaxText {
+			return nil, fmt.Errorf("歌词文件合计超过 4 MiB")
+		}
+		kind := lyrics.Detect(doc.Text)
+		if desk != nil {
+			desk.files = append(desk.files, lyricName(key)+"   ·   "+filepath.Base(path)+"   ·   "+kind)
+		}
+		if key == lyrics.Main && kind == lyrics.EchoJSON && (desk == nil || len(files) > 1) {
+			key = "LYRICS:ECHO"
+			echoTracks, err = lyrics.EchoTracks(doc.Text)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(tags[key]) != 0 {
+			return nil, fmt.Errorf("发现多份%s，请单独选择 · %s", lyricName(key), filepath.Base(path))
+		}
+		tags[key] = []string{doc.Text}
+	}
+	for k, v := range echoTracks {
+		if len(tags[k]) > 0 && !lyrics.SameTrack(k, tags.First(k), v[0]) {
+			return nil, fmt.Errorf("ECHO 文档和同名文件中的%s不一致，请单独选择", lyricName(k))
+		}
+		if desk != nil {
+			delete(tags, k)
+		} else if len(tags[k]) == 0 {
+			tags[k] = v
+		}
+	}
+	if desk != nil {
+		if rich := tags.First("LYRICS:ECHO"); rich != "" {
+			if len(tags[lyrics.Main]) > 0 {
+				return nil, fmt.Errorf("ECHO 文档与原文无法对齐，请单独选择")
+			}
+			tags[lyrics.Main] = []string{rich}
+			delete(tags, "LYRICS:ECHO")
+		}
+		for k := range tags {
+			desk.lanes[k] = tags.First(k)
+		}
+	}
+	return tags, nil
+}
 func (a *App) importCompanions(e *editor, paths []string) {
 	go func() {
 		tags, err := companionTracks(a.ctx, paths)

@@ -150,6 +150,20 @@ func flacFixture() []byte {
 	b = append(b, other...)
 	return append(b, sound...)
 }
+func TestMPEGLayerOne(t *testing.T) {
+	// 128 kbps, 44.1 kHz, no bit allocation (silence).
+	frame := append([]byte{0xff, 0xff, 0x40, 0x00}, make([]byte, 132)...)
+	path := fixture(t, "mp1", bytes.Repeat(frame, 80))
+	r, err := Read(path)
+	if err != nil || r.Rate != 44100 {
+		t.Fatal(err, r.Summary)
+	}
+	r, _, err = Save(t.Context(), r, Patch{Tags: Tags{"LYRICS": {"[00:00.000]静"}}}, false)
+	if err != nil || !r.HasLyrics {
+		t.Fatal(err, r.Summary)
+	}
+}
+
 func TestContainers(t *testing.T) {
 	for _, tc := range []struct {
 		ext, kind string
@@ -161,6 +175,7 @@ func TestContainers(t *testing.T) {
 		{"w64", "Wave64", waveFixture("riff"), 44100}, {"dsf", "DSF", dsfFixture(), 2822400},
 		{"dff", "DFF", dffFixture(false), 2822400}, {"dff", "DFF-Nested", dffFixture(true), 2822400},
 		{"tak", "TAK", takFixture(), 44100}, {"flac", "FLAC", flacFixture(), 44100},
+		{"fla", "FLA", flacFixture(), 44100}, {"bwf", "BWF", waveFixture("RIFF"), 44100},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			path := fixture(t, tc.ext, tc.data)

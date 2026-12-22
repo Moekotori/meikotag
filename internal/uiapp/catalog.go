@@ -27,12 +27,14 @@ func (a *App) numChecked() int {
 	return a.checked.Len()
 }
 func (a *App) toggleAll() {
-	next := !a.selectAll.Peek() || a.checked.PeekLen() > 0
-	if a.checked.PeekLen() == a.ids.Peek().Len() && !a.selectAll.Peek() {
-		next = false
+	n := a.ids.Peek().Len()
+	if n == 0 || a.querying.Peek() {
+		return
 	}
+	next := ui.Untrack(a.numChecked) != n
 	a.clearChecks()
-	a.selectAll.Set(next && a.ids.Peek().Len() != 0)
+	a.multi.Set(true)
+	a.selectAll.Set(next)
 }
 func (a *App) selectedIDs() []int64 {
 	if a.selectAll.Peek() {
@@ -42,12 +44,19 @@ func (a *App) selectedIDs() []int64 {
 		return slices.DeleteFunc(a.ids.Peek().All(), a.checked.PeekHas)
 	}
 	ids := a.checked.PeekKeys()
-	if len(ids) == 0 && a.active.Peek() != 0 {
+	if len(ids) == 0 && !a.multi.Peek() && a.active.Peek() != 0 {
 		return []int64{a.active.Peek()}
 	}
 	return ids
 }
 func (a *App) toggleRow(id int64, i int) {
+	a.checkTrack(id, i, a.c.Modifiers())
+}
+
+func (a *App) checkTrack(id int64, i int, mods ui.Modifiers) {
+	if a.querying.Peek() {
+		return
+	}
 	ids := a.ids.Peek()
 	if i < 0 || i >= ids.Len() || ids.At(i) != id {
 		i = ids.Index(id)
@@ -55,7 +64,16 @@ func (a *App) toggleRow(id int64, i int) {
 	if i < 0 {
 		return
 	}
-	if a.c.Modifiers()&ui.Shift != 0 && a.selectedAnchor >= 0 && a.selectedAnchor < ids.Len() {
+	if !ui.Untrack(a.choosing) && mods&ui.Cmd != 0 && mods&ui.Shift == 0 {
+		if prev := a.active.Peek(); prev != 0 && prev != id && ids.Index(prev) >= 0 {
+			a.checked.Toggle(prev)
+		}
+	}
+	a.multi.Set(true)
+	if mods&ui.Shift != 0 && a.selectedAnchor < 0 {
+		a.selectedAnchor = ids.Index(a.active.Peek())
+	}
+	if mods&ui.Shift != 0 && a.selectedAnchor >= 0 && a.selectedAnchor < ids.Len() {
 		lo, hi := min(i, a.selectedAnchor), max(i, a.selectedAnchor)
 		if hi-lo+1 == ids.Len() {
 			a.checked.Clear()
@@ -63,9 +81,9 @@ func (a *App) toggleRow(id int64, i int) {
 		} else {
 			a.checked.setInterval(ids, lo, hi+1, !a.selectAll.Peek())
 		}
-	} else {
-		a.checked.Toggle(id)
+		return
 	}
+	a.checked.Toggle(id)
 	a.selectedAnchor = i
 }
 func (a *App) reveal() {
@@ -99,6 +117,7 @@ func (a *App) remove(ids []int64) {
 				if e != nil {
 					a.notice(e)
 				} else {
+					a.forgetHistory(ids)
 					a.refresh(0, false)
 					a.c.Toast("已从曲库移除，文件仍在原处")
 				}
@@ -122,115 +141,205 @@ func (a *App) sorting(m *ui.Menu) {
 	m.Separator()
 	m.Item("降序").Checked(a.desc.Peek()).OnClick(func() { a.desc.Set(!a.desc.Peek()) })
 }
-func (a *App) catalog() {
-	ui.Column().Style(grow, s.Background(paper)).Children(func() {
-		ui.Row().Style(s.Height(68), s.NoShrink(true), s.Padding(0, 17, 0, 24), s.Gap(5), s.When(func() bool { return a.c.Size().Get().Height < 760 }, s.Height(56))).Children(func() {
-			ui.Show(func() bool { return !a.choosing() }, func() {
-				ui.Text(func() string {
-					if a.search.Get() != "" {
-						return "搜索结果"
-					}
-					if a.filter.Get() == "echo" {
-						return "上次导入"
-					}
-					for _, v := range navs {
-						if a.filter.Get() == v.id {
-							return v.text
-						}
-					}
-					return "曲目"
-				}).Style(title, s.FontSize(26), s.LetterSpacing(-.5), s.NoShrink(true), s.When(func() bool { return a.c.Size().Get().Width < 1260 }, s.FontSize(22)))
-				ui.Text(func() string { return count(a.ids.Get().Len()) + " 首" }).Style(caption, figures, s.FontSize(13), s.Padding(6, 0, 0, 3), s.NoShrink(true))
-				ui.Show(func() bool { return a.snapshots.Get() && a.c.Size().Get().Width >= 1350 && a.filter.Get() != "dirty" }, func() {
-					action("", "核对标签", ghost, func() { a.checkIndex(a.ids.Peek().All()) }).Style(smallStyle, s.TextColor(blue), s.Padding(0, 6)).Tooltip("≈ 表示统计包含未核对的 ECHO 记录。读取当前列表的实际文件来校正。")
-				})
-				ui.Spacer()
-				ui.Show(a.querying, func() { ui.Spinner().Style(s.Width(15), s.Height(15)) })
-				ui.Row().Style(searchSurface, s.Width(s.Percent(41)), s.MaxWidth(370), s.MinWidth(134)).Children(func() {
-					icon("search", 16).Style(s.TextColor(muted))
-					ui.TextInput(a.search).Placeholder("搜索曲目、艺术家或专辑").Label("搜索曲库").Style(grow, s.BorderWidth(0), s.Background(s.Transparent), s.Padding(0), s.Height(31), s.FontSize(13), s.Focused(s.BorderWidth(0), s.Background(s.Transparent))).Ref(&a.searchField)
-					ui.Show(func() bool { return a.search.Get() != "" }, func() {
-						tool("x", "清空搜索", func() { a.search.Set("") }).Style(s.Width(20), s.Height(23))
-					}, func() {
-						ui.Show(func() bool { return a.c.Size().Get().Width >= 1420 }, func() { ui.Text("Ctrl F").Style(caption, s.FontSize(12), s.NoShrink(true)) })
-					})
-				})
-				tool("list-checks", "多选曲目", func() { a.multi.Set(true) })
-				tool("arrow-up-down", "排序", nil).Menu(a.sorting)
-				tool("ellipsis", "曲库操作", nil).Menu(func(m *ui.Menu) {
-					m.Item("添加文件").Shortcut(ui.Cmd, ui.KeyO).OnClick(func() { a.pick(false) })
-					m.Item("添加文件夹").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() { a.pick(true) })
-					m.Separator()
-					m.Item("全选当前结果").OnClick(a.toggleAll)
-					m.Submenu("ECHO 标签表", a.tableMenu)
-					m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
-					m.Item("重新读取当前文件").OnClick(a.reload)
-					m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.ids.Peek().All()) })
-					m.Item("重新扫描当前目录").OnClick(func() {
-						if e := a.current.Peek(); e != nil {
-							a.importPaths([]string{filepath.Dir(e.record.Path)})
-						}
-					})
-					m.Item("在文件夹中显示").OnClick(a.reveal)
-					m.Separator()
-					m.Item("从曲库移除当前歌曲").Danger().OnClick(func() { a.remove(a.selectedIDs()) })
-				})
-			}, func() {
-				ui.Button("").Style(ghost, s.Gap(10), s.Height(34), s.Padding(0, 0, 0, 2), feedback).Label("全选").OnClick(a.toggleAll).Children(func() {
-					ui.DynamicOn(func() int {
-						n := a.numChecked()
-						if n == 0 {
-							return 0
-						}
-						if n == a.ids.Get().Len() {
-							return 2
-						}
-						return 1
-					}, func(n int) { icon([]string{"square", "square-minus", "square-check"}[n], 17) })
-					ui.Text(func() string {
-						if a.numChecked() == 0 {
-							return "全选"
-						}
-						return "已选 " + count(a.numChecked()) + " 首"
-					}).Style(subhead)
-				})
-				ui.Spacer()
-				none := func() bool { return a.numChecked() == 0 }
-				action("sliders-horizontal", "批量编辑", ghost, a.batchEdit).Disabled(none)
-				action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Disabled(none)
-				tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedIDs()) }).Disabled(none)
-				tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu).Disabled(none)
-				tool("trash-2", "从曲库移除", func() { a.remove(a.selectedIDs()) }).Disabled(none)
-				tool("x", "取消选择", a.clearChecks)
+func (a *App) filterTitle() string {
+	f := a.filter.Get()
+	if f == "echo" {
+		return "上次导入"
+	}
+	for _, item := range navs {
+		if item.id == f {
+			return item.text
+		}
+	}
+	return "全部曲目"
+}
+
+func (a *App) catalogSearch() {
+	ui.Row().Style(searchSurface, s.Width(s.Percent(43)), s.MaxWidth(366), s.MinWidth(132)).Children(func() {
+		ui.Show(a.querying, func() { ui.Spinner().Style(s.Width(16), s.Height(16)) }, func() { icon("search", 16).Style(s.TextColor(muted)) })
+		a.searchField = ui.TextInput(a.search).Placeholder("搜索曲目、艺术家或专辑").OnSubmit(a.openResults)
+		a.searchField.Label("搜索曲库").Style(searchInput).
+			OnShortcut(0, ui.KeyDown, a.openResults).
+			OnShortcut(0, ui.KeyEscape, func() {
+				if a.search.Peek() != "" {
+					a.search.Set("")
+					return
+				}
+				if ui.Untrack(a.choosing) {
+					a.clearChecks()
+				}
+				a.openResults()
 			})
+		ui.Show(func() bool { return a.search.Get() != "" }, func() {
+			tool("x", "清空搜索", func() { a.search.Set(""); a.searchField.Focus() }).KeepFocus().Style(s.Width(22), s.Height(26))
+		}, func() {
+			ui.Show(func() bool { return a.c.Size().Get().Width >= 1430 }, func() { ui.Text("Ctrl+F").Style(caption, s.FontSize(11.5), s.NoShrink(true)) })
 		})
-		ui.Column().Style(grow, s.Padding(0, 13)).Children(func() {
-			a.trackHeadings()
-			a.list = a.trackList().
-				RowHeight(trackHeight).Overscan(3).Select(a.active).
-				SelectionColor(tint).RowStyle(s.Of(s.Radius(7), s.Hover(s.Background(soft)), wash)).
-				OnActivate(func(id int64) {
-					if e := a.current.Peek(); e != nil && e.record.ID == id {
-						a.player.toggle()
+	})
+}
+
+func (a *App) openResults() {
+	if a.querying.Peek() {
+		a.focusResults = true
+		return
+	}
+	a.focusResults = false
+	if a.list == nil || !a.list.Valid() || a.ids.Peek().Len() == 0 {
+		return
+	}
+	a.list.Focus()
+	a.showTrack(a.active.Peek(), false)
+}
+
+func (a *App) catalogTools() {
+	ui.Row().Style(s.Height(65), s.NoShrink(true), s.Padding(0, 14, 0, 22), s.Gap(4),
+		s.When(func() bool { return a.c.Size().Get().Height < 760 }, s.Height(55)),
+		s.When(a.tightList, s.Padding(0, 9, 0, 16), s.Gap(2))).Children(func() {
+		ui.Text(a.filterTitle).Style(title, s.FontSize(23), s.LetterSpacing(-.45), s.NoShrink(true), s.When(func() bool { return a.c.Size().Get().Width < 1260 }, s.FontSize(19)))
+		ui.Text(func() string { return count(a.ids.Get().Len()) + " 首" }).Style(caption, figures, s.Padding(4, 0, 0, 4))
+		ui.Show(func() bool { return a.snapshots.Get() && a.c.Size().Get().Width >= 1490 && a.filter.Get() != "dirty" }, func() {
+			action("", "核对标签", ghost, func() { a.checkIndex(a.ids.Peek().All()) }).Style(smallStyle, s.TextColor(blue), s.Padding(0, 6)).Tooltip("≈ 包含未核对的 ECHO 记录。读取文件以更新统计。")
+		})
+		ui.Spacer()
+		a.catalogSearch()
+		tool("list-checks", "多选曲目", func() {
+			if ui.Untrack(a.choosing) {
+				a.clearChecks()
+			} else {
+				a.multi.Set(true)
+			}
+		}).
+			Style(s.When(a.choosing, s.TextColor(blue), s.Background(tint))).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() }).Tooltip("多选曲目  ·  Ctrl 或 Shift + 点击")
+		tool("arrow-up-down", "排序", nil).Menu(a.sorting).Style(s.When(func() bool { return a.sort.Get() != "" || a.desc.Get() }, s.TextColor(blue)))
+		tool("ellipsis", "曲库操作", nil).Menu(func(m *ui.Menu) {
+			m.Item("添加文件").Shortcut(ui.Cmd, ui.KeyO).OnClick(func() { a.pick(false) })
+			m.Item("添加文件夹").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() { a.pick(true) })
+			m.Separator()
+			m.Item("全选当前结果").Shortcut(ui.Cmd, ui.KeyA).Disabled(a.ids.Peek().Len() == 0 || a.querying.Peek()).OnClick(a.toggleAll)
+			m.Submenu("ECHO 标签表", a.tableMenu)
+			m.Submenu("整理与导出", a.organizeMenu)
+			m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
+			m.Item("重新读取当前文件").OnClick(a.reload)
+			m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.ids.Peek().All()) })
+			m.Item("重新扫描当前目录").OnClick(func() {
+				if e := a.current.Peek(); e != nil {
+					a.importPaths([]string{filepath.Dir(e.record.Path)})
+				}
+			})
+			m.Item("在文件夹中显示").OnClick(a.reveal)
+			m.Separator()
+			m.Item("从曲库移除当前歌曲").Danger().Disabled(a.active.Peek() == 0).OnClick(func() { a.remove([]int64{a.active.Peek()}) })
+		})
+	})
+}
+
+func (a *App) selectionTools() {
+	none := func() bool { return a.numChecked() == 0 || a.querying.Get() }
+	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Margin(0, 0, 4, 0), s.Padding(0, 4, 0, 11), a.wallFill(wallPanel,soft), s.Radius(5), s.Gap(4), appear).Children(func() {
+		ui.Button("").Style(ghost, s.Gap(8), s.Height(32), s.Padding(0, 3)).Label("全选").OnClick(a.toggleAll).Children(func() {
+			ui.DynamicOn(func() int {
+				n := a.numChecked()
+				if n == 0 {
+					return 0
+				}
+				if n == a.ids.Get().Len() {
+					return 2
+				}
+				return 1
+			}, func(n int) { icon([]string{"square", "square-minus", "square-check"}[n], 17).Style(s.TextColor(blue)) })
+			ui.Text(func() string {
+				if a.numChecked() == 0 {
+					return "全选"
+				}
+				return "已选 " + count(a.numChecked()) + " 首"
+			}).Style(label, figures, s.FontSize(13), s.TextColor(blue), s.FontWeight(s.Medium))
+		})
+		ui.Spacer()
+		action("sliders-horizontal", "批量编辑", ghost, a.batchEdit).Style(smallStyle).Disabled(none)
+		action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Style(smallStyle).Disabled(none)
+		tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
+		tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedIDs()) }).Disabled(none)
+		tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu).Disabled(none)
+		tool("trash-2", "从曲库移除", func() { a.remove(a.selectedIDs()) }).Disabled(none)
+		vline(16)
+		tool("x", "取消选择", a.clearChecks).Tooltip("退出多选  ·  Esc")
+	})
+}
+
+func (a *App) emptyResults() {
+	ui.Box().Style(grow, s.Gap(12), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+		ui.Show(a.querying, func() { ui.Text("正在查找…").Style(caption) }, func() {
+			ui.Show(func() bool { return strings.TrimSpace(a.search.Get()) != "" }, func() {
+				icon("search", 28).Style(s.TextColor(muted))
+				ui.Text(func() string { return "在「" + a.filterTitle() + "」中没有匹配的曲目" }).Style(subhead)
+				action("x", "清除关键词", gentle, func() { a.search.Set(""); a.searchField.Focus() })
+			}, func() {
+				icon("check-check", 28).Style(s.TextColor(green))
+				ui.Text(func() string {
+					switch a.filter.Get() {
+					case "dirty":
+						return "没有未保存的草稿"
+					case "lyrics":
+						return "没有缺少歌词的曲目"
+					case "cover":
+						return "没有缺少封面的曲目"
+					case "tags":
+						return "没有标签不全的曲目"
+					default:
+						return "当前列表为空"
 					}
-				})
-			a.list.Style(grow).Label("曲目列表")
-			a.list.Children(func() {
-				ui.Box().Style(grow, s.Gap(12), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
-					icon("search", 36).Style(s.TextColor(muted))
-					ui.Text(func() string {
-						if a.querying.Get() {
-							return "搜索中…"
-						}
-						return "没有符合条件的歌曲"
-					}).Style(subhead)
-					action("list-restart", "查看全部音乐", gentle, func() { a.search.Set(""); a.filter.Set("all") })
-				})
+				}).Style(subhead)
+				action("list-music", "查看全部曲目", gentle, func() { a.filter.Set("all") })
 			})
 		})
 	})
 }
+
+func (a *App) catalog() {
+	ui.Column().Style(grow,a.wallFill(wallPage,paper)).Children(func() {
+		a.catalogTools()
+		ui.Column().Style(grow, s.Padding(0, 12), s.When(a.tightList, s.Padding(0, 8))).Children(func() {
+			ui.Show(a.choosing, a.selectionTools, a.trackHeadings)
+			a.list = a.trackList().
+				RowHeight(trackHeight).Overscan(3).Select(a.active).
+				SelectionColor(s.Transparent).RowStyle(s.Of(s.Radius(5), s.Hover(a.rowFill(soft,ink.Alpha(.07))), wash)).
+				OnActivate(a.audition)
+			a.list.Style(grow).Label("曲目列表").OnShortcut(ui.Cmd, ui.KeySpace, func() {
+				if id := a.active.Peek(); id > 0 {
+					a.checkTrack(id, -1, 0)
+				}
+			}).HighlightText(&ui.TextHighlight{Terms: func() []string { return strings.Fields(a.search.Get()) }, Color: matchMark})
+			a.list.Children(a.emptyResults)
+			if id := a.active.Peek(); id != 0 {
+				a.c.Post(func() {
+					if a.active.Peek() == id {
+						a.showTrack(id, false)
+					}
+				})
+			}
+		})
+	})
+}
 func (a *App) trackRow(id int64, row ui.ListRow) {
+	hits := map[string]ui.Element{}
+	// The list still owns focus, arrow keys and its active (editing) row.
+	// Batch membership is independent and stays compact even on Ctrl+A.
+	row.Element().OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks == 2 && ev.Mods == 0 && !a.writing.Peek() {
+			for k, el := range hits {
+				if el.Valid() && el.Bounds().Contains(ev.Window) {
+					a.cell.Set(cellTarget{id, k})
+					break
+				}
+			}
+		}
+		if ev.Kind != ui.PointerPress || ev.Button != 0 || ev.Clicks > 1 {
+			return
+		}
+		if ev.Mods&(ui.Cmd|ui.Shift) != 0 || ui.Untrack(a.choosing) {
+			a.checkTrack(id, ui.Untrack(row.Index), ev.Mods)
+		}
+	})
 	row.Element().ContextMenu(func(m *ui.Menu) {
 		m.Item("勾选此曲").Checked(a.selectAll.Peek() != a.checked.PeekHas(id)).OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) })
 		m.Item("编辑标签").OnClick(func() { a.active.Set(id); a.tab.Set("tags") })
@@ -256,7 +365,7 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 				ui.Box().Style(s.Width(trackCover), s.Height(trackCover), s.Margin(9, 10), s.Radius(4), s.Background(soft))
 				return
 			}
-			a.song(t, row)
+			a.song(t, row, hits)
 		})
 	})
 }

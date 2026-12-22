@@ -3,6 +3,8 @@ package uiapp
 import (
 	"path/filepath"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,7 +14,9 @@ import (
 func (a *App) View() {
 	a.connect()
 	ui.Column().Style(root).OnFileDrop(a.importPaths).OnFileDragOver(a.dragging.Set).Children(func() {
+		a.background(false)
 		a.header()
+		a.guideBar()
 		ui.DynamicOn(a.studio.Get, func(d *lyricDesk) {
 			if d != nil {
 				d.view()
@@ -20,12 +24,13 @@ func (a *App) View() {
 			}
 			a.libraryKeys()
 			ui.Show(func() bool { return a.counts.Get().All == 0 }, a.welcome, func() {
+				shown := a.displayedTrack()
 				ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
 					ui.Column().Style(grow).Children(func() {
 						ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() { a.navigation(); a.catalog() })
-						a.listenBar()
+						a.listenBar(shown)
 					})
-					a.inspector()
+					a.inspector(shown)
 				})
 			})
 		})
@@ -47,20 +52,52 @@ func (a *App) View() {
 	ui.Shortcut(0, ui.KeySpace, a.player.toggle)
 	ui.Shortcut(0, ui.KeyF1, func() { a.help.Set(true) })
 }
+
+// A local read usually completes within a frame or two. Briefly retain
+// the previous layout while loading, but never its focus or actions.
+// Empty results and failed reads always replace the old view immediately.
+func (a *App) displayedTrack() *ui.Signal[*editor] {
+	shown := ui.NewSignal(a.current.Peek())
+	type state struct {
+		track   *editor
+		waiting bool
+	}
+	ui.Watch(func() state {
+		return state{a.current.Get(), a.active.Get() != 0 && a.failure.Get() == ""}
+	}, func(next, _ state) {
+		if next.track == nil && next.waiting && shown.Peek() != nil {
+			ui.OnCleanup(a.c.After(90*time.Millisecond, func() { shown.Set(nil) }))
+			return
+		}
+		shown.Set(next.track)
+	})
+	return shown
+}
+
 func (a *App) libraryKeys() {
+	ui.Shortcut(ui.Cmd, ui.KeyI, func() { a.organize(pasteMode) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyM, func() { a.organize(albumMode) })
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { a.draftHistory(false) })
+	ui.Shortcut(ui.Cmd, ui.KeyY, func() { a.draftHistory(true) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyL, a.pickLyrics)
 	ui.Shortcut(ui.Cmd, ui.KeyO, func() { a.pick(false) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() { a.pick(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
-		if a.searchField.Valid() {
-			a.searchField.Focus()
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(a.searchField, a.search) })
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		switch {
+		case a.multi.Peek() || a.selectAll.Peek() || a.checked.PeekLen() > 0:
+			a.clearChecks()
+		case a.search.Peek() != "" && !a.c.FocusTakesText():
+			a.search.Set("")
 		}
 	})
+	ui.Shortcut(ui.Alt, ui.KeyUp, func() { a.stepTrack(-1) })
+	ui.Shortcut(ui.Alt, ui.KeyDown, func() { a.stepTrack(1) })
 	ui.Shortcut(ui.Cmd, ui.KeyS, a.save)
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyS, a.saveAll)
 	ui.Shortcut(ui.Cmd, ui.KeyM, a.matchCurrentTab)
 	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
-		if a.current.Peek() == nil {
+		if a.active.Peek() == 0 {
 			a.pickLyrics()
 		} else {
 			a.openDesk(a.current.Peek())
@@ -68,10 +105,17 @@ func (a *App) libraryKeys() {
 	})
 	ui.Shortcut(0, ui.KeyF5, a.reload)
 	ui.Shortcut(ui.Cmd, ui.KeyA, func() {
-		if a.ids.Peek().Len() > 0 {
+		if a.ids.Peek().Len() > 0 && !a.querying.Peek() {
 			a.toggleAll()
 		}
 	})
+}
+
+func focusSearch(input *ui.TextInputElement, query *ui.Signal[string]) {
+	if input != nil && input.Valid() {
+		input.Focus()
+		input.SetTextSelection(0, utf8.RuneCountInString(query.Peek()))
+	}
 }
 
 func (a *App) header() {
@@ -79,10 +123,12 @@ func (a *App) header() {
 	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		return s.Of(s.Height(max(43, b.Height)), s.Padding(0, b.Right+9, 0, b.Left+17))
-	}), rowline, s.Gap(3), s.NoShrink(true)).Children(func() {
-		ui.Row().Label(Name).Style(s.Gap(0), s.FontSize(22), s.FontWeight(s.Bold), s.LetterSpacing(-.65), s.NoShrink(true)).Children(func() {
-			ui.Text("Meiko")
-			ui.Text("Tag").Style(s.TextColor(blue))
+	}), rowline, a.wallFill(wallTitle,paper), a.wallBorder(), s.Gap(3), s.NoShrink(true)).Children(func() {
+		ui.Row().Label(Name).Style(s.Gap(8), s.FontSize(19), s.FontWeight(s.Bold), s.LetterSpacing(-.5), s.NoShrink(true)).Children(func() {
+			if mark := decode(Logo(), 52); mark != nil {
+				ui.Image(mark).Style(s.Width(24), s.Height(24))
+			}
+			ui.Text(Name)
 		})
 		ui.Show(func() bool { return a.studio.Get() != nil }, func() {
 			ui.Row().Style(s.Gap(10), s.Margin(1, 0, 0, 10), feedback).Children(func() {
@@ -90,12 +136,16 @@ func (a *App) header() {
 				ui.Text("歌词编辑").Style(caption)
 			})
 		})
+		ui.Show(func() bool { return a.studio.Get() == nil && a.counts.Get().All > 0 }, func() {
+			vline(18).Style(s.Margin(0, 10, 0, 16))
+			action("folder-plus", "添加文件夹", ghost, func() { a.pick(true) }).Style(s.Height(31)).Tooltip("添加文件夹  ·  Ctrl+Shift+O")
+			action("file-plus-2", "添加文件", ghost, func() { a.pick(false) }).Style(s.Height(31)).Tooltip("添加文件  ·  Ctrl+O")
+			action("captions", "打开歌词", ghost, a.pickLyrics).Style(s.Height(31)).Tooltip("独立打开歌词  ·  Ctrl+Shift+L")
+			action("album", "整理与导出", ghost, nil).Style(s.Height(31)).Menu(a.organizeMenu)
+		})
 		ui.Spacer()
-		ui.Show(func() bool { return a.studio.Get() == nil }, func() {
-			tool("file-plus-2", "添加文件  ·  Ctrl+O", func() { a.pick(false) })
-			tool("folder-plus", "添加文件夹  ·  Ctrl+Shift+O", func() { a.pick(true) })
-			tool("captions", "独立打开歌词  ·  Ctrl+Shift+L", a.pickLyrics)
-			vline(15).Style(s.Margin(0, 6))
+		ui.Show(func() bool { return !a.guide.Get() && a.studio.Get() == nil }, func() {
+			action("", "使用指南", ghost, func() { a.guide.Set(true) }).Style(smallStyle)
 		})
 		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		tool("settings", "偏好设置", func() { a.settings.Set(true) })
@@ -107,7 +157,7 @@ func (a *App) openEchoFrom(src echo.Source) {
 	a.openEcho.Set(true)
 }
 func (a *App) welcome() {
-	ui.Column().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Padding(12, 25, 32, 25)).Children(func() {
+	ui.Column().Style(grow,a.wallFill(wallPage,paper), s.Align(s.Center), s.Justify(s.Center), s.Padding(12, 25, 32, 25)).Children(func() {
 		ui.Show(func() bool { return a.loading.Get() || len(a.args) > 0 && (a.scanning.Get() || a.querying.Get()) }, func() { ui.Spinner() }, func() {
 			sources := ui.NewSignalFunc([]echo.Source(nil), nil)
 			go func() {
@@ -125,12 +175,12 @@ func (a *App) welcome() {
 					ui.Row().Style(s.Height(39), rowline).Children(func() {
 						ui.Text("ECHO 曲库").Style(subhead, s.FontSize(17))
 						ui.Spacer()
-						action("folder-open", "打开其他曲库", ghost, func() { a.openEchoFrom(echo.Source{}) }).Style(smallStyle, s.TextColor(muted))
+						action("folder-open", "选择曲库文件", ghost, func() { a.openEchoFrom(echo.Source{}) }).Style(smallStyle, s.TextColor(muted))
 					})
 					ui.Dynamic(func() {
 						found := sources.Get()
 						if len(found) == 0 {
-							action("audio-lines", "从 ECHO 曲库导入", ghost, func() { a.openEchoFrom(echo.Source{}) }).Style(s.Justify(s.Start), s.Height(55), s.FontSize(15))
+							ui.Text("未找到本机曲库，可以手动选择 ECHO 数据库文件。").Style(caption, s.Padding(13, 0))
 							return
 						}
 						for _, src := range found[:min(len(found), 2)] {
@@ -154,7 +204,7 @@ func (a *App) welcome() {
 type navItem struct{ id, icon, text string }
 
 var navs = []navItem{
-	{"all", "music-2", "曲目"}, {"dirty", "pen-line", "未保存"},
+	{"all", "list-music", "全部曲目"}, {"dirty", "pen-line", "未保存"},
 	{"tags", "tags", "标签不全"}, {"lyrics", "mic-vocal", "缺少歌词"}, {"cover", "image", "缺少封面"},
 }
 
@@ -180,8 +230,8 @@ func (a *App) navigation() {
 		if w < 1160 {
 			return s.Px(58)
 		}
-		return s.Px(min(218, max(169, w*.134)))
-	}), s.NoShrink(true), s.Background(mist), s.Padding(9, 9, 10, 9), s.Gap(2)).Children(func() {
+		return s.Px(min(216, max(172, w*.131)))
+	}), s.NoShrink(true), a.wallFill(wallSidebar,mist), s.Padding(9, 9, 10, 9), s.Gap(3)).Children(func() {
 		head := func(text string) {
 			ui.Show(func() bool { return !compact() }, func() {
 				ui.Text(text).Style(caption, s.FontSize(12), s.Margin(16, 11, 5, 11))
@@ -191,13 +241,14 @@ func (a *App) navigation() {
 				}
 			})
 		}
-		nav := func(item navItem, counter bool, fn func()) {
+		nav := func(item navItem, counter bool, fn func()) ui.Element {
 			active := func() bool { return a.filter.Get() == item.id }
-			ui.Button("").Label(item.text).Tooltip(item.text).OnClick(fn).
-				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(11), s.Height(38), s.Radius(7), s.NoShrink(true), s.FontSize(14), s.FontWeight(s.Regular), s.TextColor(body),
-					s.Hover(s.Background(hover)), s.When(active, s.TextColor(blue), s.Background(tint), s.FontWeight(s.Semibold)),
+			return ui.Button("").Label(item.text).Tooltip(item.text).OnClick(fn).
+				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(10), s.Height(38), s.Radius(5), s.NoShrink(true), s.FontSize(14), s.FontWeight(s.Regular), s.TextColor(body),
+					s.Hover(s.Background(hover)), s.When(active, s.TextColor(blue), a.rowFill(navTint,cobalt.Alpha(.18)), s.FontWeight(s.Semibold)),
 					s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
-				icon(item.icon, 17).Style(s.When(active, s.Scale(1.05)), move)
+				selectionMark(active, 9)
+				icon(item.icon, 17)
 				ui.Show(func() bool { return !compact() }, func() {
 					ui.Text(item.text).Style(s.SingleLine(true), grow)
 					if counter {
@@ -219,23 +270,29 @@ func (a *App) navigation() {
 			if i == 2 {
 				head("待整理")
 			}
-			nav(item, true, func() { a.search.Set(""); a.filter.Set(item.id) })
+			nav(item, true, func() { a.filter.Set(item.id) })
 		}
 		head("来源")
 		nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })
 		ui.Show(a.lastEcho, func() {
-			nav(navItem{"echo", "history", "上次导入"}, false, func() { a.search.Set(""); a.filter.Set("echo") })
+			nav(navItem{"echo", "history", "上次导入"}, false, func() { a.filter.Set("echo") })
 		})
 		ui.Spacer()
 		ui.Box().Style(rule, s.Margin(0, 9, 5, 9))
-		nav(navItem{"edit", "sliders-horizontal", "批量编辑"}, false, a.batchEdit)
-		nav(navItem{"save", "save-all", "保存全部"}, false, a.saveAll)
+		nav(navItem{"edit", "list-checks", "批量编辑"}, false, func() {
+			if ui.Untrack(a.numChecked) == 0 {
+				a.multi.Set(true)
+				return
+			}
+			a.batchEdit()
+		}).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() })
+		nav(navItem{"save", "save-all", "保存全部"}, false, a.saveAll).Disabled(func() bool { return a.dirty.Len() == 0 || a.writing.Get() || a.scanning.Get() }).Tooltip("保存全部草稿  ·  Ctrl+Shift+S")
 	})
 }
 
 func (a *App) operation() {
 	ui.Show(func() bool { return a.status.Get() != "" }, func() {
-		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), s.Background(mist), feedback).Children(func() {
+		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), a.wallFill(wallPlayer,mist),a.wallBorder(), feedback).Children(func() {
 			ui.Spinner().Style(s.Width(13), s.Height(13))
 			ui.Text(a.status).Style(caption, grow)
 			action("circle-stop", "停止", ghost, func() {

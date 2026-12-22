@@ -48,6 +48,7 @@ func TestPreview(t *testing.T) {
 	defer tt.Close()
 	shot := func(name string) {
 		t.Helper()
+		tt.MoveTo(ui.Point{X: 14, Y: 14})
 		tt.Advance(time.Second)
 		f, e := os.Create(filepath.Join(out, name+".png"))
 		if e != nil {
@@ -113,6 +114,35 @@ func TestPreview(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		shot("editor")
+		if err := tt.Focus("编辑曲名"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, ui.KeyEnd)
+		tt.Type(" (Live)")
+		if err := tt.Focus("编辑艺术家"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, ui.KeyEnd)
+		tt.Type(" feat. 海風")
+		shot("draft")
+		clickControl(t, tt, "查看修改")
+		tt.Advance(time.Second)
+		clickControl(t, tt, "还原 曲名")
+		shot("review")
+		clickControl(t, tt, "还原 艺术家")
+		clickControl(t, tt, "还原所选")
+		tt.Advance(time.Second)
+		tt.Key(ui.Cmd, ui.KeyA)
+		if app.selectAll.Peek() {
+			shot("selected")
+			tt.Resize(940, 580)
+			tt.SetScale(1)
+			shot("selected-compact")
+			tt.Key(0, ui.KeyEscape)
+			tt.Resize(1600, 900)
+			tt.SetScale(scale)
+			tt.Frame()
+		}
 		if e := tt.Click("歌词"); e != nil {
 			t.Fatal(e)
 		}
@@ -138,6 +168,10 @@ func TestPreview(t *testing.T) {
 		})
 		tt.Frame()
 		shot("studio")
+		tt.Key(ui.Cmd, ui.KeyF)
+		tt.Type("the")
+		shot("find")
+		tt.Key(0, ui.KeyEscape)
 		if e := tt.Click("逐字"); e != nil {
 			t.Fatal(e)
 		}
@@ -182,7 +216,7 @@ func TestPreview(t *testing.T) {
 		shot("settings")
 		app.c.Post(func() { app.settings.Set(false) })
 		tt.MoveTo(ui.Point{X: 12, Y: 17})
-		app.c.Post(func() { app.popMatch.Set(nil); setupTheme(app.c, "dark") })
+		app.c.Post(func() { app.popMatch.Set(nil); app.appearance.mode.Set("dark"); app.applyTheme() })
 		tt.Frame()
 		shot("dark")
 	}

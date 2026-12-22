@@ -36,7 +36,7 @@ func (a *App) quickTools(e *editor) {
 		}
 		a.apply(e, media.Patch{Tags: out})
 	}
-	ui.Row().Style(s.Margin(14, 0, 0, 0), s.NoShrink(true), s.Gap(8)).Children(func() {
+	ui.Row().Style(s.Margin(8, 0, 0, 0), s.NoShrink(true), s.Gap(8)).Children(func() {
 		action("sliders-horizontal", "快速整理", ghost, nil).Style(smallStyle, s.Padding(0, 4), s.TextColor(blue)).Menu(func(m *ui.Menu) {
 			tool := func(name string, fn func()) {
 				m.Item(name).OnClick(fn)

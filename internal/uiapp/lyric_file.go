@@ -112,10 +112,7 @@ func (d *lyricDesk) saveCopy(text, ext string) bool {
 		return false
 	}
 	src := d.sourcePath()
-	stem := strings.TrimSuffix(src, filepath.Ext(src))
-	if strings.HasSuffix(strings.ToLower(stem), ".echo-lyrics") {
-		stem = stem[:len(stem)-len(".echo-lyrics")]
-	}
+	stem := lyrics.Stem(src)
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: d.a.win, Title: "另存为 UTF-8 歌词", DefaultPath: stem + "-edited." + ext, Filters: []mygo.FileFilter{{Name: "歌词文件", Extensions: []string{ext}}}})
 	if err != nil || path == "" {
 		d.a.notice(err)
@@ -133,7 +130,11 @@ func (d *lyricDesk) saveSeparate() {
 		return
 	}
 	if d.revision == 0 {
-		d.saveCopy(d.file.raw, strings.TrimPrefix(filepath.Ext(d.file.path), "."))
+		ext := strings.TrimPrefix(d.file.path[len(lyrics.Stem(d.file.path)):], ".")
+		if !lyrics.Writable(d.file.path) {
+			ext = lyrics.Extension(lyrics.Detect(d.file.raw))
+		}
+		d.saveCopy(d.file.raw, ext)
 		return
 	}
 	kind := d.book.Mode
@@ -168,13 +169,7 @@ func (d *lyricDesk) saveSeparate() {
 		d.a.notice(err)
 		return
 	}
-	ext := strings.ToLower(kind)
-	if kind == lyrics.EchoJSON {
-		ext = "echo-lyrics.json"
-	}
-	if kind == "增强 LRC" {
-		ext = "lrc"
-	}
+	ext := lyrics.Extension(kind)
 	if d.saveCopy(text, ext) {
 		d.file.saved = d.revision
 	}

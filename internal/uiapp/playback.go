@@ -2,18 +2,12 @@ package uiapp
 
 import (
 	"fmt"
-	"os"
 	"time"
 
+	"meikotag/internal/audition"
 	"meikotag/internal/lyrics"
 
 	"github.com/egoist/mygo/audio"
-	_ "github.com/egoist/mygo/audio/aac"
-	_ "github.com/egoist/mygo/audio/aiff"
-	_ "github.com/egoist/mygo/audio/flac"
-	_ "github.com/egoist/mygo/audio/mp3"
-	_ "github.com/egoist/mygo/audio/mp4"
-	_ "github.com/egoist/mygo/audio/vorbis"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -25,6 +19,7 @@ type playback struct {
 	fraction      *ui.Signal[float64]
 	ms            *ui.Signal[int64]
 	length        int64
+	auditionID    int64
 	stop          func()
 	seq           int
 }
@@ -45,6 +40,7 @@ func (p *playback) close() {
 }
 func (p *playback) reset() {
 	p.close()
+	p.auditionID = 0
 	p.length = 0
 	p.busy.Set(false)
 	p.playing.Set(false)
@@ -53,6 +49,12 @@ func (p *playback) reset() {
 }
 func (p *playback) tick() {
 	if p.player == nil {
+		return
+	}
+	if err := p.player.Err(); err != nil {
+		p.close()
+		p.playing.Set(false)
+		p.a.notice(fmt.Errorf("试听中断 · %w", err))
 		return
 	}
 	ms := p.player.Position().Milliseconds()
@@ -132,15 +134,9 @@ func (p *playback) toggle() {
 	p.busy.Set(true)
 	p.seq++
 	seq := p.seq
+	path, format := e.record.Path, e.record.Format
 	go func() {
-		f, err := os.Open(e.record.Path)
-		var play *audio.Player
-		if err == nil {
-			play, err = audio.OpenStream(f)
-			if err != nil {
-				f.Close()
-			}
-		}
+		play, err := audition.Open(path, format)
 		if p.a.ctx.Err() != nil {
 			if play != nil {
 				play.Close()
@@ -178,17 +174,87 @@ func (p *playback) position() int64 {
 	}
 	return p.ms.Peek()
 }
+
+// A transport step keeps playing only when the user was already listening.
+// The active ID gates the deferred play, including rapid skips during I/O.
+func (a *App) stepTrack(delta int) {
+	if a.writing.Peek() || a.querying.Peek() || a.studio.Peek() != nil {
+		return
+	}
+	ids := a.ids.Peek()
+	i := ids.Index(a.active.Peek())
+	next := i + delta
+	if i < 0 || next < 0 || next >= ids.Len() {
+		return
+	}
+	id := ids.At(next)
+	if a.player.playing.Peek() || a.player.busy.Peek() || a.player.auditionID != 0 {
+		a.player.auditionID = id
+	}
+	a.active.Set(id)
+	a.showTrack(id, true)
+}
+
+func (a *App) showTrack(id int64, animate bool) {
+	if a.list == nil || !a.list.Valid() || id == 0 {
+		return
+	}
+	i := a.ids.Peek().Index(id)
+	if i < 0 {
+		return
+	}
+	first, last := a.list.Visible()
+	if animate && last > first && i >= first-2 && i <= last+2 {
+		a.list.ScrollTo(i, 0, followMotion)
+	} else {
+		a.list.ScrollTo(i, 0)
+	}
+}
+
+func (a *App) audition(id int64) {
+	if a.cell.Peek().id == id {
+		return
+	}
+	if a.writing.Peek() || ui.Untrack(a.choosing) || id != a.active.Peek() {
+		return
+	}
+	if e := a.current.Peek(); e != nil && e.record.ID == id {
+		a.player.toggle()
+	} else if a.failure.Peek() == "" {
+		a.player.auditionID = id
+	}
+}
+
 func (p *playback) transport(e *editor, precise bool) {
-	ui.Button("").Label("播放或暂停").Tooltip("试听或暂停  ·  空格").OnClick(p.toggle).Style(ghost, s.Width(37), s.Height(37), s.Radius(18.5), s.Pressed(s.Scale(.93)), s.Padding(0), s.TextColor(ink)).Children(func() {
-		ui.Show(p.busy, func() { ui.Spinner().Style(s.Width(17), s.Height(17)) }, func() {
-			ui.DynamicOn(p.playing.Get, func(on bool) {
-				if on {
-					icon("pause-solid", 20).Style(appear)
-				} else {
-					icon("play-solid", 20).Style(appear)
-				}
+	ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
+		step := func(icon, name, key string, delta int) {
+			tool(icon, name, func() { p.a.stepTrack(delta) }).Style(s.Width(29), s.Height(34)).
+				Tooltip(name + "  ·  Alt+" + key).
+				Disabled(func() bool {
+					ids := p.a.ids.Get()
+					i := ids.Index(e.record.ID)
+					return i < 0 || i+delta < 0 || i+delta >= ids.Len() || p.a.querying.Get() || p.a.writing.Get()
+				})
+		}
+		if !precise {
+			step("skip-back", "上一首", "↑", -1)
+		}
+		ui.Button("").Label("播放或暂停").Tooltip("试听或暂停  ·  空格").OnClick(p.toggle).
+			Style(primary, s.Width(37), s.Height(37), s.Radius(19), s.Hover(s.Scale(1.045)), s.Pressed(s.Scale(.94)), s.Padding(0)).
+			Disabled(p.a.writing).Children(func() {
+			ui.Show(p.busy, func() { ui.Spinner().Style(s.Width(17), s.Height(17)) }, func() {
+				ui.DynamicOn(p.playing.Get, func(on bool) {
+					if on {
+						icon("pause-solid", 18).Style(appear)
+					} else {
+						icon("play-solid", 18).Style(s.Margin(0, 0, 0, 2), appear)
+					}
+				})
 			})
 		})
+		if !precise {
+			step("skip-forward", "下一首", "↓", 1)
+		}
 	})
 	format := timeCode
 	width := float32(44)
@@ -200,23 +266,38 @@ func (p *playback) transport(e *editor, precise bool) {
 	p.seekbar(e)
 	ui.Text(format(e.record.Millis)).Style(caption, figures, s.NoShrink(true))
 }
-func (a *App) listenBar() {
-	ui.Row().Style(before, s.Height(66), s.NoShrink(true), s.Background(mist), s.Padding(0, 17), s.Gap(9)).Children(func() {
-		ui.DynamicOn(a.current.Get, func(e *editor) {
+func (a *App) listenBar(shown *ui.Signal[*editor]) {
+	stale := func() bool { return shown.Get() != a.current.Get() }
+	ui.Row().IgnoreInput(stale).AccessHidden(stale).Style(before, s.Height(69), s.NoShrink(true), a.wallFill(wallPlayer,soft),a.wallBorder(), s.Padding(0, 15), s.Gap(8), s.When(a.tightList, s.Padding(0, 9), s.Gap(4))).Children(func() {
+		ui.DynamicOn(shown.Get, func(e *editor) {
 			if e == nil {
-				ui.Text("选择曲目试听").Style(caption)
+				ui.Text(func() string {
+					if a.active.Get() != 0 && a.failure.Get() == "" {
+						return "正在读取歌曲…"
+					}
+					return "选择曲目试听"
+				}).Style(caption)
 				return
 			}
-			ui.Row().Style(s.Width(s.Percent(26)), s.MaxWidth(310), s.Gap(11), s.MinWidth(140), s.NoShrink(true)).Children(func() {
-				ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) { albumImage(b, 42, 4).Style(appear) })
+			ui.Button("").Label("定位当前曲目").Tooltip("在列表中定位这首歌").OnClick(func() {
+				a.showTrack(e.record.ID, true)
+				if a.list != nil && a.list.Valid() {
+					a.list.Focus()
+				}
+			}).
+				Style(ghost, s.Height(54), s.Width(s.Percent(25)), s.MaxWidth(295), s.Gap(10), s.Padding(0, 4), s.MinWidth(124), s.NoShrink(true), s.Justify(s.Start)).Children(func() {
+				ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) { albumImage(b, 43, 4).Style(appear) })
 				ui.Column().Style(grow, s.Gap(2)).Children(func() {
-					ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("TITLE")), e.record.DisplayTitle()) }).Style(subhead, s.FontSize(14)).Tooltip(e.record.Path)
+					ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("TITLE")), e.record.DisplayTitle()) }).Style(subhead, s.FontSize(14))
 					ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("ARTIST")), "未知艺术家") }).Style(caption, s.FontSize(12))
 				})
 			})
 			a.player.transport(e, false)
 			vline(16)
-			action("captions", "编辑歌词", ghost, func() { a.openDesk(e) }).Style(smallStyle, s.TextColor(blue)).Tooltip("展开逐行与逐字编辑   Ctrl+L")
+			action("captions", "预览歌词", ghost, func() { a.tab.Set("preview") }).
+				Style(smallStyle, s.Height(34), s.FontSize(13), s.When(a.tightList, s.Padding(0, 4)), s.TextColor(blue),
+					s.When(func() bool { return a.tab.Get() == "preview" }, s.Background(tint))).Tooltip("随试听进度滚动歌词")
+			tool("file-pen-line", "详细编辑歌词", func() { a.openDesk(e) }).Tooltip("展开逐行与逐字编辑  ·  Ctrl+L")
 		})
 	})
 }

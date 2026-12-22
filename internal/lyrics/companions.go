@@ -37,7 +37,14 @@ func structuredKind(text string) string {
 		head = head[:4096]
 	}
 	switch {
+	case strings.HasPrefix(head, "[") && strings.Contains(strings.ToUpper(head), "[SUBTITLE]") && sbvRow.MatchString(text):
+		return "SUB"
+	case isLabelTrack(head):
+		return "LAB"
 	case strings.HasPrefix(head, "{"):
+		if frameRow.MatchString(head) {
+			return "MicroDVD"
+		}
 		if strings.Contains(head, `"events"`) && strings.Contains(text, `"tStartMs"`) {
 			return "JSON3"
 		}
@@ -75,6 +82,9 @@ func structuredKind(text string) string {
 		}
 	}
 	if len(head) > 0 && head[0] >= '0' && head[0] <= '9' && sbvRow.MatchString(head) {
+		if subBreak.MatchString(head) {
+			return "SUB"
+		}
 		return "SBV"
 	}
 	return ""
@@ -102,6 +112,19 @@ func (l *echoLyric) syllable(start, end int64, body string) {
 func structured(kind, text string) []echoLyric {
 	var lines []echoLyric
 	switch kind {
+	case "MicroDVD":
+		return microLines(text)
+	case "VTT", "SRT":
+		return subtitleLines(text, kind)
+	case "ASS":
+		return assLines(text)
+	case "LAB":
+		for _, m := range labRow.FindAllStringSubmatch(text, -1) {
+			start, end := parseClock(m[1]), parseClock(m[2])
+			if end >= start {
+				lines = append(lines, timed(start, end, m[3]))
+			}
+		}
 	case "KSC":
 		for _, m := range kscRow.FindAllStringSubmatch(text, -1) {
 			start, end := parseClock(m[1]), parseClock(m[2])
@@ -236,6 +259,13 @@ func structured(kind, text string) []echoLyric {
 					l.Text = LRCStamp.ReplaceAllString(row, "")
 					if len(l.Words) > 0 {
 						l.End = l.Words[len(l.Words)-1].End
+						if last := strings.LastIndexByte(row, '['); last > 0 {
+							if t := LRCStamp.FindStringSubmatch(row[last:]); t != nil && len(t[0]) == len(row)-last {
+								if end := stamp(t) - offset; end > start && (l.End == nil || end > *l.End) {
+									l.End = &end
+								}
+							}
+						}
 					}
 				}
 			}
@@ -243,7 +273,7 @@ func structured(kind, text string) []echoLyric {
 				lines = append(lines, l)
 			}
 		}
-	case "SBV", "SAMI":
+	case "SBV", "SUB", "SAMI":
 		pat := sbvRow
 		if kind == "SAMI" {
 			pat = syncTag
@@ -260,9 +290,12 @@ func structured(kind, text string) []echoLyric {
 			}
 			start := number(text[m[2]:m[3]])
 			end := int64(0)
-			if kind == "SBV" {
+			if kind == "SBV" || kind == "SUB" {
 				start = parseClock(text[m[2]:m[3]])
 				end = parseClock(text[m[4]:m[5]])
+				if kind == "SUB" {
+					body = subBreak.ReplaceAllString(body, "\n")
+				}
 			} else if i+1 < len(idx) {
 				end = number(text[idx[i+1][2]:idx[i+1][3]])
 			}
@@ -323,12 +356,20 @@ func shiftStructured(kind, text string, delta int64) (string, error) {
 		return re.ReplaceAllStringFunc(raw, func(s string) string {
 			m := re.FindStringSubmatchIndex(s)
 			edit := ms
+			if kind == "LAB" {
+				edit = func(v string) string {
+					return strconv.FormatFloat(float64(shift(parseClock(v)))/1000, 'f', 6, 64)
+				}
+			}
 			if kind == "MPL2" {
 				edit = func(s string) string { return strconv.FormatInt(shift(number(s)*100)/100, 10) }
 			}
-			if kind == "SBV" || kind == "KSC" {
+			if kind == "SBV" || kind == "SUB" || kind == "KSC" {
 				edit = func(s string) string {
 					v := shift(parseClock(s))
+					if kind == "SUB" {
+						return centisecondTime(v)
+					}
 					if kind == "SBV" {
 						return SubtitleTime(v, true)
 					}
@@ -339,9 +380,13 @@ func shiftStructured(kind, text string, delta int64) (string, error) {
 		})
 	}
 	switch kind {
+	case "MicroDVD":
+		return shiftFrames(text, delta)
 	case "KSC":
 		return pair(kscRow, text), nil
-	case "SBV":
+	case "LAB":
+		return pair(labRow, text), nil
+	case "SBV", "SUB":
 		return pair(sbvRow, text), nil
 	case "MPL2":
 		return pair(shortPair, text), nil
