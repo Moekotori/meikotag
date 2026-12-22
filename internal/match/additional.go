@@ -6,17 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
 const QQ = "QQ 音乐"
 const AMLL = "AMLL"
 
-var songID = regexp.MustCompile(`^[a-zA-Z0-9]{1,32}$`)
+var songID = lazyregexp.New(`^[a-zA-Z0-9]{1,32}$`)
 
 func (c *Client) qq(ctx context.Context, q Query) ([]Candidate, error) {
 	var data struct {

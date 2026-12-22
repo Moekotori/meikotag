@@ -14,10 +14,11 @@
 | [preview](internal/preview/) | `stream.go` 调用可选的外部 FFmpeg 进行本地流式解码，随试听结束释放进程 | 无 |
 | [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调本地文件更名和索引更新，`order.go` 管理结果顺序，`report.go` 记录批次结果 | echo、media |
 | [echo](internal/echo/) | `catalog.go`、`detail.go` 读取 ECHO 源库，`table.go` 转换标签表 | lyrics、media |
-| [match](internal/match/) | `client.go`、`additional.go` 请求各来源，`search.go` 补搜与重试，`album.go` 查询整专，`score.go` 评分，`routing.go`、`resolve.go` 生成候选变更 | media |
-| [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件 | lyrics、match、media |
+| [match](internal/match/) | `client.go`、`additional.go` 请求各来源，`search.go` 补搜与重试，`album.go` 查询整专，`score.go` 评分，`routing.go`、`resolve.go` 生成候选变更 | media、lazyregexp |
+| [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件 | lyrics、match、media、lazyregexp |
 | [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复。`caf.go`、`matroska*.go`、`mobile_audio.go` 处理容器，`pcm.go`、`ogg_audio.go`、`matroska_audio.go` 提供可定位的音频读取接口，`adts.go` 统计 AAC 帧。`disc.go` 和 `sidecar.go` 处理整碟与独立标签 | dsd |
-| [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对同名分轨，`midi.go` 只读提取。格式解析汇入 `sheet.go` 的行与词，`timing.go` 调度偏移与转换，`sheet_output.go`、`extra_output.go`、`portable_output.go` 生成目标格式 | 无 |
+| [lazyregexp](internal/lazyregexp/) | 为歌词、匹配与整理模块按需编译静态表达式，避免在单曲启动时创建尚未使用的格式识别器。只依赖标准库，不接收用户输入的规则 | 无 |
+| [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对同名分轨，`midi.go` 只读提取。格式解析汇入 `sheet.go` 的行与词，`timing.go` 调度偏移与转换，`sheet_output.go`、`extra_output.go`、`portable_output.go` 生成目标格式 | lazyregexp |
 | [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现 | 无 |
 
 ### 文件与接口

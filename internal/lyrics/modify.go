@@ -3,7 +3,6 @@ package lyrics
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,9 +10,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/segmenter"
+
+	"meikotag/internal/lazyregexp"
 )
 
-var editTime = regexp.MustCompile(`^(?:(\d{1,3}):)?(\d{1,5}):([0-5]?\d)(?:[.,:](\d{1,3}))?$`)
+var editTime = lazyregexp.New(`^(?:(\d{1,3}):)?(\d{1,5}):([0-5]?\d)(?:[.,:](\d{1,3}))?$`)
 
 // ReadTime accepts a clock or integer milliseconds. No arbitrary text
 // should ever turn into a valid 00:00 stamp.

@@ -4,13 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
-var frameRow = regexp.MustCompile(`(?m)^[ \t]*\{(\d{1,10})\}\{(\d{0,10})\}([^\r\n]*)`)
-var frameStyle = regexp.MustCompile(`(?i)\{[ycfsoph]:[^}]*\}`)
+var frameRow = lazyregexp.New(`(?m)^[ \t]*\{(\d{1,10})\}\{(\d{0,10})\}([^\r\n]*)`)
+var frameStyle = lazyregexp.New(`(?i)\{[ycfsoph]:[^}]*\}`)
 
 // An explicit rate takes precedence. For legacy files without a rate use
 // the conventional 23.976 fps fallback. Preserve the header on time shifts.

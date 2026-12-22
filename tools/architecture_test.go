@@ -15,17 +15,18 @@ import (
 // and build tags, including the native list and its fallback.
 func TestModuleBoundaries(t *testing.T) {
 	allowed := map[string][]string{
-		"artwork":  nil,
-		"audition": {"media", "dsd", "preview"},
-		"preview":  nil,
-		"dsd":      nil,
-		"lyrics":   nil,
-		"media":    {"dsd"},
-		"echo":     {"lyrics", "media"},
-		"match":    {"media"},
-		"organize": {"lyrics", "match", "media"},
-		"library":  {"echo", "media"},
-		"uiapp":    {"artwork", "audition", "echo", "library", "lyrics", "match", "media", "organize"},
+		"artwork":    nil,
+		"audition":   {"media", "dsd", "preview"},
+		"preview":    nil,
+		"dsd":        nil,
+		"lazyregexp": nil,
+		"lyrics":     {"lazyregexp"},
+		"media":      {"dsd"},
+		"echo":       {"lyrics", "media"},
+		"match":      {"media", "lazyregexp"},
+		"organize":   {"lyrics", "match", "media", "lazyregexp"},
+		"library":    {"echo", "media"},
+		"uiapp":      {"artwork", "audition", "echo", "library", "lyrics", "match", "media", "organize"},
 	}
 	root := filepath.Join("..", "internal")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

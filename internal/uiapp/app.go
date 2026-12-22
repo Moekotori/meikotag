@@ -103,6 +103,7 @@ type App struct {
 	journal         *draftJournal
 	recovering      *workbenchCopy
 	recoveryReady   *ui.Signal[bool]
+	resumeCount     int
 	initErr         error
 	draftSeq        uint64
 	qq, amll, smart *ui.Signal[bool]
@@ -193,9 +194,11 @@ func New(db *library.Store, args []string) *App {
 		tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
 	}
 	a.journal = &draftJournal{store: db}
-	a.recoveryReady = b(db.HasRecovery())
+	sheet, remaining, initialErr := db.RecoveryHint()
+	a.recoveryReady = b(sheet)
+	a.resumeCount = remaining
 	ids, err := db.DraftIDs()
-	a.initErr = err
+	a.initErr = errors.Join(initialErr, err)
 	for _, id := range ids {
 		a.drafts[id] = draft{onDisk: true}
 	}
@@ -310,15 +313,13 @@ func (a *App) connect() {
 			a.c.ToastAction("已恢复 "+count(n)+" 首草稿", "查看", func() { a.search.Set(""); a.filter.Set("dirty") })
 		})
 	}
-	go func() {
-		if b, err := a.db.LastBatch(a.ctx); err == nil && b.Options != "" && b.Done < b.Total {
-			a.c.Post(func() {
-				if a.ctx.Err() == nil && !a.writing.Peek() {
-					a.c.ToastAction(fmt.Sprintf("上次还有 %s 首未处理", count(b.Total-b.Done)), "查看任务", a.reopenReport)
-				}
-			})
-		}
-	}()
+	if n := a.resumeCount; n > 0 {
+		a.c.Post(func() {
+			if a.ctx.Err() == nil && !a.writing.Peek() {
+				a.c.ToastAction(fmt.Sprintf("上次还有 %s 首未处理", count(n)), "查看任务", a.reopenReport)
+			}
+		})
+	}
 	if len(a.args) != 0 {
 		a.c.Post(func() { a.importSources(a.args, true) })
 	}

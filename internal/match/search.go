@@ -3,10 +3,11 @@ package match
 import (
 	"cmp"
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"meikotag/internal/lazyregexp"
 )
 
 // Options is a value snapshot. Retries are only valid for the same query,
@@ -32,8 +33,8 @@ func (r Result) Failed() []string {
 	return out
 }
 
-var simplify = regexp.MustCompile(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(?:feat\.?|ft\.?)\s+.+)\s*$`)
-var primaryArtist = regexp.MustCompile(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
+var simplify = lazyregexp.New(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(?:feat\.?|ft\.?)\s+.+)\s*$`)
+var primaryArtist = lazyregexp.New(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
 
 func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Query, more bool) ([]Candidate, SourceReport) {
 	log := SourceReport{Name: name}

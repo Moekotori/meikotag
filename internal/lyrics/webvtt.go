@@ -3,13 +3,14 @@ package lyrics
 import (
 	"errors"
 	"html"
-	"regexp"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
 var (
-	cueHeader  = regexp.MustCompile(`^[ \t]*(` + clock.String() + `)[ \t]*-->[ \t]*(` + clock.String() + `)(?:[ \t].*)?\r?$`)
-	inlineTime = regexp.MustCompile(`<((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})>`)
+	cueHeader  = lazyregexp.New(`^[ \t]*(` + clock.String() + `)[ \t]*-->[ \t]*(` + clock.String() + `)(?:[ \t].*)?\r?$`)
+	inlineTime = lazyregexp.New(`<((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})>`)
 )
 
 // Work only inside cue blocks. Timestamps that occur in notes, CSS, cue

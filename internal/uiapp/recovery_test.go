@@ -37,8 +37,8 @@ func TestRestoreDraftAndWorkbench(t *testing.T) {
 	if e := a.journal.flush(); e != nil {
 		t.Fatal(e)
 	}
-	if !a.db.HasRecovery() {
-		t.Fatal("missing workbench")
+	if sheet, pending, err := a.db.RecoveryHint(); err != nil || !sheet || pending != 0 {
+		t.Fatal("missing workbench", sheet, pending, err)
 	}
 	tt.Close()
 	a.db.Close()
@@ -67,7 +67,10 @@ func TestRestoreDraftAndWorkbench(t *testing.T) {
 	if e := a.journal.flush(); e != nil {
 		t.Fatal(e)
 	}
-	if ids, e := a.db.DraftIDs(); e != nil || len(ids) != 0 || a.db.HasRecovery() {
+	if sheet, pending, err := a.db.RecoveryHint(); err != nil || sheet || pending != 0 {
+		t.Fatal("failed to clear recovery hint", sheet, pending, err)
+	}
+	if ids, e := a.db.DraftIDs(); e != nil || len(ids) != 0 {
 		t.Fatal("failed to clear", ids, e)
 	}
 }

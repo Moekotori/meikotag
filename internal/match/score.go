@@ -5,12 +5,12 @@ package match
 import (
 	"cmp"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
@@ -36,9 +36,9 @@ type Evidence struct {
 	ExactISRC                             bool
 }
 
-var trackIndex = regexp.MustCompile(`^\s*(?:\d{1,2}[-.])?\d{1,3}[\s._-]+`)
-var separators = regexp.MustCompile(`\s+[-–—]\s+`)
-var isrcPattern = regexp.MustCompile(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
+var trackIndex = lazyregexp.New(`^\s*(?:\d{1,2}[-.])?\d{1,3}[\s._-]+`)
+var separators = lazyregexp.New(`\s+[-–—]\s+`)
+var isrcPattern = lazyregexp.New(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
 
 func FromTrack(r media.Record) Query {
 	q := Query{Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
@@ -70,18 +70,18 @@ func canonical(s string) string {
 	return b.String()
 }
 
-var variations = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
-	regexp.MustCompile(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
-	regexp.MustCompile(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`),
-	regexp.MustCompile(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
-	regexp.MustCompile(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
-	regexp.MustCompile(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),
-	regexp.MustCompile(`(?i)\b(sped[\s-]*up|nightcore|speed[\s-]*up)\b|加速`),
-	regexp.MustCompile(`(?i)\bslowed\b|降速|慢速`),
-	regexp.MustCompile(`(?i)\b(radio edit|short|tv size|edit)\b|剪辑|截取`),
-	regexp.MustCompile(`(?i)\bextended\b|加长|加長`),
-	regexp.MustCompile(`(?i)\bdemo\b|小样`),
+var variations = []*lazyregexp.Pattern{
+	lazyregexp.New(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
+	lazyregexp.New(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
+	lazyregexp.New(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`),
+	lazyregexp.New(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
+	lazyregexp.New(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
+	lazyregexp.New(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),
+	lazyregexp.New(`(?i)\b(sped[\s-]*up|nightcore|speed[\s-]*up)\b|加速`),
+	lazyregexp.New(`(?i)\bslowed\b|降速|慢速`),
+	lazyregexp.New(`(?i)\b(radio edit|short|tv size|edit)\b|剪辑|截取`),
+	lazyregexp.New(`(?i)\bextended\b|加长|加長`),
+	lazyregexp.New(`(?i)\bdemo\b|小样`),
 }
 
 var editionNames = []string{"现场版", "混音版", "伴奏", "不插电", "翻唱", "重制版", "加速版", "降速版", "剪辑版", "加长版", "小样"}

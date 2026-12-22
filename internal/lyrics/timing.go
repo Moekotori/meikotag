@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
 type Line struct {
@@ -17,19 +18,19 @@ type Line struct {
 }
 
 var (
-	LRCStamp   = regexp.MustCompile(`[\[<](\d{1,5}):([0-5]?\d)(?:[.,:](\d{1,3}))?[\]>]`)
-	yWord      = regexp.MustCompile(`\(\d{1,10},\d{1,8},\d+\)`)
-	wordHead   = regexp.MustCompile(`\[(\d{1,10}),(\d{1,10})\]`)
-	word       = regexp.MustCompile(`\((\d{1,10}),(\d{1,8})(?:,\d+)?\)`)
-	kTag       = regexp.MustCompile(`<\d+,\d+,\d+>`)
-	clock      = regexp.MustCompile(`(?:\d{1,3}:)?\d{1,3}:\d{2}[\.,]\d{1,3}`)
-	ttmlRoot   = regexp.MustCompile(`<(?:[[:alnum:]_.-]+:)?tt(?:\s|>)`)
-	ttmlTime   = regexp.MustCompile(`(?i)\s(?:begin|end)\s*=\s*["']([^"']+)["']`)
-	xmlTag     = regexp.MustCompile(`<[^>]*>`)
-	assTag     = regexp.MustCompile(`\{[^}]*\}`)
-	lrcMeta    = regexp.MustCompile(`(?i)^\[(ar|al|ti|by|au|re|ve|offset|length|tool|id|kana|language|hash|sign|total):[^\]]*\]$`)
-	lineOffset = regexp.MustCompile(`(?i)\[offset:\s*([+-]?\d+)\]`)
-	qrcXML     = regexp.MustCompile(`(?s)LyricContent\s*=\s*"([^"]+)"`)
+	LRCStamp   = lazyregexp.New(`[\[<](\d{1,5}):([0-5]?\d)(?:[.,:](\d{1,3}))?[\]>]`)
+	yWord      = lazyregexp.New(`\(\d{1,10},\d{1,8},\d+\)`)
+	wordHead   = lazyregexp.New(`\[(\d{1,10}),(\d{1,10})\]`)
+	word       = lazyregexp.New(`\((\d{1,10}),(\d{1,8})(?:,\d+)?\)`)
+	kTag       = lazyregexp.New(`<\d+,\d+,\d+>`)
+	clock      = lazyregexp.New(`(?:\d{1,3}:)?\d{1,3}:\d{2}[\.,]\d{1,3}`)
+	ttmlRoot   = lazyregexp.New(`<(?:[[:alnum:]_.-]+:)?tt(?:\s|>)`)
+	ttmlTime   = lazyregexp.New(`(?i)\s(?:begin|end)\s*=\s*["']([^"']+)["']`)
+	xmlTag     = lazyregexp.New(`<[^>]*>`)
+	assTag     = lazyregexp.New(`\{[^}]*\}`)
+	lrcMeta    = lazyregexp.New(`(?i)^\[(ar|al|ti|by|au|re|ve|offset|length|tool|id|kana|language|hash|sign|total):[^\]]*\]$`)
+	lineOffset = lazyregexp.New(`(?i)\[offset:\s*([+-]?\d+)\]`)
+	qrcXML     = lazyregexp.New(`(?s)LyricContent\s*=\s*"([^"]+)"`)
 )
 
 func number(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }

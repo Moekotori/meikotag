@@ -2,8 +2,9 @@ package lyrics
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
 // Without a BOM require a run of printable ASCII code units (typically a
@@ -32,7 +33,7 @@ func looksUTF16(b []byte, zero int) bool {
 	return false
 }
 
-var xmlEncoding = regexp.MustCompile(`(?i)\sencoding\s*=\s*["']([a-z][a-z0-9._-]*)["']`)
+var xmlEncoding = lazyregexp.New(`(?i)\sencoding\s*=\s*["']([a-z][a-z0-9._-]*)["']`)
 
 // Text files are always written in UTF-8. Only change the XML declaration
 // in the exported copy, not encoding fields or markup in the editable text.

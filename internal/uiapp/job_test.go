@@ -301,6 +301,9 @@ func TestStopFromStatusAndContinueAfterReopening(t *testing.T) {
 	a, tt = open(next)
 	defer a.db.Close()
 	defer tt.Close()
+	if a.resumeCount != 6 || a.initErr != nil {
+		t.Fatal("incorrect startup hint", a.resumeCount, a.initErr)
+	}
 	a.c.Post(a.reopenReport)
 	eventually(t, tt, func() bool { return a.report.Peek() != nil })
 	tt.Advance(time.Second)

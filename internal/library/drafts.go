@@ -62,10 +62,16 @@ func (s *Store) readDraft(ctx context.Context, id int64, art bool) (TableChange,
 	}
 	return d, nil
 }
-func (s *Store) HasRecovery() bool {
-	var present bool
-	return s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM lyric_recovery)").Scan(&present) == nil && present
+
+// RecoveryHint reads two scalar values on the existing startup connection.
+// Even a large rename plan stays on disk until the user opens the report.
+func (s *Store) RecoveryHint() (sheet bool, remaining int, err error) {
+	err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM lyric_recovery),
+ coalesce((SELECT total-done FROM last_job j WHERE j.single=1 AND j.done<j.total
+ AND EXISTS(SELECT 1 FROM job_options o WHERE o.single=1 AND o.started=j.started)),0)`).Scan(&sheet, &remaining)
+	return
 }
+
 func (s *Store) Recovery(ctx context.Context) (Recovery, error) {
 	var r Recovery
 	err := s.db.QueryRowContext(ctx, "SELECT track_id,path,revision,data FROM lyric_recovery WHERE single=1").Scan(&r.TrackID, &r.Path, &r.Revision, &r.Data)
