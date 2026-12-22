@@ -17,13 +17,14 @@ type Line struct {
 }
 
 var (
-	LRCStamp   = regexp.MustCompile(`[\[<](\d{1,5}):([0-5]?\d)(?:[.:](\d{1,3}))?[\]>]`)
+	LRCStamp   = regexp.MustCompile(`[\[<](\d{1,5}):([0-5]?\d)(?:[.,:](\d{1,3}))?[\]>]`)
+	yWord      = regexp.MustCompile(`\(\d{1,10},\d{1,8},\d+\)`)
 	wordHead   = regexp.MustCompile(`\[(\d{1,10}),(\d{1,10})\]`)
 	word       = regexp.MustCompile(`\((\d{1,10}),(\d{1,8})(?:,\d+)?\)`)
 	kTag       = regexp.MustCompile(`<\d+,\d+,\d+>`)
 	clock      = regexp.MustCompile(`(?:\d{1,3}:)?\d{1,3}:\d{2}[\.,]\d{1,3}`)
 	ttmlRoot   = regexp.MustCompile(`<(?:[[:alnum:]_.-]+:)?tt(?:\s|>)`)
-	ttmlTime   = regexp.MustCompile(`(?i)\b(?:begin|end)\s*=\s*["']([^"']+)["']`)
+	ttmlTime   = regexp.MustCompile(`(?i)\s(?:begin|end)\s*=\s*["']([^"']+)["']`)
 	xmlTag     = regexp.MustCompile(`<[^>]*>`)
 	assTag     = regexp.MustCompile(`\{[^}]*\}`)
 	lrcMeta    = regexp.MustCompile(`(?i)^\[(ar|al|ti|by|au|re|ve|offset|length|tool|id|kana|language|hash|sign|total):[^\]]*\]$`)
@@ -89,7 +90,7 @@ func Detect(text string) string {
 		if kTag.MatchString(text) {
 			return "KRC"
 		}
-		if strings.Contains(text, ",0)") {
+		if yWord.MatchString(text) {
 			return "YRC"
 		}
 		if !word.MatchString(text) {
@@ -111,6 +112,13 @@ func Parse(text string) []Line {
 
 func parseDetected(text, kind string) []Line {
 	switch kind {
+	case bundleJSON:
+		rows, _ := bundleRows(text)
+		lines := make([]Line, 0, len(rows))
+		for _, c := range rows {
+			lines = append(lines, Line{Start: c.Start, End: c.End, Text: c.Text})
+		}
+		return lines
 	case EchoJSON:
 		return echoPreview(text)
 	case "TTML":
@@ -274,8 +282,8 @@ func ExportTrack(tags map[string][]string, duration int64, key, target string) (
 		return "", err
 	}
 	switch target {
-	case "TTML", "LQE":
-		if book.Blocked(Trans) || book.Blocked(Roman) || target == "TTML" && book.Blocked(Kana) {
+	case "TTML", "LQE", "Lyrics JSON", "Lyrics YAML":
+		if book.Blocked(Trans) || book.Blocked(Roman) || target != "LQE" && book.Blocked(Kana) {
 			return "", errors.New("附加轨未对齐，请先在详细编辑中校正")
 		}
 	}

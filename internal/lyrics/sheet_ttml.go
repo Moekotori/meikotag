@@ -21,6 +21,8 @@ func ttmlCues(raw string) ([]Cue, error) {
 	times := defaultTTMLClock()
 	var parts []string
 	names := map[string]string{}
+	alternatives := ttmlAlternatives{}
+	var lineID string
 	var agent string
 	var out []Cue
 	var line *Cue
@@ -68,6 +70,10 @@ func ttmlCues(raw string) ([]Cue, error) {
 				switch name {
 				case "tt":
 					times.configure(el)
+				case "translation", "transliteration":
+					if err := alternatives.read(d, el); err != nil {
+						return nil, err
+					}
 				case "agent":
 					agent = xmlValue(el, "id")
 				case "name":
@@ -92,6 +98,13 @@ func ttmlCues(raw string) ([]Cue, error) {
 				}
 			}
 			if name == "p" {
+				if line != nil {
+					return nil, errors.New("TTML 段落不能嵌套")
+				}
+				lineID = xmlValue(el, "key")
+				if lineID == "" {
+					lineID = xmlValue(el, "id")
+				}
 				line = &Cue{Start: -1}
 				if len(parts) > 0 {
 					line.Part = parts[len(parts)-1]
@@ -188,6 +201,9 @@ func ttmlCues(raw string) ([]Cue, error) {
 				line.Roman = strings.TrimSpace(roman.String())
 				line.Kana = strings.TrimSpace(kana.String())
 				line.Backing = strings.TrimSpace(bg.String())
+				if lineID != "" {
+					alternatives[lineID].apply(line)
+				}
 				j := 0
 				for i, w := range line.Words {
 					w.Text = words[i].String()

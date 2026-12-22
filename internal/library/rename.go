@@ -76,7 +76,18 @@ func (s *Store) PlanRename(ctx context.Context, t media.Summary, to string) (Ren
 	if err = checkDestination(backupOf(to)); err != nil {
 		return p, err
 	}
-	if rec, ok := s.Receipt(t.Path); ok {
+	rec, lookup := s.readReceipt(ctx, t.Path)
+	switch {
+	case errors.Is(lookup, sql.ErrNoRows):
+		if _, e := os.Lstat(backupOf(t.Path)); !errors.Is(e, os.ErrNotExist) {
+			if e != nil {
+				return p, e
+			}
+			return p, errors.New("找到未登记的备份，无法确认归属，已保留原名")
+		}
+	case lookup != nil:
+		return p, lookup
+	default:
 		if rec.Backup != backupOf(t.Path) || rec.After != t.Stamp {
 			return p, errors.New("恢复记录已过期")
 		}
@@ -143,13 +154,20 @@ func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
 	}
 	if p.backup != nil {
 		before, after := backupOf(p.From), backupOf(p.To)
-		if _, err = tx.ExecContext(ctx, "UPDATE history SET path=?,backup=? WHERE path=?", p.To, after, p.From); err != nil {
+		if res, err = tx.ExecContext(ctx, "UPDATE history SET path=?,backup=? WHERE path=? AND backup=?", p.To, after, p.From, before); err != nil {
 			return err
+		}
+		if n, e := res.RowsAffected(); e != nil || n != 1 {
+			return media.ErrChanged
 		}
 		if err = moveNew(before, after); err != nil {
 			return err
 		}
 		defer revert(before, after, p.backup)
+		if moved, e := os.Lstat(after); e != nil || !os.SameFile(moved, p.backup) ||
+			moved.Size() != p.backup.Size() || !moved.ModTime().Equal(p.backup.ModTime()) {
+			return media.ErrChanged
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return err

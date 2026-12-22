@@ -235,7 +235,7 @@ func (a *App) catalogTools() {
 
 func (a *App) selectionTools() {
 	none := func() bool { return a.numChecked() == 0 || a.querying.Get() }
-	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Margin(0, 0, 4, 0), s.Padding(0, 4, 0, 11), a.wallFill(wallPanel,soft), s.Radius(5), s.Gap(4), appear).Children(func() {
+	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Margin(0, 0, 4, 0), s.Padding(0, 4, 0, 11), a.wallFill(wallPanel, soft), s.Radius(5), s.Gap(4), appear).Children(func() {
 		ui.Button("").Style(ghost, s.Gap(8), s.Height(32), s.Padding(0, 3)).Label("全选").OnClick(a.toggleAll).Children(func() {
 			ui.DynamicOn(func() int {
 				n := a.numChecked()
@@ -296,13 +296,13 @@ func (a *App) emptyResults() {
 }
 
 func (a *App) catalog() {
-	ui.Column().Style(grow,a.wallFill(wallPage,paper)).Children(func() {
+	ui.Column().Style(grow, a.wallFill(wallPage, paper)).Children(func() {
 		a.catalogTools()
 		ui.Column().Style(grow, s.Padding(0, 12), s.When(a.tightList, s.Padding(0, 8))).Children(func() {
 			ui.Show(a.choosing, a.selectionTools, a.trackHeadings)
 			a.list = a.trackList().
 				RowHeight(trackHeight).Overscan(3).Select(a.active).
-				SelectionColor(s.Transparent).RowStyle(s.Of(s.Radius(5), s.Hover(a.rowFill(soft,ink.Alpha(.07))), wash)).
+				SelectionColor(s.Transparent).RowStyle(s.Of(s.Radius(5), s.Hover(s.Background(ink.Alpha(.06))), wash)).
 				OnActivate(a.audition)
 			a.list.Style(grow).Label("曲目列表").OnShortcut(ui.Cmd, ui.KeySpace, func() {
 				if id := a.active.Peek(); id > 0 {

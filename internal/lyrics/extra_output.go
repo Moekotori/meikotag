@@ -10,14 +10,15 @@ import (
 
 // Explicit exports only. These formats don't carry every track and shouldn't
 // become the automatic save format for an edited multilingual document.
-var ExtraFormats = []string{
+var extraFormats = []string{
 	"TRC", "SPL", "KSC", "LYS", "LYL", "LQE",
 	"ASS", "SBV", "SUB", "MicroDVD", "SAMI", "MPL2", "YTT", "BCC", "JSON3",
 	"Lyrics JSON", "Lyrics YAML", "LAB",
 }
 var labText = strings.NewReplacer("\n", " ", "\t", " ")
 
-func extraFormat(mode string) bool { return slices.Contains(ExtraFormats, mode) }
+func ExtraFormats() []string       { return slices.Clone(extraFormats) }
+func extraFormat(mode string) bool { return slices.Contains(extraFormats, mode) }
 
 func (s *Sheet) renderExtra(mode string) (string, error) {
 	var b strings.Builder

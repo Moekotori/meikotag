@@ -1,7 +1,6 @@
 package lyrics
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -26,7 +25,6 @@ var (
 	subWord      = regexp.MustCompile(`(?is)<s\b([^>]*)>(.*?)</s>`)
 	subHead      = regexp.MustCompile(`(?is)<(?:text|p)\b[^>]*>`)
 	rawBreak     = regexp.MustCompile(`(?i)<br\s*/?>`)
-	jsonNumber   = regexp.MustCompile(`"(from|to|tStartMs|startMs|endMs|startTimeMs|endTimeMs|timeMs|start_ms|time_ms|end_ms)"\s*:\s*(\d+(?:\.\d+)?)`)
 	yamlNumber   = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?(?:start_ms|end_ms):[ \t]*(\d+)`)
 	quickSection = regexp.MustCompile(`(?im)^\[(lyrics|translation|pronunciation):\s*format@([^\]\n,]+)[^\]\n]*\]`)
 )
@@ -42,6 +40,9 @@ func structuredKind(text string) string {
 	case isLabelTrack(head):
 		return "LAB"
 	case strings.HasPrefix(head, "{"):
+		if strings.Contains(text, `"syncedLyrics"`) || (strings.Contains(text, `"lrc"`) || strings.Contains(text, `"yrc"`)) && strings.Contains(text, `"lyric"`) {
+			return bundleJSON
+		}
 		if frameRow.MatchString(head) {
 			return "MicroDVD"
 		}
@@ -51,7 +52,7 @@ func structuredKind(text string) string {
 		if strings.Contains(head, `"body"`) && strings.Contains(text, `"from"`) {
 			return "BCC"
 		}
-		if strings.Contains(head, `"lines"`) && (strings.Contains(text, `"startMs"`) || strings.Contains(text, `"start_ms"`) || strings.Contains(text, `"timeMs"`) || strings.Contains(text, `"startTimeMs"`)) {
+		if strings.Contains(head, `"lines"`) && (strings.Contains(text, `"startMs"`) || strings.Contains(text, `"start_ms"`) || strings.Contains(text, `"time_ms"`) || strings.Contains(text, `"timeMs"`) || strings.Contains(text, `"startTimeMs"`)) {
 			return "Lyrics JSON"
 		}
 	case strings.HasPrefix(head, "<"):
@@ -423,25 +424,8 @@ func shiftStructured(kind, text string, delta int64) (string, error) {
 				return s
 			})
 		}), nil
-	case "BCC", "JSON3", "Lyrics JSON":
-		if !json.Valid([]byte(text)) {
-			return text, errors.New("请先修复 JSON 格式")
-		}
-		return jsonNumber.ReplaceAllStringFunc(text, func(s string) string {
-			m := jsonNumber.FindStringSubmatch(s)
-			key, v := m[1], m[2]
-			isSeconds := key == "from" || key == "to"
-			if kind == "BCC" && isSeconds {
-				return strings.TrimSuffix(s, v) + secs(v)
-			}
-			if (kind == "JSON3" && key == "tStartMs") || (kind == "Lyrics JSON" && !isSeconds && key != "tStartMs") {
-				n, e := strconv.ParseFloat(v, 64)
-				if e == nil {
-					return strings.TrimSuffix(s, v) + strconv.FormatInt(shift(int64(n+.5)), 10)
-				}
-			}
-			return s
-		}), nil
+	case "BCC", "JSON3", "Lyrics JSON", bundleJSON:
+		return shiftJSON(kind, text, delta)
 	}
 	return text, errors.New("未检测到可调整的时间戳")
 }

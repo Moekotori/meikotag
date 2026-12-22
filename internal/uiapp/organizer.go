@@ -3,6 +3,7 @@ package uiapp
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -10,16 +11,21 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/organize"
-	"slices"
 )
 
 type organizer struct {
-	mode string
-	ids  []int64
+	mode  string
+	ids   []int64
+	text  string
+	empty bool
+}
+
+func (a *App) organizeDisabled() bool {
+	return a.querying.Peek() || a.writing.Peek() || a.scanning.Peek() || a.active.Peek() == 0 || a.multi.Peek() && ui.Untrack(a.numChecked) == 0
 }
 
 func (a *App) organizeMenu(m *ui.Menu) {
-	off := a.querying.Peek() || a.writing.Peek() || a.scanning.Peek() || a.active.Peek() == 0 || a.multi.Peek() && ui.Untrack(a.numChecked) == 0
+	off := a.organizeDisabled()
 	for _, name := range []string{pasteMode, albumMode, folderMode, numberMode, extractMode, renameMode, exportMode} {
 		if name == numberMode || name == exportMode {
 			m.Separator()
@@ -53,7 +59,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	close := func() { a.organizer.Set(nil) }
 	dialogTitle("album", w.mode, close)
 	ui.Text(fmt.Sprintf("按列表顺序处理 %d 首歌曲", len(w.ids))).Style(subhead)
-	empty := ui.NewSignal(w.mode == folderMode)
+	empty := ui.NewSignal(w.mode == folderMode || w.empty)
 	if w.mode == albumMode {
 		a.albumSearch(w, panel, empty)
 		return
@@ -80,7 +86,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 		})
 		return
 	}
-	text := ui.NewSignal("")
+	text := ui.NewSignal(w.text)
 	firstTrack, disc := ui.NewSignal("1"), ui.NewSignal("1")
 	autoDisc, totals := ui.NewSignal(true), ui.NewSignal(false)
 	switch w.mode {
@@ -125,8 +131,6 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 			o := planOptions{ids: w.ids, mode: w.mode, empty: empty.Peek(), text: text.Peek(), byDisc: autoDisc.Peek(), totals: totals.Peek()}
 			var err error
 			switch w.mode {
-			case pasteMode:
-				o.tracks, err = organize.Parse(o.text)
 			case extractMode, renameMode:
 				o.pattern, err = organize.Compile(o.text, w.mode == extractMode)
 			case numberMode:

@@ -51,8 +51,7 @@ func (a *App) savePrefs() {
 	}
 	seq := a.prefSeq.Add(1)
 	settings := map[string]string{
-		"guideDone": strconv.FormatBool(!a.guide.Peek()),
-		"qq":        strconv.FormatBool(a.qq.Peek()), "amll": strconv.FormatBool(a.amll.Peek()), "smart": strconv.FormatBool(a.smart.Peek()),
+		"qq": strconv.FormatBool(a.qq.Peek()), "amll": strconv.FormatBool(a.amll.Peek()), "smart": strconv.FormatBool(a.smart.Peek()),
 		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
 		"emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": v.mode.Peek(),
 		"themePreset": v.preset.Peek().id, "themeAccent": hexColor(v.accent.Peek()), "wallpaper": v.wall.encode(),
@@ -86,28 +85,35 @@ func (a *App) settingsDialog(panel ui.Element) {
 			ui.Box().Style(rule)
 			ui.Checkbox(a.reduceMotion, "减少动态效果").OnChange(func() { a.syncMotion(); a.savePrefs() }).Tooltip("关闭时跟随系统动画设置")
 			if supportsPinyin {
-				ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
-				ui.Text("重启 MeikoTag 后生效。按 Win + 空格切换输入法。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
-				ui.Box().Style(rule)
+				ui.Row().Style(s.Gap(10)).Children(func() {
+					ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs).Tooltip("按 Win + 空格切换输入法")
+					ui.Spacer()
+					ui.Text("重启后生效").Style(caption)
+				})
 			}
+			ui.Box().Style(rule)
 			ui.Text("联网补全").Style(subhead)
 			ui.Checkbox(a.qq, "同时查询 QQ 音乐").OnChange(a.savePrefs)
 			ui.Checkbox(a.amll, "按歌曲编号查询 AMLL 逐字歌词").OnChange(a.savePrefs)
-			ui.Checkbox(a.smart, "结果不足时用简化曲名、专辑和艺术家补搜").OnChange(a.savePrefs)
+			ui.Checkbox(a.smart, "结果太少时简化关键词补搜").OnChange(a.savePrefs).Tooltip("用简化后的曲名、专辑和艺术家补搜")
 			ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
-			ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
+			ui.Checkbox(a.auto, "匹配结果明确时自动填入草稿").OnChange(a.savePrefs).Tooltip("达到下方匹配度且没有冲突时生效。保存后才写入文件。")
 			ui.Row().Style(s.Gap(15)).Children(func() {
-				ui.Text("自动应用阈值").Style(label)
+				ui.Text("自动填入和批量补全的最低匹配度").Style(label)
 				ui.Spacer()
 				value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
 				ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
 					OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
 			})
-			ui.Text("仅在补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+			ui.Text("补全和整专搜索不会上传音频或本地路径。查询 AMLL 时会向 GitHub 发送歌曲编号。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
 			ui.Box().Style(rule)
-			ui.Text("文件写入").Style(subhead)
-			ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
-			ui.Text("备份放在同目录的 .meikotag-backups，可从「文件」页恢复。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+			ui.Checkbox(a.backup, "保存前备份原文件").OnChange(a.savePrefs)
+			ui.Text(func() string {
+				if !a.backup.Get() {
+					return "备份已关闭。保存后无法从「文件」页恢复这一版。"
+				}
+				return "备份在同目录的 .meikotag-backups 中，可从「文件」页恢复。"
+			}).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted), s.When(func() bool { return !a.backup.Get() }, s.TextColor(amber)))
 		})
 	})
 	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {

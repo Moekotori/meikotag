@@ -55,7 +55,11 @@ func (a *App) publish(next changeset, typing string) {
 		for id := range next {
 			if _, ok := prev.after[id]; ok && prev.typing == typing && step.at.Sub(prev.at) < 900*time.Millisecond {
 				step.before = prev.before
-				a.past = a.past[:n-1]
+				a.past = slices.Delete(a.past, n-1, n)
+				if sameDraft(step.before[id], next[id]) {
+					a.setDrafts(next)
+					return
+				}
 			}
 		}
 	}

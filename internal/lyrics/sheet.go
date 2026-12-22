@@ -180,6 +180,12 @@ func readRows(raw string) ([]Cue, []string, error) {
 		if e != nil {
 			return nil, nil, e
 		}
+	case bundleJSON:
+		var e error
+		cues, e = bundleRows(raw)
+		if e != nil {
+			return nil, nil, e
+		}
 	case "纯文本", "LRC", "增强 LRC":
 		if strings.Count(raw, "\n") > 20000 {
 			return nil, nil, errors.New("逐行编辑最多支持 20,000 行，可继续编辑源文")

@@ -176,11 +176,17 @@ func (m *mkIndex) tagData(changes Tags) ([]byte, error) {
 				continue
 			}
 			edited[v.key] = true
-			for _, value := range replacement {
+			for j, value := range replacement {
+				if j > 0 {
+					// Duplicate the value, never the source's potentially large
+					// Void/padding elements for every additional artist.
+					content = append(content, mkNewField(v.key, value)...)
+					continue
+				}
 				var simple []byte
 				for _, el := range v.items {
 					switch el.id {
-					case 0xbf:
+					case 0xbf, 0xec:
 					case mkString:
 						simple = append(simple, ebEncode(mkString, []byte(value))...)
 					default:

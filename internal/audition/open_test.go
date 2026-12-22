@@ -97,3 +97,42 @@ func TestPreviewSamples(t *testing.T) {
 		})
 	}
 }
+
+// The leading ID3 and MP4 metadata written on save must not confuse
+// format sniffing. Opening the player paused does not use a sound device.
+func TestTaggedPreviews(t *testing.T) {
+	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
+		t.Skip("set MEIKOTAG_INTEROP=1 to generate audio")
+	}
+	for _, tc := range []struct{ ext, mux, codec string }{
+		{"aac", "adts", "aac"}, {"adts", "adts", "aac"}, {"3ga", "3gp", "aac"}, {"3gp", "3gp", "aac"}, {"3g2", "3g2", "aac"},
+		{"alac", "ipod", "alac"}, {"m4r", "ipod", "aac"}, {"mp4a", "mp4", "aac"}, {"vorbis", "ogg", "libvorbis"}, {"opus", "ogg", "libopus"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "标签."+tc.ext)
+			if out, e := exec.CommandContext(t.Context(), "ffmpeg", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=325:duration=0.32", "-c:a", tc.codec, "-f", tc.mux, path).CombinedOutput(); e != nil {
+				t.Fatal(e, string(out))
+			}
+			r, e := media.Read(path)
+			if e != nil {
+				t.Fatal(e)
+			}
+			r, _, e = media.Save(t.Context(), r, media.Patch{Tags: media.Tags{"TITLE": {"行星"}, "LYRICS": {"[00:00.010]星"}}}, false)
+			if e != nil {
+				t.Fatal(e)
+			}
+			player, e := Open(path, r.Format)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer player.Close()
+			if ms := player.Duration().Milliseconds(); ms < 300 || ms > 380 {
+				t.Fatalf("duration = %d", ms)
+			}
+			player.Seek(150 * time.Millisecond)
+			if err := player.Err(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

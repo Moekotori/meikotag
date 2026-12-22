@@ -168,13 +168,20 @@ func Parse(text string) ([]Track, error) {
 			cols = strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|"), "|")
 		}
 		if len(cols) > 1 {
+			if pending != "" && len(header) == 0 && number(cols[0]) == "" {
+				cols = append([]string{pending}, cols...)
+			}
 			keys := make([]string, len(cols))
 			hasTitle := false
+			recognized := 0
 			for j, c := range cols {
 				keys[j] = field(c)
 				hasTitle = hasTitle || keys[j] == "TITLE"
+				if keys[j] != "" {
+					recognized++
+				}
 			}
-			if hasTitle && number(cols[0]) == "" && (keys[0] != "" || keys[1] != "") {
+			if hasTitle && recognized >= 2 && number(cols[0]) == "" {
 				header = keys
 				continue
 			}
@@ -195,7 +202,12 @@ func Parse(text string) ([]Track, error) {
 						continue
 					}
 					if t.Tags.First("TITLE") == "" {
-						put(&t, "TITLE", c)
+						if parts := dash.Split(c, 2); len(parts) == 2 && len(cols) == 3 && clockTail.MatchString(strings.TrimSpace(cols[2])) {
+							put(&t, "ARTIST", parts[0])
+							put(&t, "TITLE", parts[1])
+						} else {
+							put(&t, "TITLE", c)
+						}
 					} else if t.Tags.First("ARTIST") == "" {
 						put(&t, "ARTIST", c)
 					}

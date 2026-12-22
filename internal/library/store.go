@@ -378,9 +378,13 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 	return tx.Commit()
 }
 func (s *Store) Receipt(path string) (out media.Receipt, ok bool) {
-	out.Path = path
-	err := s.db.QueryRow("SELECT backup,before_size,before_mod,after_size,after_mod FROM history WHERE path=?", path).Scan(&out.Backup, &out.Before.Size, &out.Before.Modified, &out.After.Size, &out.After.Modified)
+	out, err := s.readReceipt(context.Background(), path)
 	return out, err == nil
+}
+func (s *Store) readReceipt(ctx context.Context, path string) (out media.Receipt, err error) {
+	out.Path = path
+	err = s.db.QueryRowContext(ctx, "SELECT backup,before_size,before_mod,after_size,after_mod FROM history WHERE path=?", path).Scan(&out.Backup, &out.Before.Size, &out.Before.Modified, &out.After.Size, &out.After.Modified)
+	return out, err
 }
 func (s *Store) Remove(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {

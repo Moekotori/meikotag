@@ -232,6 +232,15 @@ func (a *App) selectResult(p *matchPanel, c match.Candidate) {
 			p.detail.Set(&d)
 			if !p.manual || p.chosen.PeekLen() == 0 {
 				a.selectDefaults(p)
+			} else {
+				// A retry can return an updated lyric or a better cover.
+				// Only refresh checked fields from this exact recording.
+				patch := d.ForTrack(scope, p.track(), false)
+				for k := range p.picks {
+					if p.using(&d, k) && (k == coverChange && patch.ChangeCover || len(patch.Tags[k]) > 0) {
+						p.chooseField(&d, patch, k, true)
+					}
+				}
 			}
 			if p.automatic && !p.manual {
 				a.acceptOnline(p, true)
@@ -246,11 +255,21 @@ func (a *App) selectDefaults(p *matchPanel) {
 	}
 	r := p.track()
 	patch := d.ForTrack(p.scope.Peek(), r, a.emptyOnly.Peek())
-	p.clearPicks()
-	for k := range patch.Tags {
-		p.chooseField(d, patch, k, true)
+	if !p.manual || p.picks == nil {
+		p.clearPicks()
+	} else {
+		for k := range p.picks {
+			if p.using(d, k) {
+				p.chooseField(d, patch, k, false)
+			}
+		}
 	}
-	if patch.ChangeCover {
+	for k := range patch.Tags {
+		if _, taken := p.picks[k]; !taken {
+			p.chooseField(d, patch, k, true)
+		}
+	}
+	if _, taken := p.picks[coverChange]; patch.ChangeCover && !taken {
 		p.chooseField(d, patch, coverChange, true)
 	}
 }
@@ -340,7 +359,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			}, 82)
 		}
 		ui.Spacer()
-		ui.Checkbox(a.emptyOnly, "优先填空").OnChange(func() { p.manual = true; a.selectDefaults(p); a.savePrefs() }).Tooltip("默认只选空字段，可单独勾选替换项")
+		ui.Checkbox(a.emptyOnly, "优先填空").OnChange(func() { p.manual = true; p.automatic = false; a.selectDefaults(p); a.savePrefs() }).Tooltip("调整当前候选的默认勾选，保留其他来源的选择")
 		ui.Checkbox(a.auto, "自动应用").OnChange(func() {
 			a.savePrefs()
 			if !a.auto.Peek() {
@@ -414,7 +433,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			}
 			return "切换候选保留勾选。勾选同一字段可更换来源。"
 		}).Style(caption, grow)
-		p.picksMenu()
+		a.picksMenu(p)
 		action("", "取消", button, func() { a.popMatch.Set(nil) })
 		ui.Button(func() string { return fmt.Sprintf("应用所选  ·  %d 项", p.chosen.Len()) }).OnClick(func() { a.acceptOnline(p, false) }).Style(primary, s.Height(39)).Disabled(func() bool { return p.chosen.Len() == 0 || p.detail.Get() == nil })
 	})

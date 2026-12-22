@@ -23,14 +23,16 @@ import (
 
 const MaxBytes = 4 << 20
 
-var TextExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc sub lab")
-var Extensions = append(slices.Clone(TextExtensions), "mid", "midi", "kar")
-var Charsets = []string{"UTF-8", "UTF-16 LE", "UTF-16 BE", "GB18030", "Big5", "Shift JIS", "EUC-JP", "EUC-KR", "Windows-1252", "Windows-1251"}
+var textExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc sub lab")
+var Extensions = append(slices.Clone(textExtensions), "mid", "midi", "kar")
+var charsets = []string{"UTF-8", "UTF-16 LE", "UTF-16 BE", "GB18030", "Big5", "Shift JIS", "EUC-JP", "EUC-KR", "Windows-1252", "Windows-1251"}
 
 func Writable(path string) bool {
-	return slices.Contains(TextExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+	return slices.Contains(textExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
 }
 
+func TextExtensions() []string { return slices.Clone(textExtensions) }
+func Charsets() []string       { return slices.Clone(charsets) }
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
 }
@@ -46,7 +48,7 @@ func Extension(kind string) string {
 		return "echo-lyrics.json"
 	case "增强 LRC", "LRC":
 		return "lrc"
-	case "Lyrics JSON":
+	case "Lyrics JSON", bundleJSON:
 		return "lyrics.json"
 	case "Lyrics YAML":
 		return "lyricsfile.yml"
@@ -54,7 +56,7 @@ func Extension(kind string) string {
 		return "sub"
 	}
 	ext := strings.ToLower(kind)
-	if slices.Contains(TextExtensions, ext) {
+	if slices.Contains(textExtensions, ext) {
 		return ext
 	}
 	return "txt"
@@ -90,6 +92,10 @@ func Decode(b []byte, charset string) (Document, error) {
 		case bytes.HasPrefix(b, []byte{255, 254}):
 			charset = "UTF-16 LE"
 		case bytes.HasPrefix(b, []byte{254, 255}):
+			charset = "UTF-16 BE"
+		case looksUTF16(b, 1):
+			charset = "UTF-16 LE"
+		case looksUTF16(b, 0):
 			charset = "UTF-16 BE"
 		case utf8.Valid(b):
 			charset = "UTF-8"
@@ -131,6 +137,9 @@ func Decode(b []byte, charset string) (Document, error) {
 	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
 		return Document{}, bad
 	}
+	if len(b) > MaxBytes {
+		return Document{}, errors.New("解码后的歌词超过 4 MiB")
+	}
 	text := strings.TrimPrefix(string(b), "\ufeff")
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	return Document{text, charset}, nil
@@ -139,6 +148,7 @@ func Export(path, text string) error {
 	if !Writable(path) {
 		return errors.New("请选择歌词文件扩展名，避免覆盖其他类型文件")
 	}
+	text = UTF8Text(text)
 	if !utf8.ValidString(text) || len(text) > MaxBytes {
 		return errors.New("歌词超过 4 MiB 或编码异常")
 	}

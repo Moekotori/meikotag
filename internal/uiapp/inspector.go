@@ -19,7 +19,7 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 	ui.Column().Style(s.NoShrink(true), s.Width(func() s.Length {
 		w := a.c.Size().Get().Width
 		return s.Px(max(399, min(680, w*.357)))
-	}), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), a.wallFill(wallSidebar,paper),a.wallBorder()).Children(func() {
+	}), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), a.wallFill(wallSidebar, paper), a.wallBorder()).Children(func() {
 		ui.DynamicOn(shown.Get, func(e *editor) {
 			if e == nil {
 				ui.Column().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Gap(15), s.Padding(26)).Children(func() {
@@ -113,8 +113,8 @@ func (a *App) trackHero(e *editor) {
 			ui.Text(strings.Join(info, "  ·  ")).Style(caption, figures, s.FontSize(12), s.Cursor(s.CursorPointer)).
 				Tooltip("查看文件信息").OnClick(func() { a.tab.Set("file") })
 			ui.Row().Style(s.Gap(3), s.Margin(3, 0, 0, 0), s.When(small, s.Margin(1, 0, 0, 0))).Children(func() {
-				ui.Row().Style(s.Radius(5), s.Background(tint), s.NoShrink(true)).Children(func() {
-					ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.TextColor(blue), s.Height(30), s.Hover(s.Background(navTint))).Children(func() {
+				ui.Row().Style(s.Radius(5), border, s.NoShrink(true)).Children(func() {
+					ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.Height(29)).Children(func() {
 						icon("cloud-download", 16)
 						ui.Text(func() string {
 							switch a.tab.Get() {
@@ -126,8 +126,8 @@ func (a *App) trackHero(e *editor) {
 							return "联网补全"
 						}).Style(s.NoWrap(true))
 					})
-					vline(15).Style(s.Background(blue.Alpha(.2)))
-					tool("chevron-down", "选择补全范围", nil).Style(s.Width(26), s.Height(30), s.TextColor(blue), s.Hover(s.Background(navTint))).Menu(func(m *ui.Menu) {
+					vline(15)
+					tool("chevron-down", "选择补全范围", nil).Style(s.Width(28), s.Height(29)).Menu(func(m *ui.Menu) {
 						for _, opt := range scopes {
 							m.Item(opt.name).OnClick(func() { a.startMatch(opt.id) })
 						}
@@ -213,7 +213,7 @@ func (a *App) tabs(e *editor) {
 func (a *App) editorActions(e *editor) {
 	dirty := func() bool { return a.dirty.Has(e.record.ID) }
 	review := ui.NewSignal(false)
-	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel,soft),a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8)).Children(func() {
+	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel, soft), a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8)).Children(func() {
 		ui.Show(dirty, func() {
 			ui.Column().Style(s.Gap(1)).Children(func() {
 				ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(func() { review.Set(true) }).Children(func() {
@@ -233,18 +233,17 @@ func (a *App) editorActions(e *editor) {
 				})
 			})
 		}, func() {
-			ui.Row().Style(s.Gap(7), appear).Children(func() {
-				icon("history", 15).Style(s.TextColor(muted))
-				ui.Text(func() string {
-					if a.backup.Get() {
-						return "保存时保留备份"
-					}
-					return "备份已关闭"
-				}).Style(caption, s.When(func() bool { return !a.backup.Get() }, s.TextColor(amber)))
+			ui.Button("").Label("打开所在位置").Tooltip(e.record.Path+"\n在文件夹中显示").OnClick(a.reveal).
+				Style(ghost, grow, s.Height(34), s.Padding(0, 5), s.Gap(7), s.Justify(s.Start), s.TextColor(muted), appear).Children(func() {
+				icon("folder-open", 16)
+				ui.Text(filepath.Base(e.record.Path)).Style(grow, s.SingleLine(true), s.FontSize(12.5))
+			})
+			ui.Show(func() bool { return !a.backup.Get() }, func() {
+				ui.Text("备份已关闭").Style(caption, s.TextColor(amber), s.NoShrink(true))
 			})
 		})
-		ui.Spacer()
 		ui.Show(dirty, func() {
+			ui.Spacer()
 			action("rotate-ccw", "放弃修改", ghost, a.reload).Style(smallStyle, s.Height(34)).Tooltip("放弃当前歌曲的草稿并重新读取")
 		})
 		action("save", "保存标签", primary, a.save).Style(s.Height(37), s.Padding(0, 15)).Disabled(func() bool { return !dirty() || e.stale || a.scanning.Get() || a.writing.Get() }).Tooltip(func() string {
@@ -290,7 +289,11 @@ func (a *App) field(e *editor, k string, paired bool) {
 		if multiline {
 			nameStyle = s.Of(nameStyle, s.Margin(14, 0, 0, 0))
 		}
-		ui.Text(fieldName(k)).Style(nameStyle).Tooltip(k).OnClick(func() { input.Focus() })
+		help := k
+		if many(k) {
+			help += "\n多个值用中文分号「；」分隔，反斜线可转义"
+		}
+		ui.Text(fieldName(k)).Style(nameStyle).Tooltip(help).OnClick(func() { input.Focus() })
 		placeholder := ""
 		if k == "TRACKNUMBER" || k == "DISCNUMBER" {
 			placeholder = "例如 1/12"
@@ -306,17 +309,19 @@ func (a *App) field(e *editor, k string, paired bool) {
 		if placeholder == "" {
 			placeholder = "—"
 		}
-		inputStyle := s.Of(grow, s.Padding(7, 9), s.Height(35), s.FontSize(14.5), s.TextColor(ink), s.FontWeight(s.Regular),
-			s.BorderWidth(1), s.Radius(5), s.BorderColor(s.Transparent), a.wallFill(wallPanel,soft),
-			s.When(edited, a.rowFill(tint,cobalt.Alpha(.16)), s.BorderColor(blue.Alpha(.25)), s.Padding(7, 31, 7, 9)),
-			s.Hover(s.BorderColor(edge)), s.Focused(s.Background(paper), s.BorderColor(blue)), wash)
+		inputStyle := s.Of(grow, s.Padding(7, 6), s.Height(35), s.FontSize(14.5), s.TextColor(ink), s.FontWeight(s.Regular),
+			s.BorderWidth(0, 0, 1, 0), s.Radius(0), s.BorderColor(line), s.Background(func() s.Color {
+				if surface := a.appearance.wall.surface.Get(); surface.active {
+					return paper.Alpha(surface.alpha[wallPanel])
+				}
+				return s.Transparent
+			}),
+			a.rowFill(edited, tint.Alpha(.54), cobalt.Alpha(.16)), s.When(edited, s.BorderColor(blue.Alpha(.56)), s.Padding(7, 31, 7, 6)),
+			s.Hover(s.Background(mist), s.BorderColor(edge)), s.Focused(s.Background(paper), s.BorderColor(blue)), wash)
 		if multiline {
 			ui.TextArea(text).OnChange(change).Placeholder(placeholder).Label("编辑"+fieldName(k)).Style(inputStyle, s.Height(68), s.Margin(6, 0, 0, 0), s.When(short, s.Height(56))).Ref(&input)
 		} else {
 			ui.TextInput(text).OnChange(change).Placeholder(placeholder).Label("编辑" + fieldName(k)).Style(inputStyle).Ref(&input)
-			if many(k) {
-				input.Tooltip("多个值用中文分号「；」分隔，反斜线可转义")
-			}
 		}
 		ui.Show(edited, func() {
 			reset := tool("rotate-ccw", "恢复 "+fieldName(k), func() {
@@ -342,7 +347,7 @@ func (a *App) basic(e *editor) {
 		a.fieldRow(e, "ARTIST")
 		a.fieldRow(e, "ALBUM")
 		a.fieldRow(e, "ALBUMARTIST")
-		ui.Box().Style(rule, s.Margin(9, 0))
+		ui.Box().Style(s.Height(12), s.NoShrink(true))
 		a.fieldRow(e, "TRACKNUMBER", "DISCNUMBER")
 		a.fieldRow(e, "DATE", "GENRE")
 		a.fieldRow(e, "COMPOSER", "LYRICIST")

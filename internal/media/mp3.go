@@ -52,7 +52,7 @@ func fullMP3(r *Record) error {
 	return nil
 }
 
-var syltLine = regexp.MustCompile(`^\[(\d+):(\d{1,2})[.:](\d{1,3})\](.*)$`)
+var syltLine = regexp.MustCompile(`^\[(\d+):(\d{1,2})[.,:](\d{1,3})\](.*)$`)
 
 func syltPayload(enc byte, desc, v string) ([]byte, error) {
 	lang, name, _ := strings.Cut(desc, ":")

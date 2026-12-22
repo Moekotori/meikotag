@@ -40,8 +40,8 @@ func (a *App) wallpaperControls() {
 		})
 	})
 	compact := func() bool { return a.c.Size().Get().Height < 740 }
-	ui.ScrollView().Style(grow, s.Gap(11), s.When(compact, s.Gap(7)), s.Padding(2, 10, 6, 2)).Children(func() {
-		ui.Box().Style(s.Height(148), s.When(compact, s.Height(92)), s.NoShrink(true), s.Background(soft), border, s.Radius(8), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+	ui.ScrollView().Style(grow, s.Gap(8), s.When(compact, s.Gap(5)), s.Padding(2, 10, 6, 2)).Children(func() {
+		ui.Box().Style(s.Height(119), s.When(compact, s.Height(72)), s.NoShrink(true), s.Background(paper), border, s.Radius(8), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 			ui.Show(func() bool { return w.image.Get() != nil }, func() { a.background(true) }, func() {
 				ui.Column().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 					icon("image", 30).Style(s.TextColor(muted))
@@ -82,18 +82,25 @@ func (a *App) wallpaperControls() {
 				}).Style(smallStyle, grow, s.Basis(0), s.Padding(0), s.When(func() bool { return w.options.Get().Fit == fit }, s.Background(tint), s.TextColor(blue)))
 			}
 		})
-		a.wallSlider("缩放", "%", 25, 200, func(v *wallpaperOptions) *int { return &v.Scale })
-		a.wallSlider("模糊", " px", 0, 32, func(v *wallpaperOptions) *int { return &v.Blur })
-		a.wallSlider("亮度", "%", 0, 150, func(v *wallpaperOptions) *int { return &v.Brightness })
-		a.wallSlider("背景不透明度", "%", 0, 100, func(v *wallpaperOptions) *int { return &v.Opacity })
-		a.wallSlider("面板不透明度", "%", 0, 100, func(v *wallpaperOptions) *int { return &v.Panel })
-		ui.Row().Style(s.Justify(s.End)).Children(func() {
+		ui.Row().Style(s.Gap(5), s.NoShrink(true)).Children(func() {
+			a.effectPicker()
+			ui.Spacer()
 			action("rotate-ccw", "重置背景参数", ghost, func() {
 				v := defaultWall()
 				v.Path, v.Enabled = w.options.Peek().Path, w.options.Peek().Enabled
 				w.options.Set(v)
 				a.savePrefs()
 			}).Style(smallStyle)
+		})
+		a.wallSlider("缩放", "%", 25, 200, func(v *wallpaperOptions) *int { return &v.Scale })
+		a.wallSlider("模糊", " px", 0, 32, func(v *wallpaperOptions) *int { return &v.Blur })
+		a.wallSlider("亮度", "%", 0, 150, func(v *wallpaperOptions) *int { return &v.Brightness })
+		a.wallSlider("壁纸透明度", "%", 0, 100, func(v *wallpaperOptions) *int { return &v.Opacity })
+		a.wallSlider("UI 透明度", "%", 0, 100, func(v *wallpaperOptions) *int { return &v.UIOpacity })
+		ui.Row().Style(s.NoShrink(true), s.Height(30)).Children(func() {
+			a.wallBlendSwitch("可视化保护", "保留侧栏和文字底色，背景过亮时也能看清。", func(v *wallpaperOptions) *bool { return &v.Protect })
+			ui.Spacer()
+			a.wallBlendSwitch("统一透明度", "整个界面共用一层透明度。", func(v *wallpaperOptions) *bool { return &v.Unified })
 		})
 	})
 }

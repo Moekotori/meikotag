@@ -105,36 +105,7 @@ func mkChanges(f *os.File, old Record, p Patch) ([]splice, error) {
 		return nil, errors.New("此文件含整个 Segment 的校验，无法局部改写")
 	}
 	var parts []splice
-	var tail []byte
-	moved := map[uint32]int64{}
-	place := func(id uint32, data []byte) error {
-		s := m.slots[id]
-		if len(data) > maxBlock-12 || s.end-s.start > maxBlock {
-			return errLayout
-		}
-		if s.id == 0 && data == nil {
-			return nil
-		}
-		if data != nil && s.id != 0 {
-			if fitted, ok := ebFit(id, data, s.end-s.start); ok {
-				parts = append(parts, splice{s.start, s.end, fitted})
-				return nil
-			}
-		}
-		if s.id != 0 {
-			void := ebVoid(s.end - s.start)
-			if void == nil {
-				return errLayout
-			}
-			parts = append(parts, splice{s.start, s.end, void})
-		}
-		moved[id] = -1
-		if data != nil {
-			moved[id] = m.segment.end - m.segment.body + int64(len(tail))
-			tail = append(tail, ebEncode(id, data)...)
-		}
-		return nil
-	}
+	edits := map[uint32][]byte{}
 	if _, edit := p.Tags["TITLE"]; edit && ebValue(m.info, mkTitle) != nil {
 		// A Segment title shadows the TITLE tag in many readers. Replace
 		// only this child, storing the new value as a normal global tag.
@@ -160,39 +131,112 @@ func mkChanges(f *os.File, old Record, p Patch) ([]splice, error) {
 		if e != nil {
 			return nil, e
 		}
-		if err = place(mkTags, tags); err != nil {
-			return nil, err
-		}
+		edits[mkTags] = tags
 	}
 	if p.ChangeCover {
 		files, e := m.fileData(f, p)
 		if e != nil {
 			return nil, e
 		}
-		if err = place(mkFiles, files); err != nil {
-			return nil, err
+		edits[mkFiles] = files
+	}
+	updated, e := m.layoutEdits(f, edits)
+	if e != nil {
+		return nil, e
+	}
+	parts = append(parts, updated...)
+	slices.SortFunc(parts, func(a, b splice) int { return cmp.Compare(a.start, b.start) })
+	return parts, nil
+}
+
+// Only the final run of tags and attachments may move freely. Resizing
+// these slots instead of leaving a fresh Void on every keystroke keeps
+// repeated saves bounded and preserves every audio and cue offset.
+func (m *mkIndex) layoutEdits(f io.ReaderAt, edits map[uint32][]byte) ([]splice, error) {
+	var parts []splice
+	moved := map[uint32]int64{}
+	seg := m.segment
+	var delta int64
+	for _, slot := range m.trailing {
+		id := slot.id
+		if delta != 0 {
+			moved[id] = slot.start - seg.body + delta
+		}
+		body, ok := edits[id]
+		if !ok {
+			continue
+		}
+		delete(edits, id)
+		if len(body) > maxBlock-12 {
+			return nil, errLayout
+		}
+		var data []byte
+		if body != nil {
+			data = ebEncode(id, body)
+		} else {
+			moved[id] = -1
+		}
+		parts = append(parts, splice{slot.start, slot.end, data})
+		delta += int64(len(data)) - (slot.end - slot.start)
+	}
+	var tail []byte
+	for _, id := range []uint32{mkTags, mkFiles} {
+		data, ok := edits[id]
+		if !ok {
+			continue
+		}
+		s := m.slots[id]
+		if len(data) > maxBlock-12 || s.end-s.start > maxBlock {
+			return nil, errLayout
+		}
+		if s.id == 0 && data == nil {
+			continue
+		}
+		if s.id != 0 && data != nil {
+			if fitted, ok := ebFit(id, data, s.end-s.start); ok {
+				parts = append(parts, splice{s.start, s.end, fitted})
+				continue
+			}
+			// A previous in-place shrink may have left adjacent padding.
+			if next, e := ebAt(f, s.end, seg.end); e == nil && next.id == 0xec && !next.unknown {
+				if fitted, ok := ebFit(id, data, next.end-s.start); ok {
+					parts = append(parts, splice{s.start, next.end, fitted})
+					continue
+				}
+			}
+		}
+		if s.id != 0 {
+			void := ebVoid(s.end - s.start)
+			if void == nil {
+				return nil, errLayout
+			}
+			parts = append(parts, splice{s.start, s.end, void})
+		}
+		moved[id] = -1
+		if data != nil {
+			moved[id] = seg.end - seg.body + delta + int64(len(tail))
+			tail = append(tail, ebEncode(id, data)...)
 		}
 	}
 	if len(moved) > 0 && m.slots[mkSeek].id != 0 {
-		update, e := m.seekUpdate(f, moved)
-		if e != nil {
-			return nil, e
+		update, err := m.seekUpdate(f, moved)
+		if err != nil {
+			return nil, err
 		}
 		parts = append(parts, update)
 	}
 	if len(tail) > 0 {
-		if !m.segment.unknown {
-			s := m.segment
-			width := int(s.body-s.start) - 4
-			size := ebSize(s.end-s.body+int64(len(tail)), width)
-			if len(size) != width {
-				return nil, errors.New("Segment 长度字段没有足够空间，已保留原文件")
-			}
-			parts = append(parts, splice{s.start + 4, s.body, size})
-		}
-		parts = append(parts, splice{old.Size, old.Size, tail})
+		parts = append(parts, splice{seg.end, seg.end, tail})
 	}
-	slices.SortFunc(parts, func(a, b splice) int { return cmp.Compare(a.start, b.start) })
+	delta += int64(len(tail))
+	if delta != 0 && !seg.unknown {
+		width := int(seg.body-seg.start) - 4
+		size := ebSize(seg.end-seg.body+delta, width)
+		if len(size) != width {
+			return nil, errors.New("Segment 长度字段没有足够空间，已保留原文件")
+		}
+		parts = append(parts, splice{seg.start + 4, seg.body, size})
+	}
 	return parts, nil
 }
 

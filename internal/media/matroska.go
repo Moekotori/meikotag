@@ -23,6 +23,7 @@ const (
 type mkIndex struct {
 	segment        ebRange
 	slots          map[uint32]ebRange
+	trailing       []ebRange
 	info, tags     []ebItem
 	web, protected bool
 	track, uid     uint64
@@ -66,6 +67,13 @@ func inspectMK(f *os.File, r *Record, full bool) (*mkIndex, error) {
 	m := &mkIndex{web: doc == "webm", segment: seg, slots: map[uint32]ebRange{}, cover: -1}
 	clusters := 0
 	err = ebWalk(w, seg, func(e ebRange) error {
+		switch e.id {
+		case mkTags, mkFiles:
+			m.trailing = append(m.trailing, e)
+		case 0xec:
+		default:
+			m.trailing = nil
+		}
 		switch e.id {
 		case mkCluster:
 			clusters++
@@ -215,11 +223,19 @@ func (m *mkIndex) readCover(w io.ReaderAt, slot ebRange, r *Record, full bool) e
 		if !strings.HasPrefix(mime, "image/") || data.id == 0 || data.body == data.end {
 			return nil
 		}
-		score := 1
-		if strings.HasPrefix(name, "cover.") {
+		// A booklet, artist portrait or illustration is not interchangeable
+		// with a front cover. Never replace an arbitrary image attachment.
+		score := 0
+		if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+			name = name[:dot]
+		}
+		switch name {
+		case "cover":
 			score = 3
-		} else if strings.HasPrefix(name, "front.") {
+		case "front", "folder":
 			score = 2
+		case "cover_land", "small_cover", "small_cover_land":
+			score = 1
 		}
 		if score > best {
 			best, picture, m.cover = score, data, i

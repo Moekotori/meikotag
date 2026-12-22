@@ -7,7 +7,7 @@ import (
 
 func TestMoreLyricFormats(t *testing.T) {
 	const raw = "[1000,500](1000,220,0)春(1250,250,0)风\n[2000,500](2000,500,0)雨"
-	for _, kind := range ExtraFormats {
+	for _, kind := range ExtraFormats() {
 		t.Run(kind, func(t *testing.T) {
 			out, e := Convert(raw, kind)
 			if e != nil || !Supported("song."+Extension(kind)) || Detect(out) != kind {

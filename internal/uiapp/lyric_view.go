@@ -17,12 +17,12 @@ func (d *lyricDesk) view() {
 	d.matches = ui.NewMemoFunc(d.matchRows, slices.Equal[[]int])
 	d.top()
 	ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
-		ui.Column().Style(grow,d.a.wallFill(wallPage,paper), s.Padding(0, 19, 0, 20)).Children(func() {
+		ui.Column().Style(grow, d.a.wallFill(wallPage, paper), s.Padding(0, 19, 0, 20)).Children(func() {
 			d.searchBar()
 			d.rows()
 			d.timeline()
 		})
-		ui.Column().Style(s.Width(s.Percent(35)), s.MinWidth(398), s.MaxWidth(620), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), d.a.wallFill(wallSidebar,paper),d.a.wallBorder()).Children(func() {
+		ui.Column().Style(s.Width(s.Percent(35)), s.MinWidth(398), s.MaxWidth(620), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), d.a.wallFill(wallSidebar, paper), d.a.wallBorder()).Children(func() {
 			d.side()
 		})
 	})
@@ -67,7 +67,7 @@ func (d *lyricDesk) view() {
 
 func (d *lyricDesk) top() {
 	e := d.e
-	ui.Row().Style(s.Height(70), s.Padding(0, 20), s.Gap(9), s.NoShrink(true), rowline,d.a.wallFill(wallPage,paper),d.a.wallBorder(), panelIn, s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(60))).Children(func() {
+	ui.Row().Style(s.Height(70), s.Padding(0, 20), s.Gap(9), s.NoShrink(true), rowline, d.a.wallFill(wallPage, paper), d.a.wallBorder(), panelIn, s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(60))).Children(func() {
 		tool("arrow-left", "返回曲库", d.back)
 		vline(23).Style(s.Margin(0, 7))
 		if d.file == nil {
@@ -205,7 +205,7 @@ func (d *lyricDesk) rows() {
 			highlight := func() *ui.TextHighlight {
 				return &ui.TextHighlight{Terms: func() []string { return []string{strings.TrimSpace(d.search.Get())} }, Color: matchMark}
 			}
-			ui.Row().Style(s.Height(62), s.Padding(0, 12), s.Gap(13), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(now, d.a.rowFill(soft,ink.Alpha(.08))), s.When(selected, d.a.rowFill(tint,cobalt.Alpha(.16))), wash).
+			ui.Row().Style(s.Height(62), s.Padding(0, 12), s.Gap(13), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), d.a.rowFill(now, soft, ink.Alpha(.08)), d.a.rowFill(selected, tint, cobalt.Alpha(.16)), wash).
 				Label(fmt.Sprintf("歌词第%d行", i+1)).OnClick(func() { d.list.Focus(); d.follow.Set(false); d.selectRow(i, true, false) }).Children(func() {
 				selectionMark(selected, 16)
 				ui.Box().Style(s.Width(31), s.NoShrink(true)).Children(func() {
@@ -262,7 +262,7 @@ func prettyTime(ms int64) string {
 }
 func (d *lyricDesk) bottom() {
 	p := d.a.player
-	ui.Row().Style(before, s.NoShrink(true), d.a.wallFill(wallPlayer,mist),d.a.wallBorder(), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
+	ui.Row().Style(before, s.NoShrink(true), d.a.wallFill(wallPlayer, mist), d.a.wallBorder(), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
 		if d.file != nil {
 			tool("music-2", "选择试听文件", d.chooseAudio)
 			ui.DynamicOn(d.file.reference.Get, func(e *editor) {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -14,17 +16,17 @@ import (
 var fits = []string{"填充", "适应", "拉伸", "平铺", "居中"}
 
 type wallpaperOptions struct {
-	Path                                    string
-	Enabled                                 bool
-	Fit                                     string
+	Path                                        string
+	Enabled                                     bool
+	Fit                                         string
 	Scale, Opacity, Blur, Brightness, UIOpacity int
-	Unified, Protect bool
+	Unified, Protect                            bool
 }
 
 func defaultWall() wallpaperOptions {
-	v:=wallpaperOptions{Enabled:true,Fit:fits[0],Opacity:100}
-    effects[0].apply(&v)
-    return v
+	v := wallpaperOptions{Enabled: true, Fit: fits[0], Opacity: 100}
+	wallEffects[0].apply(&v)
+	return v
 }
 
 type wallpaper struct {
@@ -39,22 +41,24 @@ type wallpaper struct {
 func newWallpaper(raw string) *wallpaper {
 	v := defaultWall()
 	// The old Panel slider only affected side panels. Upgrade the old
-    // defaults together and keep explicitly tuned percentages.
-    stored:=struct{
-        *wallpaperOptions
-        Panel *int
-    }{wallpaperOptions:&v}
-    if json.Unmarshal([]byte(raw), &stored)!=nil {
-        v=defaultWall()
-    } else if stored.Panel!=nil {
-        if *stored.Panel==38 && v.Opacity==25 {
-            v.Opacity=100
-            if v.Brightness==100 {v.Brightness=effects[0].brightness}
-        }else{
-            v.UIOpacity=*stored.Panel
-            v.Unified=false
-        }
-    }
+	// defaults together and keep explicitly tuned percentages.
+	stored := struct {
+		*wallpaperOptions
+		Panel *int
+	}{wallpaperOptions: &v}
+	if json.Unmarshal([]byte(raw), &stored) != nil {
+		v = defaultWall()
+	} else if stored.Panel != nil {
+		if *stored.Panel == 38 && v.Opacity == 25 {
+			v.Opacity = 100
+			if v.Brightness == 100 {
+				v.Brightness = wallEffects[0].brightness
+			}
+		} else {
+			v.UIOpacity = *stored.Panel
+			v.Unified = false
+		}
+	}
 	if !slices.Contains(fits, v.Fit) {
 		v.Fit = fits[0]
 	}
@@ -115,11 +119,7 @@ func (a *App) loadWallpaper(path string) {
 		if ctx.Err() != nil {
 			return
 		}
-		data, err := media.LoadCover(path)
-		var bitmap *ui.Bitmap
-		if err == nil {
-			bitmap = decodeFor(ctx, data, 2560)
-		}
+		bitmap := readWallpaper(ctx, path)
 		if ctx.Err() != nil {
 			return
 		}
@@ -141,4 +141,24 @@ func (a *App) loadWallpaper(path string) {
 			}
 		})
 	}()
+}
+
+// Allocate once, bound the read to the observed file size, and reject a
+// length change. decodeFor validates the bytes with media.CoverInfo.
+func readWallpaper(ctx context.Context, path string) *ui.Bitmap {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > media.MaxCover || ctx.Err() != nil {
+		return nil
+	}
+	data := make([]byte, info.Size()+1)
+	n, err := io.ReadFull(f, data)
+	if err != io.ErrUnexpectedEOF || n != len(data)-1 {
+		return nil
+	}
+	return decodeFor(ctx, data[:n], 2560)
 }

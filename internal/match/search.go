@@ -119,16 +119,18 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 	}
 	out := Result{Total: len(providers)}
 	if retry != nil {
+		// Keep successful earlier queries from a provider whose later
+		// supplemental lookup failed. Retry may fail before returning any.
+		for _, v := range retry.List {
+			if providers[v.Source] != nil {
+				out.List = append(out.List, v)
+			}
+		}
 		for _, r := range retry.Reports {
 			if r.Error == "" && providers[r.Name] != nil {
 				out.Reports = append(out.Reports, r)
 				out.Finished++
 				delete(providers, r.Name)
-			}
-		}
-		for _, v := range retry.List {
-			if providers[v.Source] == nil {
-				out.List = append(out.List, v)
 			}
 		}
 	}
@@ -149,6 +151,22 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 			return out
 		case p := <-jobs:
 			out.Finished++
+			if retry != nil {
+				seen := make(map[string]bool, len(p.values))
+				for _, v := range p.values {
+					seen[v.ID] = true
+				}
+				out.List = slices.DeleteFunc(out.List, func(v Candidate) bool {
+					if v.Source != p.report.Name {
+						return false
+					}
+					if seen[v.ID] {
+						return true
+					}
+					p.report.Count++
+					return false
+				})
+			}
 			out.Reports = append(out.Reports, p.report)
 			slices.SortFunc(out.Reports, func(a, b SourceReport) int { return cmp.Compare(a.Name, b.Name) })
 			if p.report.Error != "" {

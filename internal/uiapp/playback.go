@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -21,72 +22,60 @@ type playback struct {
 	length        int64
 	auditionID    int64
 	stop          func()
-	seq           int
+	offEnd        func()
+	cancelOpen    context.CancelFunc
+	openSlot      chan struct{}
+	view          playbackView
+	slider        ui.Element
+	preview       *lyricPreview
+	dragMS        *ui.Signal[int64]
+	ended         bool
 }
 
 func newPlayback(a *App) *playback {
-	return &playback{a: a, busy: ui.NewSignal(false), playing: ui.NewSignal(false), fraction: ui.NewSignal(0.0), ms: ui.NewSignal(int64(0))}
+	p := &playback{a: a, busy: ui.NewSignal(false), playing: ui.NewSignal(false),
+		fraction: ui.NewSignal(0.0), ms: ui.NewSignal(int64(0)), dragMS: ui.NewSignal[int64](-1), openSlot: make(chan struct{}, 1)}
+	p.watchView()
+	return p
 }
+
 func (p *playback) close() {
-	p.seq++
-	if p.stop != nil {
-		p.stop()
-		p.stop = nil
+	p.stopClock()
+	if p.cancelOpen != nil {
+		p.cancelOpen()
+		p.cancelOpen = nil
+	}
+	// The stream cleanup owns its voice. Detach its callback before closing
+	// or the voice can retain the player and its entire read-ahead buffer.
+	if p.offEnd != nil {
+		p.offEnd()
+		p.offEnd = nil
 	}
 	if p.player != nil {
 		p.player.Close()
 		p.player = nil
 	}
 }
+
 func (p *playback) reset() {
 	p.close()
 	p.auditionID = 0
 	p.length = 0
+	p.ended = false
+	p.dragMS.Set(-1)
 	p.busy.Set(false)
 	p.playing.Set(false)
 	p.ms.Set(0)
 	p.fraction.Set(0)
 }
-func (p *playback) tick() {
-	if p.player == nil {
-		return
-	}
-	if err := p.player.Err(); err != nil {
-		p.close()
-		p.playing.Set(false)
-		p.a.notice(fmt.Errorf("试听中断 · %w", err))
-		return
-	}
-	ms := p.player.Position().Milliseconds()
-	if d := p.a.studio.Peek(); d != nil && d.loop.Peek() && p.playing.Peek() {
-		start, end := d.bounds()
-		if start >= 0 && end > start && ms >= end {
-			p.player.Seek(time.Duration(start) * time.Millisecond)
-			if !p.player.Playing() {
-				p.player.Play()
-			}
-			ms = start
-		}
-	}
-	p.ms.Set(ms)
-	p.playing.Set(p.player.Playing())
-	if p.length > 0 {
-		p.fraction.Set(min(1, float64(p.ms.Peek())/float64(p.length)))
-	}
-	if p.playing.Peek() {
-		delay := 100 * time.Millisecond
-		if p.a.studio.Peek() != nil {
-			delay = 40 * time.Millisecond
-		}
-		p.stop = p.a.c.After(delay, p.tick)
-	}
-}
+
 func (p *playback) target() *editor {
 	if d := p.a.studio.Peek(); d != nil && d.file != nil {
 		return d.file.reference.Peek()
 	}
 	return p.a.current.Peek()
 }
+
 func (p *playback) seek(ms int64) {
 	e := p.target()
 	if e == nil {
@@ -98,61 +87,88 @@ func (p *playback) seek(ms int64) {
 	if p.length == 0 {
 		p.length = e.record.Millis
 	}
-	ms = max(0, ms)
-	if p.length > 0 {
-		ms = min(p.length, ms)
-	}
-	p.ms.Set(ms)
-	if p.length > 0 {
-		p.fraction.Set(float64(ms) / float64(p.length))
-	}
+	p.ended = false
+	p.display(ms)
 	if p.player != nil {
-		p.player.Seek(time.Duration(ms) * time.Millisecond)
+		p.player.Seek(time.Duration(p.ms.Peek()) * time.Millisecond)
+		if p.playing.Peek() {
+			if !p.player.Playing() && (p.length <= 0 || p.ms.Peek() < p.length) {
+				p.player.Play()
+			}
+			p.tick()
+		}
 	}
 }
+
 func (p *playback) toggle() {
 	e := p.target()
-	if e == nil || p.busy.Peek() || p.a.writing.Peek() {
+	if e == nil || p.a.writing.Peek() {
+		return
+	}
+	if p.busy.Peek() {
+		p.close()
+		p.busy.Set(false)
 		return
 	}
 	if p.player != nil {
-		if p.stop != nil {
-			p.stop()
-		}
+		p.stopClock()
 		if p.player.Playing() {
 			p.player.Pause()
 			p.playing.Set(false)
+			p.display(p.player.Position().Milliseconds())
+			// Keep a short pause instant, then free the file and decoder.
+			p.stop = p.a.c.After(5*time.Second, p.close)
 		} else {
 			if p.length > 0 && p.ms.Peek() >= p.length-25 {
 				p.seek(0)
 			}
-			p.player.Play()
-			p.tick()
+			p.start()
 		}
 		return
 	}
 	p.busy.Set(true)
-	p.seq++
-	seq := p.seq
+	ctx, cancel := context.WithCancel(p.a.ctx)
+	p.cancelOpen = cancel
 	path, format := e.record.Path, e.record.Format
 	go func() {
+		// A quick succession of skips must not start several read-ahead
+		// buffers. A superseded request waiting for the slot costs no I/O.
+		select {
+		case <-ctx.Done():
+			return
+		case p.openSlot <- struct{}{}:
+		}
+		defer func() { <-p.openSlot }()
+		if ctx.Err() != nil {
+			return
+		}
 		play, err := audition.Open(path, format)
-		if p.a.ctx.Err() != nil {
+		if ctx.Err() != nil {
 			if play != nil {
 				play.Close()
 			}
 			return
 		}
+		discard := context.AfterFunc(ctx, func() {
+			if play != nil {
+				play.Close()
+			}
+		})
 		p.a.c.Post(func() {
-			if p.seq != seq {
+			if !discard() {
+				return
+			}
+			if ctx.Err() != nil {
 				if play != nil {
 					play.Close()
 				}
 				return
 			}
+			cancel()
+			p.cancelOpen = nil
 			p.busy.Set(false)
 			if err != nil {
-				p.a.notice(fmt.Errorf("此格式暂时无法试听，仍可编辑标签 · %w", err))
+				p.a.notice(fmt.Errorf("无法试听，仍可编辑标签 · %w", err))
 				return
 			}
 			p.player = play
@@ -160,11 +176,29 @@ func (p *playback) toggle() {
 			if p.length <= 0 {
 				p.length = e.record.Millis
 			}
-			p.seek(p.ms.Peek())
-			play.Play()
-			p.tick()
+			p.offEnd = play.OnEnd(func() {
+				p.a.c.Post(func() {
+					if p.player == play && p.playing.Peek() && !play.Playing() {
+						p.tick()
+					}
+				})
+			})
+			if p.ended || p.length > 0 && p.ms.Peek() >= p.length {
+				p.display(0)
+			}
+			if ms := p.ms.Peek(); ms > 0 {
+				play.Seek(time.Duration(ms) * time.Millisecond)
+			}
+			p.start()
 		})
 	}()
+}
+
+func (p *playback) start() {
+	p.ended = false
+	p.player.Play()
+	p.playing.Set(true)
+	p.tick()
 }
 
 // Capture directly from the decoder, independent of the UI tick rate.
@@ -239,8 +273,13 @@ func (p *playback) transport(e *editor, precise bool) {
 		if !precise {
 			step("skip-back", "上一首", "↑", -1)
 		}
-		ui.Button("").Label("播放或暂停").Tooltip("试听或暂停  ·  空格").OnClick(p.toggle).
-			Style(primary, s.Width(37), s.Height(37), s.Radius(19), s.Hover(s.Scale(1.045)), s.Pressed(s.Scale(.94)), s.Padding(0)).
+		ui.Button("").Label("播放或暂停").Tooltip(func() string {
+			if p.busy.Get() {
+				return "取消打开音频  ·  空格"
+			}
+			return "试听或暂停  ·  空格"
+		}).OnClick(p.toggle).
+			Style(primary, s.Width(35), s.Height(35), s.Radius(18), s.Pressed(s.Scale(.96)), s.Padding(0)).
 			Disabled(p.a.writing).Children(func() {
 			ui.Show(p.busy, func() { ui.Spinner().Style(s.Width(17), s.Height(17)) }, func() {
 				ui.DynamicOn(p.playing.Get, func(on bool) {
@@ -262,13 +301,23 @@ func (p *playback) transport(e *editor, precise bool) {
 		format = lyrics.Time
 		width = 82
 	}
-	ui.Text(func() string { return format(p.ms.Get()) }).Style(caption, figures, s.Width(width), s.NoShrink(true), s.TextAlign(s.End), s.TextColor(body))
+	clock := ui.NewMemo(func() int64 {
+		ms := p.dragMS.Get()
+		if ms < 0 {
+			ms = p.ms.Get()
+		}
+		if !precise {
+			return ms / 1000 * 1000
+		}
+		return ms
+	})
+	ui.Text(func() string { return format(clock.Get()) }).Style(caption, figures, s.Width(width), s.NoShrink(true), s.TextAlign(s.End), s.TextColor(body))
 	p.seekbar(e)
 	ui.Text(format(e.record.Millis)).Style(caption, figures, s.NoShrink(true))
 }
 func (a *App) listenBar(shown *ui.Signal[*editor]) {
 	stale := func() bool { return shown.Get() != a.current.Get() }
-	ui.Row().IgnoreInput(stale).AccessHidden(stale).Style(before, s.Height(69), s.NoShrink(true), a.wallFill(wallPlayer,soft),a.wallBorder(), s.Padding(0, 15), s.Gap(8), s.When(a.tightList, s.Padding(0, 9), s.Gap(4))).Children(func() {
+	ui.Row().IgnoreInput(stale).AccessHidden(stale).Style(before, s.Height(69), s.NoShrink(true), a.wallFill(wallPlayer, soft), a.wallBorder(), s.Padding(0, 15), s.Gap(8), s.When(a.tightList, s.Padding(0, 9), s.Gap(4))).Children(func() {
 		ui.DynamicOn(shown.Get, func(e *editor) {
 			if e == nil {
 				ui.Text(func() string {
@@ -294,9 +343,31 @@ func (a *App) listenBar(shown *ui.Signal[*editor]) {
 			})
 			a.player.transport(e, false)
 			vline(16)
-			action("captions", "预览歌词", ghost, func() { a.tab.Set("preview") }).
-				Style(smallStyle, s.Height(34), s.FontSize(13), s.When(a.tightList, s.Padding(0, 4)), s.TextColor(blue),
-					s.When(func() bool { return a.tab.Get() == "preview" }, s.Background(tint))).Tooltip("随试听进度滚动歌词")
+			previous := "lyrics"
+			previewing := func() bool { return a.tab.Get() == "preview" }
+			name := func() string {
+				if previewing() {
+					return "收起预览"
+				}
+				return "预览歌词"
+			}
+			ui.Button("").Label(name).Tooltip(func() string {
+				if previewing() {
+					return "返回上次查看的标签页"
+				}
+				return "随试听进度滚动歌词"
+			}).OnClick(func() {
+				if a.tab.Peek() == "preview" {
+					a.tab.Set(previous)
+				} else {
+					previous = a.tab.Peek()
+					a.tab.Set("preview")
+				}
+			}).Style(ghost, smallStyle, s.Height(34), s.FontSize(13), s.When(a.tightList, s.Padding(0, 4)),
+				s.When(previewing, s.TextColor(blue), s.Background(tint))).Children(func() {
+				icon("captions", 16)
+				ui.Text(name).Style(s.NoWrap(true))
+			})
 			tool("file-pen-line", "详细编辑歌词", func() { a.openDesk(e) }).Tooltip("展开逐行与逐字编辑  ·  Ctrl+L")
 		})
 	})

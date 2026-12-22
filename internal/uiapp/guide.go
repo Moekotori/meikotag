@@ -1,47 +1,32 @@
 package uiapp
 
-import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-)
+import "github.com/egoist/mygo/ui"
 
-// Each step follows the real workspace. The guide never performs an online
-// search or a write on its own and can be reopened without resetting work.
-func (a *App) guideBar() {
-	done := func() { a.guide.Set(false); a.savePrefs() }
-	ui.Show(func() bool { return a.guide.Get() && !a.loading.Get() && a.studio.Get() == nil }, func() {
-		ui.Row().Style(s.Height(43), s.Padding(0, 17), s.Gap(12), s.Background(tint), s.NoShrink(true), appear).Children(func() {
-			ui.DynamicOn(func() int {
-				switch {
-				case a.dirty.Len() > 0:
-					return 4
-				case a.counts.Get().All == 0:
-					return 1
-				case a.numChecked() == 0 && a.ids.Get().Len() > 1:
-					return 2
-				default:
-					return 3
-				}
-			}, func(step int) {
-				ui.Text("入门  "+count(step)+" / 4").Style(subhead, s.TextColor(blue))
-				switch step {
-				case 1:
-					ui.Text("先添加一张专辑，或把文件夹拖到窗口中。").Style(label, grow)
-					action("folder-plus", "选择文件夹", gentle, func() { a.pick(true) }).Style(smallStyle)
-				case 2:
-					ui.Text("勾选想整理的歌曲。可以先搜索，再全选结果。").Style(label, grow)
-					action("check-check", "全选当前结果", gentle, a.toggleAll).Style(smallStyle).Disabled(a.querying.Get)
-				case 3:
-					ui.Text("粘贴曲目表或搜索整张专辑，核对差异后暂存。").Style(label, grow)
-					action("table-2", "粘贴曲目表", gentle, func() { a.organize(pasteMode) }).Style(smallStyle)
-					action("album", "整专匹配", gentle, func() { a.organize(albumMode) }).Style(smallStyle)
-				case 4:
-					ui.Text("修改已进入草稿。按 Ctrl+Z 撤销，核对后再保存。").Style(label, grow)
-					action("pen-line", "查看未保存", gentle, func() { a.search.Set(""); a.filter.Set("dirty") }).Style(smallStyle)
-					action("check-check", "完成引导", ghost, done).Style(smallStyle)
-				}
-			})
-			tool("x", "跳过入门引导", done)
-		})
-	})
+// Open a real command with a short hint. Importing, selecting or editing a
+// track never inserts a step banner or displaces the user's current row.
+func (a *App) guideMenu(m *ui.Menu) {
+	m.Item("添加文件夹…").Subtitle("也可以把音乐或文件夹拖进窗口").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).
+		OnClick(func() { a.pick(true) })
+	m.Item("打开歌词…").Subtitle("单独编辑歌词文件，稍后可以配上音频").Shortcut(ui.Cmd|ui.Shift, ui.KeyL).
+		OnClick(a.pickLyrics)
+	if a.counts.Peek().All > 0 {
+		m.Separator()
+		n := a.ids.Peek().Len()
+		checked := ui.Untrack(a.numChecked)
+		label := "全选当前结果"
+		if n > 0 && checked == n {
+			label = "取消全选"
+		}
+		m.Item(label).Subtitle("点序号勾选，按住 Shift 连选").Shortcut(ui.Cmd, ui.KeyA).
+			Disabled(n == 0 || a.querying.Peek()).OnClick(a.toggleAll)
+		off := a.organizeDisabled()
+		m.Item("粘贴曲目表…").Subtitle("按列表顺序填入曲名、艺术家等标签").Shortcut(ui.Cmd, ui.KeyI).
+			Disabled(off).OnClick(func() { a.organize(pasteMode) })
+		m.Item("整专匹配…").Subtitle("搜索专辑，核对曲序和标签差异").Shortcut(ui.Cmd|ui.Shift, ui.KeyM).
+			Disabled(off).OnClick(func() { a.organize(albumMode) })
+		m.Item("查看未保存的修改").Subtitle("双击曲名可编辑，Ctrl+Z 撤销，Ctrl+S 保存").Disabled(a.dirty.PeekLen() == 0).
+			OnClick(func() { a.search.Set(""); a.filter.Set("dirty") })
+	}
+	m.Separator()
+	m.Item("快捷键").Shortcut(0, ui.KeyF1).OnClick(func() { a.help.Set(true) })
 }

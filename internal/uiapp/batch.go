@@ -188,7 +188,8 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				return
 			}
 			for id, d := range a.drafts {
-				d.patch.Tags = d.patch.Tags.Copy()
+				// History publishes immutable drafts. Share their string
+				// slices and image data with this job's own map.
 				work.pending[id] = d
 			}
 			a.batch.Set(nil)

@@ -16,7 +16,6 @@ func (a *App) View() {
 	ui.Column().Style(root).OnFileDrop(a.importPaths).OnFileDragOver(a.dragging.Set).Children(func() {
 		a.background(false)
 		a.header()
-		a.guideBar()
 		ui.DynamicOn(a.studio.Get, func(d *lyricDesk) {
 			if d != nil {
 				d.view()
@@ -123,7 +122,7 @@ func (a *App) header() {
 	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		return s.Of(s.Height(max(43, b.Height)), s.Padding(0, b.Right+9, 0, b.Left+17))
-	}), rowline, a.wallFill(wallTitle,paper), a.wallBorder(), s.Gap(3), s.NoShrink(true)).Children(func() {
+	}), rowline, a.wallFill(wallTitle, paper), a.wallBorder(), s.Gap(3), s.NoShrink(true)).Children(func() {
 		ui.Row().Label(Name).Style(s.Gap(8), s.FontSize(19), s.FontWeight(s.Bold), s.LetterSpacing(-.5), s.NoShrink(true)).Children(func() {
 			if mark := decode(Logo(), 52); mark != nil {
 				ui.Image(mark).Style(s.Width(24), s.Height(24))
@@ -144,10 +143,11 @@ func (a *App) header() {
 			action("album", "整理与导出", ghost, nil).Style(s.Height(31)).Menu(a.organizeMenu)
 		})
 		ui.Spacer()
-		ui.Show(func() bool { return !a.guide.Get() && a.studio.Get() == nil }, func() {
-			action("", "使用指南", ghost, func() { a.guide.Set(true) }).Style(smallStyle)
+		ui.Show(func() bool { return a.studio.Get() == nil }, func() {
+			action("", "使用指南", ghost, nil).Style(smallStyle, s.TextColor(muted), s.FontSize(13)).Menu(a.guideMenu).Tooltip("常用操作与快捷键")
+		}, func() {
+			tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		})
-		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		tool("settings", "偏好设置", func() { a.settings.Set(true) })
 		ui.Show(func() bool { return bar.Get().Right > 0 }, func() { vline(16).Style(s.Margin(0, 4, 0, 6)) })
 	})
@@ -157,7 +157,7 @@ func (a *App) openEchoFrom(src echo.Source) {
 	a.openEcho.Set(true)
 }
 func (a *App) welcome() {
-	ui.Column().Style(grow,a.wallFill(wallPage,paper), s.Align(s.Center), s.Justify(s.Center), s.Padding(12, 25, 32, 25)).Children(func() {
+	ui.Column().Style(grow, a.wallFill(wallPage, paper), s.Align(s.Center), s.Justify(s.Center), s.Padding(12, 25, 32, 25)).Children(func() {
 		ui.Show(func() bool { return a.loading.Get() || len(a.args) > 0 && (a.scanning.Get() || a.querying.Get()) }, func() { ui.Spinner() }, func() {
 			sources := ui.NewSignalFunc([]echo.Source(nil), nil)
 			go func() {
@@ -231,21 +231,15 @@ func (a *App) navigation() {
 			return s.Px(58)
 		}
 		return s.Px(min(216, max(172, w*.131)))
-	}), s.NoShrink(true), a.wallFill(wallSidebar,mist), s.Padding(9, 9, 10, 9), s.Gap(3)).Children(func() {
-		head := func(text string) {
-			ui.Show(func() bool { return !compact() }, func() {
-				ui.Text(text).Style(caption, s.FontSize(12), s.Margin(16, 11, 5, 11))
-			}, func() {
-				if text != "资料库" {
-					ui.Box().Style(rule, s.Margin(10, 7, 9, 7))
-				}
-			})
+	}), s.NoShrink(true), a.wallFill(wallSidebar, mist), s.Padding(9, 9, 10, 9), s.Gap(3)).Children(func() {
+		separate := func() {
+			ui.Box().Style(rule, s.Margin(10, 10, 9, 10))
 		}
 		nav := func(item navItem, counter bool, fn func()) ui.Element {
 			active := func() bool { return a.filter.Get() == item.id }
 			return ui.Button("").Label(item.text).Tooltip(item.text).OnClick(fn).
 				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(10), s.Height(38), s.Radius(5), s.NoShrink(true), s.FontSize(14), s.FontWeight(s.Regular), s.TextColor(body),
-					s.Hover(s.Background(hover)), s.When(active, s.TextColor(blue), a.rowFill(navTint,cobalt.Alpha(.18)), s.FontWeight(s.Semibold)),
+					s.Hover(s.Background(hover)), a.rowFill(active, navTint, cobalt.Alpha(.18)), s.When(active, s.TextColor(blue), s.FontWeight(s.Semibold)),
 					s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
 				selectionMark(active, 9)
 				icon(item.icon, 17)
@@ -253,26 +247,27 @@ func (a *App) navigation() {
 					ui.Text(item.text).Style(s.SingleLine(true), grow)
 					if counter {
 						ui.Text(func() string {
-							v := count(a.navCount(item.id))
-							if a.snapshots.Get() && item.id != "all" && item.id != "dirty" {
-								return "≈ " + v
+							n := a.navCount(item.id)
+							estimate := a.snapshots.Get() && item.id != "all" && item.id != "dirty"
+							if !estimate && (n == 0 || active() && a.search.Get() == "") {
+								return ""
 							}
-							return v
+							if estimate {
+								return "≈ " + count(n)
+							}
+							return count(n)
 						}).Style(caption, figures, s.NoShrink(true), s.FontSize(12), s.When(active, s.TextColor(blue)), wash)
 					}
 				})
 			})
 		}
 		for i, item := range navs {
-			if i == 0 {
-				head("资料库")
-			}
 			if i == 2 {
-				head("待整理")
+				separate()
 			}
 			nav(item, true, func() { a.filter.Set(item.id) })
 		}
-		head("来源")
+		separate()
 		nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })
 		ui.Show(a.lastEcho, func() {
 			nav(navItem{"echo", "history", "上次导入"}, false, func() { a.filter.Set("echo") })
@@ -292,7 +287,7 @@ func (a *App) navigation() {
 
 func (a *App) operation() {
 	ui.Show(func() bool { return a.status.Get() != "" }, func() {
-		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), a.wallFill(wallPlayer,mist),a.wallBorder(), feedback).Children(func() {
+		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), a.wallFill(wallPlayer, mist), a.wallBorder(), feedback).Children(func() {
 			ui.Spinner().Style(s.Width(13), s.Height(13))
 			ui.Text(a.status).Style(caption, grow)
 			action("circle-stop", "停止", ghost, func() {

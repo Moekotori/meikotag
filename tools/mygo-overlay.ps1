@@ -2,6 +2,7 @@
 # read-only. Reject unreviewed upstream changes instead of partly patching them.
 param([Parameter(Mandatory)][string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
+& "$PSScriptRoot/with-build-env.ps1" {
 $module = go list -m -f '{{.Dir}}' github.com/egoist/mygo
 if (!$module) {
     go mod download github.com/egoist/mygo
@@ -32,7 +33,7 @@ foreach ($line in $files + @("$module|go.mod|go.sum|LICENSE")) {
 function Read-MyGoSource([string]$name, [string]$checksum) {
     $path = Join-Path $module $name
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $checksum) {
-        throw "MyGo changed at $name. Review the native frame changes in tools/mygo-overlay.ps1."
+        throw "MyGo changed at $name. Review the native changes in tools/mygo-overlay.ps1."
     }
     [IO.File]::ReadAllText($path).Replace("`r`n","`n")
 }
@@ -40,6 +41,22 @@ function Write-MyGoSource([string]$name, [string]$source) {
     $path = Join-Path $local $name
     [IO.File]::WriteAllText($path, $source, $utf8)
 }
+
+# A consumed FLAC output slice points at the end of its allocation. Keep
+# the base on this decoder only, so each block can reuse the same storage.
+$path = 'audio/flac/flac.go'
+$source = Read-MyGoSource $path '7868455471E089468E6FE4E87710DDEA00600F3F101137527A448C383F267E1E'
+$source = $source.Replace('pend  []float32 // decoded, and not yet read: stereo', @'
+block []float32 // base of the most recent decoded stereo block
+	pend  []float32 // unread tail of block
+'@)
+$source = $source.Replace('d.pend = stereo(d.pend[:0], f, int(drop))', @'
+if n := 2 * int(f.BlockSize); cap(d.block) < n {
+			d.block = make([]float32, 0, n)
+		}
+		d.pend = stereo(d.block[:0], f, int(drop))
+'@)
+Write-MyGoSource $path $source
 
 # GDI cannot present to a hidden HWND. Move ownership of the already
 # rasterized first frame into the window, instead of an entire extra copy.
@@ -190,12 +207,13 @@ if ch.lookup != nil {
 	// Look for it, near where it was first.
 '@)
 Write-MyGoSource $path $source
+[IO.File]::Copy((Join-Path $PSScriptRoot 'mygo/wallpaper.go.txt'), (Join-Path $local 'ui/meiko_wallpaper.go'), $true)
 foreach ($test in 'windows/held_frame_test.go','raster/take_pixels_test.go','raster/frame_budget.go','raster/frame_budget_test.go') {
     [IO.File]::Copy((Join-Path $PSScriptRoot ('mygo/' + [IO.Path]::GetFileName($test) + '.txt')), (Join-Path $local ('internal/' + $test)), $true)
 }
 # Use the module's toolchain, which can be newer than the Go on PATH.
 $fmt = Join-Path (go env GOROOT) 'bin/gofmt.exe'
-& $fmt -w (Join-Path $local 'ui/list.go') (Join-Path $local 'ui/virtual.go') (Join-Path $local 'ui/window.go') (Join-Path $local 'internal/windows/surface.go') (Join-Path $local 'internal/raster/damage.go')
+& $fmt -w (Join-Path $local 'audio/flac/flac.go') (Join-Path $local 'ui/list.go') (Join-Path $local 'ui/virtual.go') (Join-Path $local 'ui/window.go') (Join-Path $local 'internal/windows/surface.go') (Join-Path $local 'internal/raster/damage.go')
 if ($LASTEXITCODE) {throw 'Could not format the MyGo sources.'}
 
 $modfile = Join-Path $folder 'native.mod'
@@ -209,3 +227,4 @@ if ($local.StartsWith($base,[StringComparison]::OrdinalIgnoreCase)) {
 go mod edit "-modfile=$modfile" "-replace=github.com/egoist/mygo=$replacement"
 if ($LASTEXITCODE) {throw 'Could not prepare MyGo build.'}
 $modfile
+}

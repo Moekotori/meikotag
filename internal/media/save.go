@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 const BackupFolder = ".meikotag-backups"
@@ -171,7 +174,7 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 		parts, err = mkChanges(src, old, p)
 	case native:
 		r := Record{Summary: Summary{Path: path, Format: old.Format, Stamp: old.Stamp}, Tags: make(Tags)}
-		l := layout{src: src, r: &r, full: true}
+		l := layout{src: src, r: &r, full: true, preparing: true}
 		if old.nativeMP3 {
 			err = l.mp3()
 		} else {
@@ -290,16 +293,44 @@ func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
 		}
 		created = true
 	}
-	if err = ctx.Err(); err != nil {
-		return err
+	return renameVerified(ctx, name, r.Path, r.After, r.Before, os.Rename)
+}
+
+// A scanner may briefly open either file without FILE_SHARE_DELETE.
+// Retry just the final rename. The existing backup rollback still owns
+// every failure, including cancellation and changes during the wait.
+func renameVerified(ctx context.Context, name, path string, source, target Stamp, rename func(string, string) error) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if attempt > 0 {
+			if err := sameFile(name, source); err != nil {
+				return err
+			}
+			for _, p := range []string{name, path} {
+				if fi, e := os.Lstat(p); e != nil || !fi.Mode().IsRegular() {
+					return ErrChanged
+				}
+			}
+		}
+		if err := sameFile(path, target); err != nil {
+			return err
+		}
+		err := rename(name, path)
+		if err == nil {
+			return nil
+		}
+		// ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+		if runtime.GOOS != "windows" || attempt >= 3 || !(errors.Is(err, syscall.Errno(5)) || errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33))) {
+			return fmt.Errorf("替换失败，请关闭正在使用该文件的程序 · %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After((5 << attempt) * time.Millisecond):
+		}
 	}
-	if err = sameFile(r.Path, r.Before); err != nil {
-		return err
-	}
-	if err = os.Rename(name, r.Path); err != nil {
-		return fmt.Errorf("替换失败，请关闭正在使用该文件的程序 · %w", err)
-	}
-	return nil
 }
 
 func checkBackupFolder(dir string) error {
@@ -372,7 +403,7 @@ func Restore(receipt Receipt) (Record, error) {
 	if fi, e := os.Lstat(receipt.Backup); e != nil || !fi.Mode().IsRegular() {
 		return Record{}, errLayout
 	}
-	if err := os.Rename(receipt.Backup, receipt.Path); err != nil {
+	if err := renameVerified(context.Background(), receipt.Backup, receipt.Path, receipt.Before, receipt.After, os.Rename); err != nil {
 		return Record{}, err
 	}
 	return Read(receipt.Path)

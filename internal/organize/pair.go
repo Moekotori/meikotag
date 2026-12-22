@@ -163,6 +163,8 @@ func Pair(files []media.Record, tracks []Track) []Link {
 			mismatch("ISRC 冲突")
 		case a.millis > 0 && b.millis > 0 && (a.millis-b.millis > 4000 || b.millis-a.millis > 4000):
 			mismatch("时长冲突")
+		case files[i].Title != "" && match.VersionConflict(files[i].Title, t.Tags.First("TITLE")):
+			mismatch("版本不同")
 		case a.title != "" && a.title != b.title:
 			mismatch("曲名不同")
 		case a.title == "" && a.stem != "" && a.stem != b.title:
@@ -171,8 +173,6 @@ func Pair(files []media.Record, tracks []Track) []Link {
 			mismatch("音轨号不同")
 		case a.artist != "" && b.artist != "" && a.artist != b.artist:
 			mismatch("艺术家不同")
-		case files[i].Title != "" && match.VersionConflict(files[i].Title, t.Tags.First("TITLE")):
-			mismatch("版本不同")
 		}
 		out[i] = l
 	}

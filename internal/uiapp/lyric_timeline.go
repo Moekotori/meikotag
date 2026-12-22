@@ -218,8 +218,20 @@ func (d *lyricDesk) timeline() {
 				return [3]int{d.current.Get(), d.tick.Get(), d.word.Get()}
 			}, func(_, _ [3]int) { r.area.Repaint(); r.cursor.Repaint() })
 			ui.Watch(d.mode.Get, func(_, _ string) { r.area.Repaint() })
-			ui.Watch(d.a.player.ms.Get, func(_, _ int64) { r.cursor.Repaint() })
-			ui.Watch(d.a.player.playing.Get, func(_, _ bool) { r.cursor.Repaint() })
+			// Repaint only while the playhead is inside this ruler, plus the
+			// frame in which it leaves. Text and beat shapes stay cached.
+			span := ui.NewMemo(func() timeAxis {
+				d.current.Get()
+				d.tick.Get()
+				return d.axis(1)
+			})
+			ui.Watch(func() int64 {
+				ms, x := d.a.player.ms.Get(), span.Get()
+				if ms < x.from || ms > x.to {
+					return -1
+				}
+				return ms
+			}, func(_, _ int64) { r.cursor.Repaint() })
 			ui.Watch(r.strength.Get, func(_, _ float32) { r.cursor.Repaint() })
 			ui.Watch(d.current.Get, func(_, _ int) {
 				r.hover.Set(false)
@@ -405,17 +417,9 @@ func (r *ruler) drawCursor(p *ui.Painter, b ui.Rect) {
 		return
 	}
 	x := r.d.axis(b.W)
-	player := r.d.a.player
-	playing := player.ms.Peek()
+	playing := r.d.a.player.ms.Peek()
 	if g := r.grab; g != nil {
 		x = g.axis
-	} else if player.playing.Peek() && player.player != nil && !p.ReduceMotion() && playing >= x.from && playing <= x.to {
-		// Use the audio clock, so a seek, pause or loop cannot leave a
-		// tween playing ahead. Off-screen and paused cursors request nothing.
-		playing = player.player.Position().Milliseconds()
-		if playing >= x.from && playing <= x.to {
-			p.RepaintNext()
-		}
 	}
 	if g := r.grab; g != nil && g.moved {
 		playing = g.at
