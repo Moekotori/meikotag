@@ -3,6 +3,7 @@ package uiapp
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"strconv"
 )
 
 func dialogTitle(ico, text string, dismiss func()) {
@@ -22,7 +23,9 @@ func (a *App) dialogs() {
 	ui.DialogFor(a.popMatch, a.matching)
 	ui.DialogFor(a.batch, a.batchDialog)
 	ui.DialogFor(a.report, a.jobDialog)
+	ui.DialogFor(a.tableReview, a.tableDialog)
 	ui.DialogFor(a.timeEdit, a.offsetDialog)
+	ui.DialogFor(a.conflict, a.conflictDialog)
 	ui.Dialog(a.help, a.shortcuts)
 	ui.Dialog(a.updates.open, a.aboutDialog)
 	ui.DialogFor(a.prompt, func(q *question, panel ui.Element) {
@@ -34,12 +37,10 @@ func (a *App) dialogs() {
 			action("", q.confirm, primary, func() { a.prompt.Set(nil); q.run() })
 		})
 	})
-	ui.AlertDialog(a.quit, "还有未保存的草稿", "退出将丢弃所有未保存的修改。",
+	ui.AlertDialog(a.quit, "还有未保存的草稿", "可保留在本机，下次打开后继续。音乐文件不会被修改。",
+		ui.AlertButton{Label: "保留并退出", OnClick: func() { a.finishEdits(false) }},
 		ui.AlertButton{Label: "放弃并退出", Destructive: true, OnClick: func() {
-			a.allowClose = true
-			if a.win != nil {
-				a.win.Close()
-			}
+			a.finishEdits(true)
 		}},
 		ui.AlertButton{Label: "继续编辑"})
 }
@@ -80,4 +81,9 @@ func (a *App) shortcuts(panel ui.Element) {
 			ui.Row().Style(s.Height(32), s.NoShrink(true)).Children(func() { ui.Text(pair[0]).Style(label); ui.Spacer(); tag(pair[1], body, soft) })
 		}
 	})
+}
+func (a *App) parallelPicker() {
+	ui.Text("并发").Style(caption)
+	v := ui.NewSignal(strconv.Itoa(a.parallel.Peek()))
+	ui.SelectNamed(v, []string{"1", "2", "3", "4", "5", "6", "7", "8"}, func(v string) string { return v + " 首" }).Label("并发补全数量").Tooltip("同时匹配的歌曲数。各来源单独限速，保存时逐首校验。").OnChange(func() { n, _ := strconv.Atoi(v.Peek()); a.parallel.Set(n); a.savePrefs() }).Style(s.Width(93))
 }

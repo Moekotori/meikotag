@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
@@ -23,7 +23,7 @@ type appleRecord struct {
 	CollectionName, ArtistName, TrackName, CollectionArtistName, ArtworkURL100, ReleaseDate, PrimaryGenreName string
 }
 
-var releaseID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var releaseID = lazyregexp.New(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func (c *Client) Albums(ctx context.Context, source, term, country string) ([]Album, error) {
 	term = strings.TrimSpace(term)

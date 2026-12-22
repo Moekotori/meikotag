@@ -28,6 +28,8 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 						ui.Text("无法读取文件").Style(subhead)
 						ui.Text(a.failure).Style(s.MaxLines(5), s.FontSize(13), s.TextColor(muted))
 						action("refresh-cw", "重新读取", gentle, a.reload)
+						action("folder-input", "重新关联文件…", button, a.relink)
+						action("trash-2", "仅移除此条索引", ghost, func() { a.remove([]int64{a.active.Peek()}) })
 					}, func() {
 						ui.Show(func() bool { return a.active.Get() != 0 }, func() { ui.Spinner() }, func() {
 							icon("tags", 34).Style(s.TextColor(muted))
@@ -149,8 +151,14 @@ func (a *App) trackHero(e *editor) {
 			})
 		})
 	})
+	if r.ExternalTags() {
+		ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue), s.Padding(0, 20)).Tooltip(media.TagPath(r.Path))
+	}
 	if e.stale {
-		ui.Text("文件已在外部更改，请先重新读取。").Style(caption, s.TextColor(danger), s.Padding(0, 20))
+		ui.Row().Style(s.Gap(8), s.Padding(0, 20), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Text("文件已在外部更改").Style(caption, s.TextColor(danger))
+			action("", "核对草稿", gentle, func() { a.conflict.Set(e) }).Style(smallStyle)
+		})
 	}
 	if e.record.Tags.HasIDConflict() {
 		ui.Show(func() bool { e.fields.Get(); return e.allTags().HasIDConflict() }, func() {

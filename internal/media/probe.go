@@ -87,8 +87,19 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 		switch name {
 		case "APIC":
 			r.HasCover = true
-		case "USLT", "SYLT":
+		case "SYLT":
 			r.HasLyrics = true
+		case "USLT":
+			if l >= 4 && hdr[9] == 0 {
+				b, err := readAt(w, pos, min(l, 8192))
+				if err != nil {
+					return err
+				}
+				desc, rest := splitText(b[0], b[4:])
+				if (len(rest) > 0 || l > int64(len(b))) && IsOriginal("LYRICS:"+desc) {
+					r.HasLyrics = true
+				}
+			}
 		case "TIT2", "TPE1", "TALB", "TXXX":
 			if l > 1 && hdr[9] == 0 {
 				b, err := readAt(w, pos, min(l, 8192))
@@ -97,7 +108,7 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 				}
 				if name == "TXXX" {
 					key, _ := splitText(b[0], b[1:])
-					if IsLyrics(key) {
+					if IsOriginal(key) {
 						r.HasLyrics = true
 					}
 				} else {
@@ -379,7 +390,7 @@ func comments(b []byte, r *Record, full bool) error {
 			}
 			continue
 		}
-		if IsLyrics(k) && len(val) > 0 {
+		if IsOriginal(k) && len(val) > 0 {
 			r.HasLyrics = true
 		}
 		if !full && (k != "TITLE" && k != "ARTIST" && k != "ALBUM") {

@@ -57,7 +57,7 @@ func (a *App) openLyricFile(path string) {
 				d.sourceOpen.Set(true)
 				a.c.Toast("未能解析时间轴，可编辑源文后另存")
 			}
-			a.studio.Set(d)
+			a.activateDesk(d)
 		})
 	}()
 }
@@ -68,6 +68,7 @@ func (d *lyricDesk) sourcePath() string {
 	return d.e.record.Path
 }
 func (d *lyricDesk) leave() {
+	d.clearSnapshot()
 	if d.file != nil {
 		d.a.player.reset()
 	}
@@ -148,7 +149,7 @@ func (d *lyricDesk) saveSeparate() {
 	// single external file. Explicit conversions are available in Export.
 	for _, c := range d.book.Cues {
 		if c.AgentName != "" || c.Part != "" || c.Backing != "" || c.Agent != "" || c.Translation != "" || c.Roman != "" || c.Kana != "" {
-			if kind != "TTML" || c.AgentName != "" || c.Part != "" {
+			if kind != "TTML" {
 				kind = lyrics.EchoJSON
 			}
 		}
@@ -164,15 +165,22 @@ func (d *lyricDesk) saveSeparate() {
 			}
 		}
 	}
+	if kind == lyrics.EchoJSON {
+		d.confirmFormat(kind, func() { d.saveEcho(true) })
+		return
+	}
 	text, err := d.book.Render(kind)
 	if err != nil {
 		d.a.notice(err)
 		return
 	}
 	ext := lyrics.Extension(kind)
-	if d.saveCopy(text, ext) {
-		d.file.saved = d.revision
-	}
+	d.confirmFormat(kind, func() {
+		if d.saveCopy(text, ext) {
+			d.file.saved = d.revision
+			d.clearSnapshot()
+		}
+	})
 }
 
 func (d *lyricDesk) sourceDialog(panel ui.Element) {

@@ -88,6 +88,13 @@ func (a *App) fileInfo(e *editor) {
 				ui.Text(v).Style(label, grow).Tooltip(v)
 			})
 		}
+		if r.ExternalTags() {
+			field("独立标签", media.TagPath(r.Path))
+			ui.Text("移动或备份音频时，请一并保留同名 .meikotag 文件。").Style(caption)
+			if r.Format == media.RawDSD {
+				a.rawStreamControls(e)
+			}
+		}
 		field("文件格式", r.Format)
 		field("编码", r.Codec)
 		field("音频规格", quality(r.Summary))
@@ -107,10 +114,45 @@ func (a *App) fileInfo(e *editor) {
 			ui.Text("上次保存的备份").Style(subhead)
 			ui.Text(e.receipt.Backup).Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.5))
 			action("history", "恢复上次保存前的文件", button, func() {
-				a.ask("恢复备份？", "将恢复上一次保存前的完整音频文件。", "恢复", func() { a.undo(r.ID, e.receipt) })
+				desc := "将恢复上一次保存前的完整音频文件。"
+				if r.ExternalTags() {
+					desc = "仅恢复独立标签的上一版，音频文件不会改变。"
+				}
+				a.ask("恢复备份？", desc, "恢复", func() { a.undo(r.ID, e.receipt) })
 			}).Disabled(func() bool { return a.dirty.Has(r.ID) })
 		} else {
 			ui.Text("暂无可恢复的备份").Style(caption)
 		}
 	})
+}
+
+func (a *App) rawStreamControls(e *editor) {
+	ui.Text("裸 DSD 试听").Style(subhead)
+	ui.Text("适用于按字节交错的裸流，请按源文件的实际参数选择。保存标签后会记住这些设置。").Style(caption)
+	choose := func(key, name string, opts []string, names map[string]string) {
+		value := ui.NewSignal(firstValue(e.values(key)))
+		ui.Row().Style(s.NoShrink(true), s.Gap(9)).Children(func() {
+			ui.Text(name).Style(caption, s.Width(85))
+			ui.SelectNamed(value, append([]string{""}, opts...), func(v string) string {
+				if v == "" {
+					return "请选择"
+				}
+				return names[v]
+			}).Label(name).OnChange(func() {
+				if a.current.Peek() != e || a.writing.Peek() {
+					return
+				}
+				a.player.reset()
+				var values []string
+				if v := value.Peek(); v != "" {
+					values = []string{v}
+				}
+				a.set(e, key, values)
+			}).Style(grow, s.Height(34))
+		})
+	}
+	choose("DSD_RATE", "采样率", []string{"2822400", "5644800", "11289600", "22579200"}, map[string]string{"2822400": "DSD64 · 2.8224 MHz", "5644800": "DSD128 · 5.6448 MHz", "11289600": "DSD256 · 11.2896 MHz", "22579200": "DSD512 · 22.5792 MHz"})
+	choose("DSD_CHANNELS", "声道布局", []string{"1", "2"}, map[string]string{"1": "单声道", "2": "立体声 · 左右交错"})
+	choose("DSD_LAYOUT", "位序", []string{"MSB", "LSB"}, map[string]string{"MSB": "高位在先 · MSB", "LSB": "低位在先 · LSB"})
+	ui.Box().Style(rule)
 }

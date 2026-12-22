@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -78,7 +79,7 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 				return
 			}
 			fill := func() {
-				a.apply(e, media.Patch{Tags: media.Tags{key: {doc.Text}}})
+				a.apply(e, media.Patch{Tags: media.Tags{key: media.KeepOtherLyrics(e.values(key), doc.Text)}})
 				e.lyricKey.Set(key)
 				a.tab.Set("lyrics")
 				a.c.Toast("已导入 " + doc.Encoding + " 歌词，保存后内嵌到文件")
@@ -93,7 +94,33 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 }
 func (a *App) exportLyrics(e *editor, text, kind string) {
 	key := e.lyricKey.Peek()
-	out, err := lyrics.ExportTrack(e.allTags(), e.record.Millis, key, kind)
+	tags := e.allTags()
+	if kind != "原文" {
+		input := tags
+		if key != lyrics.Main && kind != lyrics.EchoJSON {
+			input = media.Tags{lyrics.Main: {text}}
+		}
+		if book, err := lyrics.OpenSheet(input, e.record.Millis, lyrics.Main); err == nil {
+			if loss := book.Losses(kind); len(loss) > 0 {
+				a.ask("以 "+kind+" 导出？", "此副本可能缺少"+strings.Join(loss, "、")+"。选择原文可保留源文件格式。", "继续导出", func() {
+					if a.current.Peek() == e {
+						a.writeTrack(e, text, kind, key, tags)
+					}
+				})
+				return
+			}
+		}
+	}
+	a.writeTrack(e, text, kind, key, tags)
+}
+func (a *App) writeTrack(e *editor, text, kind, key string, tags media.Tags) {
+	out, err := lyrics.ExportTrack(tags, e.record.Millis, key, kind)
+	if kind == lyrics.EchoJSON && errors.Is(err, lyrics.ErrEchoLimit) {
+		if book, err := lyrics.OpenSheet(tags, e.record.Millis, lyrics.Main); err == nil && len(book.Notes) == 0 {
+			a.saveEchoParts(e.record.Path, book, false, nil)
+			return
+		}
+	}
 	if err != nil {
 		a.notice(err)
 		return
@@ -157,7 +184,9 @@ func (a *App) lyricEditor(e *editor) {
 		ui.Row().Style(s.Gap(7), s.NoShrink(true)).Children(func() {
 			ui.SelectNamed(e.lyricKey, keys, func(k string) string {
 				n := lyricName(k)
-				if len(e.values(k)) > 0 {
+				if len(e.values(k)) > 1 {
+					n += fmt.Sprintf("  ·  %d 份，编辑第 1 份", len(e.values(k)))
+				} else if len(e.values(k)) > 0 {
 					n += "  ·  有内容"
 				}
 				return n
@@ -190,7 +219,7 @@ func (a *App) lyricEditor(e *editor) {
 							if old != "" && lyrics.Detect(old) != lyrics.EchoJSON && len(e.values("LYRICS:SOURCE")) == 0 {
 								tags["LYRICS:SOURCE"] = []string{old}
 							}
-							a.apply(e, media.Patch{Tags: tags})
+							a.applyLyricTracks(e, tags)
 							e.lyricKey.Set("LYRICS")
 						})
 					})
@@ -203,7 +232,7 @@ func (a *App) lyricEditor(e *editor) {
 							}
 							a.ask("拆分 ECHO 歌词？", "生成原文、译文和相应附加轨。完整文档会保留在 ECHO 原稿轨中。", "拆分", func() {
 								tags["LYRICS:ECHO"] = []string{current}
-								a.apply(e, media.Patch{Tags: tags})
+								a.applyLyricTracks(e, tags)
 								e.lyricKey.Set("LYRICS")
 							})
 						})
@@ -214,7 +243,15 @@ func (a *App) lyricEditor(e *editor) {
 						sub.Item(enc).OnClick(func() { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
 					}
 				})
-				m.Item("清空此轨").OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{e.lyricKey.Peek(): nil}}) })
+				m.Item("清空此轨").OnClick(func() {
+					key := e.lyricKey.Peek()
+					clearTrack := func() { a.apply(e, media.Patch{Tags: media.Tags{key: nil}}) }
+					if n := len(e.values(key)); n > 1 {
+						a.ask(fmt.Sprintf("清空此轨的 %d 份歌词？", n), "其他轨道将保留。只想修改第一份时，请直接编辑文本。", "全部清空", clearTrack)
+					} else {
+						clearTrack()
+					}
+				})
 				m.Item("还原此轨").OnClick(func() { k := e.lyricKey.Peek(); a.apply(e, media.Patch{Tags: media.Tags{k: e.record.Tags[k]}}) })
 			})
 		})
@@ -238,14 +275,18 @@ func (a *App) lyricEditor(e *editor) {
 			})
 		})
 		ui.DynamicOn(e.lyricKey.Get, func(key string) {
-			value := ui.NewSignal(firstValue(e.values(key)))
+			// Keep the original tail across a clear followed by more typing.
+			initial := e.values(key)
+			value := ui.NewSignal(firstValue(initial))
+			update := func(text string) { a.set(e, key, media.KeepOtherLyrics(initial, text)) }
+
 			var area *ui.TextAreaElement
 			replace := func(text string) {
 				if area == nil || !area.Valid() {
 					return
 				}
 				area.ReplaceText(0, utf8.RuneCountInString(value.Peek()), text)
-				a.set(e, key, fieldValues(key, text))
+				update(text)
 			}
 			shift := func(ms int64) {
 				text, err := lyrics.Shift(value.Peek(), ms)
@@ -276,7 +317,7 @@ func (a *App) lyricEditor(e *editor) {
 				}
 				prefix := "[" + lyrics.Time(a.player.position()) + "]"
 				area.ReplaceText(pos, pos+n, prefix)
-				a.set(e, key, fieldValues(key, value.Peek()))
+				update(value.Peek())
 				to := min(utf8.RuneCountInString(value.Peek()), end+len(prefix)-n+1)
 				area.SetTextSelection(to, to)
 				area.Focus()
@@ -301,7 +342,7 @@ func (a *App) lyricEditor(e *editor) {
 				ui.Spacer()
 				action("", "同步预览", ghost, func() { a.tab.Set("preview") }).Style(smallStyle, s.TextColor(blue))
 			})
-			area = ui.TextArea(value).OnChange(func() { a.set(e, key, fieldValues(key, value.Peek())) }).
+			area = ui.TextArea(value).OnChange(func() { update(value.Peek()) }).
 				Placeholder("在这里输入、粘贴或拖入歌词文件…")
 			area.Label("内嵌歌词").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
 			ui.Row().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
@@ -324,4 +365,14 @@ func (a *App) lyricEditor(e *editor) {
 			})
 		})
 	})
+}
+func (a *App) applyLyricTracks(e *editor, tracks media.Tags) {
+	patch := make(media.Tags, len(tracks))
+	for k, v := range tracks {
+		if len(v) == 1 && media.IsLyrics(k) {
+			v = media.KeepOtherLyrics(e.values(k), v[0])
+		}
+		patch[k] = v
+	}
+	a.apply(e, media.Patch{Tags: patch})
 }

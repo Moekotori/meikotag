@@ -2,10 +2,10 @@ package organize
 
 import (
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
 )
@@ -16,8 +16,8 @@ type Link struct {
 	Trusted bool
 }
 
-var discDir = regexp.MustCompile(`(?i)^(?:CD|DISC|DISK|碟)[ ._-]*([0-9]{1,3})$`)
-var filePrefix = regexp.MustCompile(`(?i)^(?:(?:cd|disc|disk)?([0-9]{1,2})[-_. ]+)?([0-9]{1,3})(?:[ .、_-]+|$)`)
+var discDir = lazyregexp.New(`(?i)^(?:CD|DISC|DISK|碟)[ ._-]*([0-9]{1,3})$`)
+var filePrefix = lazyregexp.New(`(?i)^(?:(?:cd|disc|disk)?([0-9]{1,2})[-_. ]+)?([0-9]{1,3})(?:[ .、_-]+|$)`)
 
 func FolderDisc(path string) string {
 	if d := discDir.FindStringSubmatch(filepath.Base(filepath.Dir(path))); d != nil {

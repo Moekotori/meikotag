@@ -40,9 +40,11 @@ type Sheet struct {
 	offset            int64
 	initialMode       string
 	imported          bool
+	originalTTML      string
 }
 
 const (
+	MaxLines  = 100_000
 	Separated = "LRC 分轨"
 	Main      = "LYRICS"
 	Trans     = "LYRICS:TRANSLATION"
@@ -187,8 +189,8 @@ func readRows(raw string) ([]Cue, []string, error) {
 			return nil, nil, e
 		}
 	case "纯文本", "LRC", "增强 LRC":
-		if strings.Count(raw, "\n") > 20000 {
-			return nil, nil, errors.New("逐行编辑最多支持 20,000 行，可继续编辑源文")
+		if strings.Count(raw, "\n") > MaxLines {
+			return nil, nil, errors.New("逐行编辑最多支持 100,000 行，可继续编辑源文")
 		}
 		expanded := 0
 		offset := int64(0)
@@ -226,7 +228,7 @@ func readRows(raw string) ([]Cue, []string, error) {
 					continue
 				}
 				expanded += len(value) + len(beats)*16
-				if expanded > MaxBytes*2 || len(cues) >= 20000 {
+				if expanded > MaxBytes*2 || len(cues) >= MaxLines {
 					return nil, nil, errors.New("重复时间戳展开后歌词过长，请在源文里编辑")
 				}
 				c := Cue{Text: value, Start: max(0, stamp(m)-offset), Words: beats}
@@ -260,8 +262,8 @@ func readRows(raw string) ([]Cue, []string, error) {
 	if len(cues) == 0 && strings.TrimSpace(raw) != "" && len(header) == 0 {
 		return nil, nil, errors.New("未识别出歌词行，可继续编辑源文")
 	}
-	if len(cues) > 20000 {
-		return nil, nil, errors.New("逐行编辑最多支持 20,000 行，可继续编辑源文")
+	if len(cues) > MaxLines {
+		return nil, nil, errors.New("逐行编辑最多支持 100,000 行，可继续编辑源文")
 	}
 	for i, c := range cues {
 		if c.Start < -1 || c.End < -1 || c.Start >= 6_000_000_000 || c.End >= 6_000_000_000 {
@@ -294,6 +296,9 @@ func OpenSheet(tags map[string][]string, duration int64, key string) (*Sheet, er
 		return nil, e
 	}
 	s.Cues = rows
+	if s.Source == "TTML" {
+		s.originalTTML = raw
+	}
 	s.headers[Main] = headers
 	switch s.Source {
 	case EchoJSON:

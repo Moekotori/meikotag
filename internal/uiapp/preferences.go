@@ -23,6 +23,7 @@ func (a *App) savePrefs() {
 	seq := a.prefSeq.Add(1)
 	choices, _ := json.Marshal(a.choices)
 	settings := map[string]string{
+		"parallel":     strconv.Itoa(a.parallel.Peek()),
 		choicesKey:     string(choices),
 		"updateSource": a.updates.source.Peek(),
 		"autoUpdate":   strconv.FormatBool(a.updates.auto.Peek()), "hideEcho": strconv.FormatBool(a.hideEcho.Peek()),

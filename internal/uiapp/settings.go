@@ -110,6 +110,7 @@ func (a *App) generalSettings() {
 }
 
 func (a *App) matchSettings() {
+	ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("联网补全并发数").Style(label); ui.Spacer(); a.parallelPicker() })
 	ui.Checkbox(a.qq, "同时查询 QQ 音乐").OnChange(a.savePrefs)
 	ui.Checkbox(a.amll, "按歌曲编号查询 AMLL 逐字歌词").OnChange(a.savePrefs)
 	ui.Checkbox(a.smart, "结果太少时简化关键词补搜").OnChange(a.savePrefs).Tooltip("用简化后的曲名、专辑和艺术家补搜")

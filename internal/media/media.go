@@ -21,6 +21,7 @@ import (
 	"go.senan.xyz/taglib"
 	_ "golang.org/x/image/webp"
 	"meikotag/internal/boundedfile"
+	"meikotag/internal/dsd"
 )
 
 const (
@@ -29,7 +30,7 @@ const (
 	maxBlock = 48 << 20
 )
 
-var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba 3ga 3gp 3g2")
+var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba 3ga 3gp 3g2")
 
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
@@ -82,6 +83,44 @@ func IsLyrics(k string) bool {
 		slices.Contains([]string{"LRC", "KARAOKE", "TTML", "YRC", "QRC", "KRC", "TRANSLATION", "ROMANIZATION"}, k)
 }
 
+// Auxiliary translations, romanization, timing offsets and source backups
+// do not by themselves provide a lyric to sing along to.
+func IsOriginal(k string) bool {
+	k = logicalName(strings.ToUpper(k))
+	for _, prefix := range []string{"LYRICS:TRANSLATION:", "LYRICS:ROMANIZATION:", "LYRICS:KANA:", "LYRICS:SOURCE:"} {
+		if strings.HasPrefix(k, prefix) {
+			return false
+		}
+	}
+	switch k {
+	case "LYRICS:TRANSLATION", "LYRICS:ROMANIZATION", "LYRICS:KANA", "LYRICS:SOURCE", "TRANSLATION", "ROMANIZATION", "LYRICS:OFFSET", "LYRICS_OFFSET", "LYRICS_OFFSET_MS", "TRANSLATEDLYRICS", "ROMANIZEDLYRICS", "LYRICS_LANGUAGE", "LYRICS_PROVIDER":
+		return false
+	}
+	return IsLyrics(k)
+}
+func (t Tags) HasOriginal() bool {
+	for k, vs := range t {
+		if IsOriginal(k) {
+			for _, v := range vs {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+func KeepOtherLyrics(vs []string, first string) []string {
+	var out []string
+	if strings.TrimSpace(first) != "" {
+		out = []string{first}
+	}
+	if len(vs) > 1 {
+		out = append(out, vs[1:]...)
+	}
+	return out
+}
+
 type Stamp struct{ Size, Modified int64 }
 type Summary struct {
 	ID                                 int64
@@ -89,6 +128,7 @@ type Summary struct {
 	// LibraryTitle is an ECHO display name for otherwise anonymous files.
 	// It must never become a physical TITLE tag implicitly.
 	LibraryTitle string
+	FileKey      string
 	Stamp
 	Millis              int64
 	HasCover, HasLyrics bool
@@ -107,13 +147,19 @@ func (s Summary) DisplayTitle() string {
 
 type Record struct {
 	Summary
-	Tags          Tags
-	Codec         string
-	Channels      int
-	Cover         []byte
-	CoverIndex    int
-	nativeMP3     bool
-	flac, oggFLAC bool
+	Stream               dsd.Stream
+	Revision             string
+	token                string
+	discID               string
+	identified, fullRead bool
+	artDigest            [32]byte
+	Tags                 Tags
+	Codec                string
+	Channels             int
+	Cover                []byte
+	CoverIndex           int
+	nativeMP3            bool
+	flac, oggFLAC        bool
 }
 
 func (r Record) SupportsSYLT() bool { return isChunked(r.Format) || r.nativeMP3 }
@@ -208,6 +254,10 @@ func Read(path string) (Record, error) { return read(path, true) }
 // points for tags, properties and pictures. Skip tag parsing for thumbnails.
 func ReadCover(path string) ([]byte, error) {
 	format := fileFormat(path)
+	if MayHaveCompanion(path) {
+		r, err := Read(path)
+		return r.Cover, err
+	}
 	if format == "CAF" {
 		return nil, nil
 	}
@@ -241,13 +291,15 @@ func mpegAudio(format string) bool {
 	return format == "MP3" || format == "MP1" || format == "MP2" || format == "MPA" || format == "MPGA"
 }
 
-func read(path string, full bool) (r Record, err error) {
-	r.Path, r.Format = path, fileFormat(path)
+func read(path string, full bool) (Record, error) { return readAs(path, path, full) }
+func readAs(path, original string, full bool) (r Record, err error) {
+	r.fullRead = full
+	r.Path, r.Format = path, fileFormat(original)
 	var src *os.File
 	// Native readers use the same handle for the stamp and the bytes.
 	// Keep the path check for other backends and before opening a
 	// possible FIFO on Unix. Save still rechecks the path before commit.
-	native := isChunked(r.Format) || mpegAudio(r.Format) || matroska(r.Format) || r.Format == "FLAC" || r.Format == "TAK" || r.Format == "CAF"
+	native := r.Format == "ISO" || isChunked(r.Format) || mpegAudio(r.Format) || matroska(r.Format) || r.Format == "FLAC" || r.Format == "TAK" || r.Format == "CAF"
 	if !native || runtime.GOOS != "windows" {
 		r.Stamp, err = FileStamp(path)
 	}
@@ -255,6 +307,7 @@ func read(path string, full bool) (r Record, err error) {
 		src, err = os.Open(path)
 		if err == nil {
 			defer src.Close()
+			r.identify(src)
 			r.Stamp, err = regularStamp(src.Stat())
 		}
 	}
@@ -262,7 +315,7 @@ func read(path string, full bool) (r Record, err error) {
 		return r, err
 	}
 	r.Tags = make(Tags)
-	if !Supported(path) || r.Size < 10 {
+	if !Supported(original) || r.Size < 10 {
 		return r, errors.New("不支持或已截断的音频文件")
 	}
 	switch r.Format {
@@ -270,6 +323,8 @@ func read(path string, full bool) (r Record, err error) {
 		if err = checkMobileAudio(&r); err == nil {
 			err = genericRead(&r, full)
 		}
+	case "ISO":
+		err = r.readDisc(src, full, TagPath(r.Path))
 	case "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
 		l := layout{src: src, r: &r, full: full}
 		err = l.inspect()
@@ -311,16 +366,29 @@ func read(path string, full bool) (r Record, err error) {
 	if err != nil {
 		return r, err
 	}
+	r.finishRead(full)
+	return r, nil
+}
+func (r *Record) finishRead(full bool) {
+	r.Stream.Rate, r.Stream.Channels = r.Rate, r.Channels
 	r.Title = r.Tags.First("TITLE")
 	r.Artist = strings.Join(r.Tags["ARTIST"], " / ")
 	r.Album = r.Tags.First("ALBUM")
-	if len(r.Tags.LyricsKeys()) != 0 {
+	if !r.identified {
+		if f, e := os.Open(r.Path); e == nil {
+			r.identify(f)
+			f.Close()
+		}
+	}
+	if full {
+		r.HasLyrics = r.Tags.HasOriginal()
+		r.Revision = metadataRevision(*r)
+	} else if r.Tags.HasOriginal() {
 		r.HasLyrics = true
 	}
 	if r.Kbps == 0 && r.Millis > 0 {
 		r.Kbps = int(r.Size * 8 / r.Millis)
 	}
-	return r, nil
 }
 
 func genericRead(r *Record, full bool) error {

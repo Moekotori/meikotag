@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,12 +20,12 @@ import (
 )
 
 type Progress struct {
-	Seen, Stored, Skipped, Failed int
-	Blocked                       int
-	LastError, Path               string
-	FirstID                       int64
+	Seen, Stored, Skipped, Failed, Moved, Lost, Blocked int
+	LastError, Path                                     string
+	FirstID                                             int64
 }
 type candidate struct {
+	id     int64
 	path   string
 	stamp  media.Stamp
 	err    error
@@ -32,8 +33,8 @@ type candidate struct {
 }
 type answer struct {
 	candidate
-	track   media.Summary
-	skipped bool
+	track          media.Summary
+	skipped, moved bool
 }
 
 func ignoredName(name string) bool {
@@ -68,7 +69,7 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 		return nil
 	}
 	if !entry.IsDir() {
-		if !media.Supported(path) {
+		if !media.Supported(path) || !media.DiscImage(path) {
 			return nil
 		}
 		fi, e := entry.Info()
@@ -177,15 +178,28 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *med
 	p := Progress{Seen: 1, Path: r.Path}
 	var stamp media.Stamp
 	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle)
-	if err == nil && stamp == r.Stamp {
+	if err == nil && stamp == r.Stamp && !r.ExternalTags() {
+		if e := s.MarkMissing(ctx, []int64{r.ID}, false); e != nil {
+			return p, nil, e
+		}
 		p.FirstID, p.Skipped = r.ID, 1
 		return p, &r, nil
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, nil, err
 	}
-	if err = ctx.Err(); err != nil {
-		return p, nil, err
+	if canceled := ctx.Err(); canceled != nil {
+		return p, nil, canceled
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		if moved, e := s.followMove(ctx, &r.Summary); e != nil {
+			return p, nil, e
+		} else if moved {
+			p.Moved = 1
+			p.Stored = 1
+			p.FirstID = r.ID
+			return p, &r, nil
+		}
 	}
 	batch := []media.Summary{r.Summary}
 	if err = s.Put(batch); err != nil {
@@ -199,10 +213,33 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *med
 // Recheck consults disk only for the songs in the requested result set.
 // It does not enumerate siblings or import extra tracks from other folders.
 func (s *Store) Recheck(ctx context.Context, ids []int64, report func(Progress)) (Progress, error) {
-	return s.scan(ctx, nil, ids, report)
+	return s.RecheckStream(ctx, slices.Values(ids), report)
 }
 
-func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report func(Progress)) (Progress, error) {
+func (s *Store) RecheckStream(ctx context.Context, ids iter.Seq[int64], report func(Progress)) (Progress, error) {
+	return s.scan(ctx, nil, ids, report)
+}
+func blocks(ids iter.Seq[int64], limit int) iter.Seq[[]int64] {
+	return func(yield func([]int64) bool) {
+		if ids == nil {
+			return
+		}
+		b := make([]int64, 0, limit)
+		for id := range ids {
+			b = append(b, id)
+			if len(b) == limit {
+				if !yield(b) {
+					return
+				}
+				b = b[:0]
+			}
+		}
+		if len(b) > 0 {
+			yield(b)
+		}
+	}
+}
+func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], report func(Progress)) (Progress, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var p Progress
@@ -213,6 +250,10 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks)").Scan(&lookup); err != nil {
 			return p, err
 		}
+	}
+	var seen seenFiles
+	if lookup || ids != nil {
+		seen = make(seenFiles)
 	}
 	var stat *sql.Stmt
 	if lookup {
@@ -227,7 +268,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 	fatal := make(chan error, 1)
 	go func() {
 		defer close(jobs)
-		for batch := range slices.Chunk(ids, 384) {
+		for batch := range blocks(ids, 384) {
 			page, err := s.recheckPage(ctx, batch)
 			if err != nil {
 				fatal <- err
@@ -264,10 +305,11 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 				}
 				a := answer{candidate: item}
 				if item.listed {
+					a.track.ID = item.id
 					if item.stamp.Modified >= 0 {
 						current, e := media.FileStamp(item.path)
 						a.err = e
-						a.skipped = e == nil && current == item.stamp
+						a.skipped = e == nil && current == item.stamp && !media.MayHaveCompanion(item.path)
 					}
 					if a.err == nil && !a.skipped {
 						a.track, a.err = media.Probe(item.path)
@@ -278,12 +320,16 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 					var stamp media.Stamp
 					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified)
 					switch {
-					case err == nil && item.stamp == stamp:
+					case err == nil && item.stamp == stamp && !media.MayHaveCompanion(item.path):
 						a.skipped = true
 					case err != nil && !errors.Is(err, sql.ErrNoRows):
 						a.err = err
 					default:
 						a.track, a.err = media.Probe(item.path)
+						if errors.Is(err, sql.ErrNoRows) && a.err == nil {
+							a.moved, a.err = s.followMove(ctx, &a.track)
+							a.skipped = a.moved
+						}
 					}
 				}
 				select {
@@ -302,7 +348,14 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 		close(done)
 	}()
 	batch := make([]media.Summary, 0, 256)
+	lost := make([]int64, 0, 256)
 	flush := func() error {
+		if len(lost) > 0 {
+			if err := s.MarkMissing(ctx, lost, true); err != nil {
+				return err
+			}
+			lost = lost[:0]
+		}
 		if len(batch) == 0 {
 			return nil
 		}
@@ -311,6 +364,9 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 		}
 		if p.FirstID == 0 {
 			p.FirstID = batch[0].ID
+		}
+		for _, t := range batch {
+			seen.mark(t.ID)
 		}
 		p.Stored += len(batch)
 		batch = batch[:0]
@@ -334,8 +390,12 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 				if ctx.Err() != nil {
 					return p, ctx.Err()
 				}
-				err := flush()
-				return p, err
+				if err := flush(); err != nil {
+					return p, err
+				}
+				n, e := s.reconcile(ctx, paths, seen)
+				p.Lost += n
+				return p, e
 			}
 			if errors.Is(a.err, media.ErrRhythmGame) {
 				p.Blocked++
@@ -345,17 +405,27 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 			p.Path = a.path
 			switch {
 			case a.skipped:
-				p.Skipped++
+				seen.mark(a.track.ID)
+				if a.moved {
+					p.Moved++
+					p.Stored++
+				} else {
+					p.Skipped++
+				}
 				if p.FirstID == 0 {
 					p.FirstID = a.track.ID
 				}
 			case a.err != nil:
+				if a.id != 0 && errors.Is(a.err, os.ErrNotExist) {
+					lost = append(lost, a.id)
+					p.Lost++
+				}
 				p.Failed++
 				p.LastError = fmt.Sprintf("%s · %v", filepath.Base(a.path), a.err)
 			default:
 				batch = append(batch, a.track)
 			}
-			if len(batch) == cap(batch) || p.Stored == 0 && len(batch) >= 16 {
+			if len(lost) == cap(lost) || len(batch) == cap(batch) || p.Stored == 0 && len(batch) >= 16 {
 				if err := flush(); err != nil {
 					return p, err
 				}

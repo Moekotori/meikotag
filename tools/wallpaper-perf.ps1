@@ -15,4 +15,3 @@ try {
         if ($LASTEXITCODE){throw 'Measurement failed'}
     }
 } finally {Pop-Location}
-

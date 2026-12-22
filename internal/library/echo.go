@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,6 +74,46 @@ func (s *Store) EchoRefs(ctx context.Context, id int64) ([]echo.Ref, error) {
 	}
 	return refs, rows.Err()
 }
+
+// One worker owns one read-only connection at a time. Only handles are
+// reused. Every track and write queue is queried again before committing.
+type echoSession struct {
+	c  *echo.Catalog
+	fi os.FileInfo
+}
+type echoKey struct{}
+
+func EchoSession(ctx context.Context) (context.Context, func()) {
+	x := new(echoSession)
+	return context.WithValue(ctx, echoKey{}, x), x.close
+}
+func (x *echoSession) close() {
+	if x.c != nil {
+		x.c.Close()
+		x.c = nil
+	}
+}
+func openLink(ctx context.Context, path string) (*echo.Catalog, func(), error) {
+	x, _ := ctx.Value(echoKey{}).(*echoSession)
+	if x == nil {
+		c, e := echo.Open(echo.Source{Path: path})
+		return c, func() {
+			if c != nil {
+				c.Close()
+			}
+		}, e
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if x.c == nil || x.c.Path != path || !os.SameFile(x.fi, fi) || !x.c.CurrentSchema(ctx) {
+		x.close()
+		x.c, err = echo.Open(echo.Source{Path: path})
+		x.fi = fi
+	}
+	return x.c, func() {}, err
+}
 func (s *Store) EchoDetails(ctx context.Context, id int64) []echo.Detail {
 	refs, e := s.EchoRefs(ctx, id)
 	if e != nil {
@@ -80,11 +121,11 @@ func (s *Store) EchoDetails(ctx context.Context, id int64) []echo.Detail {
 	}
 	var out []echo.Detail
 	for _, ref := range refs {
-		c, err := echo.Open(echo.Source{Path: ref.Source})
+		c, release, err := openLink(ctx, ref.Source)
 		d := echo.Detail{Ref: ref, Name: "ECHO"}
 		if err == nil {
 			d, err = c.Details(ctx, ref)
-			c.Close()
+			release()
 		}
 		if err != nil {
 			d.Warning = "无法读取关联的 ECHO 曲库 · " + err.Error()
@@ -117,7 +158,7 @@ func (s *Store) checkEcho(ctx context.Context, id int64, path string, completion
 		if !strings.EqualFold(echo.Canonical(ref.RawPath), path) {
 			return errors.New("关联的 ECHO 路径不匹配")
 		}
-		c, err := echo.Open(echo.Source{Path: ref.Source})
+		c, release, err := openLink(ctx, ref.Source)
 		if err != nil {
 			return fmt.Errorf("无法核对 ECHO 曲库 · %w", err)
 		}
@@ -126,7 +167,7 @@ func (s *Store) checkEcho(ctx context.Context, id int64, path string, completion
 		} else {
 			err = c.Check(ctx, ref)
 		}
-		c.Close()
+		release()
 		if err != nil {
 			return err
 		}

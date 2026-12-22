@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,10 +26,11 @@ import (
 )
 
 type draft struct {
-	stamp media.Stamp
-	patch media.Patch
-	// The index reflects the file. A draft can have removed the last
-	// lyrics lane, or added the first, even after its editor is gone.
+	filled                 string
+	onDisk                 bool
+	stamp                  media.Stamp
+	revision               string
+	patch                  media.Patch
 	hasLyrics, lyricsKnown bool
 }
 type editor struct {
@@ -71,12 +73,12 @@ func (e *editor) art() []byte {
 }
 func (e *editor) hasLyrics() bool {
 	for k, v := range e.patch.Tags {
-		if media.IsLyrics(k) && len(v) != 0 {
+		if media.IsOriginal(k) && len(v) != 0 {
 			return true
 		}
 	}
 	for k := range e.record.Tags {
-		if media.IsLyrics(k) && len(e.values(k)) != 0 {
+		if media.IsOriginal(k) && len(e.values(k)) != 0 {
 			return true
 		}
 	}
@@ -90,7 +92,7 @@ func (e *editor) track() media.Record {
 	r.Album = r.Tags.First("ALBUM")
 	r.Cover = e.art()
 	r.HasCover = len(e.art()) > 0 || !e.patch.ChangeCover && e.record.HasCover
-	r.HasLyrics = e.hasLyrics()
+	r.HasLyrics = r.Tags.HasOriginal()
 	return r
 }
 
@@ -105,6 +107,12 @@ type App struct {
 	updates         *updatePanel
 	hideEcho        *ui.Signal[bool]
 	work            *tagWorkbench
+	journal         *draftJournal
+	recovering      *workbenchCopy
+	recoveryReady   *ui.Signal[bool]
+	resumeCount     int
+	initErr         error
+	draftSeq        uint64
 	qq, amll, smart *ui.Signal[bool]
 	cell            *ui.Signal[cellTarget]
 	plan            *ui.Signal[*reviewPlan]
@@ -116,7 +124,7 @@ type App struct {
 	win             *mygo.Window
 	c               *ui.Context
 	args            []string
-	online          *match.Client
+	online          onlineClient
 	player          *playback
 	thumbs          *artCache
 	prefSeq         atomic.Uint64
@@ -151,18 +159,20 @@ type App struct {
 	echoSelection                                        []int64
 	selectedAnchor                                       int
 	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
-	threshold                                            *ui.Signal[int]
+	threshold, parallel                                  *ui.Signal[int]
 	appearance                                           *appearance
 	page                                                 *ui.Signal[appPage]
 	help, quit                                           *ui.Signal[bool]
 	prompt                                               *ui.Signal[*question]
 	popMatch                                             *ui.Signal[*matchPanel]
 	batch                                                *ui.Signal[*batchPanel]
+	tableReview                                          *ui.Signal[*library.TablePreview]
 	report                                               *ui.Signal[*jobReport]
 	jobCancel                                            context.CancelFunc
 	allowClose                                           bool
 	openEcho                                             *ui.Signal[bool]
-	timeEdit                                             *ui.Signal[*editor]
+	timeEdit, conflict                                   *ui.Signal[*editor]
+	compareAfterLoad                                     int64
 	studio                                               *ui.Signal[*lyricDesk]
 	lastEcho                                             *ui.Signal[bool]
 }
@@ -175,10 +185,14 @@ func New(db *library.Store, args []string) *App {
 	if threshold < 90 || threshold > 100 {
 		threshold = 96
 	}
-	a := &App{db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
+	parallel, _ := strconv.Atoi(db.Preference("parallel"))
+	if parallel < 1 || parallel > 8 {
+		parallel = 4
+	}
+	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
 		page:      ui.NewSignal(workspacePage),
 		studio:    ui.NewSignal[*lyricDesk](nil),
-		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil),
+		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
 		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
 		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
@@ -187,7 +201,19 @@ func New(db *library.Store, args []string) *App {
 		pinyin:       b(db.Preference("preferPinyin") == "true"),
 		reduceMotion: b(db.Preference("reduceMotion") == "true"),
 		threshold:    ui.NewSignal(threshold), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
-		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+		tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+	}
+	a.journal = &draftJournal{store: db}
+	sheet, remaining, initialErr := db.RecoveryHint()
+	a.recoveryReady = b(sheet)
+	a.resumeCount = remaining
+	ids, err := db.DraftIDs()
+	a.initErr = errors.Join(initialErr, err)
+	for _, id := range ids {
+		a.drafts[id] = draft{onDisk: true}
+	}
+	if len(ids) > 0 {
+		a.dirty.Replace(ids...)
 	}
 	a.work = newWorkbench(db.Preference(viewSettingsKey))
 	a.updates = newUpdatePanel(db.Preference)
@@ -248,6 +274,9 @@ func (a *App) Attach(w *mygo.Window) {
 	w.OnClosed(a.shutdown)
 }
 func (a *App) shutdown() {
+	if a.journal != nil {
+		a.journal.flush()
+	}
 	if a.prefPending != nil {
 		a.savePrefs()
 	}
@@ -303,6 +332,29 @@ func (a *App) connect() {
 		a.refresh(delay, true)
 	})
 	ui.OnCleanup(a.shutdown)
+	a.journal.notify = func(e error) {
+		if a.ctx.Err() == nil {
+			a.c.Post(func() { a.notice(e) })
+		}
+	}
+	if a.initErr != nil {
+		a.notice(a.initErr)
+	}
+	if a.recoveryReady.Peek() {
+		a.c.Post(func() { a.c.ToastAction("有未完成的歌词编辑", "恢复工作台", a.restoreWorkbench) })
+	}
+	if n := len(a.drafts); n > 0 {
+		a.c.Post(func() {
+			a.c.ToastAction("已恢复 "+count(n)+" 首草稿", "查看", func() { a.search.Set(""); a.filter.Set("dirty") })
+		})
+	}
+	if n := a.resumeCount; n > 0 {
+		a.c.Post(func() {
+			if a.ctx.Err() == nil && !a.writing.Peek() {
+				a.c.ToastAction(fmt.Sprintf("上次还有 %s 首未处理", count(n)), "查看任务", a.reopenReport)
+			}
+		})
+	}
 	if len(a.args) != 0 {
 		a.c.Post(func() { a.importSources(a.args, true) })
 	}
@@ -513,6 +565,21 @@ func (a *App) load(id int64) {
 	}
 	a.loadSeq++
 	seq := a.loadSeq
+	// Retain list labels but release large recovered text and cover buffers
+	// as soon as their editor goes away. Re-open from the durable journal.
+	if previous := a.current.Peek(); previous != nil {
+		key := previous.record.ID
+		if old := a.drafts[key]; old.onDisk {
+			small := media.Tags{}
+			for _, k := range []string{"TITLE", "ARTIST", "ALBUM"} {
+				if v, ok := old.patch.Tags[k]; ok {
+					small[k] = v
+				}
+			}
+			old.patch = media.Patch{Tags: small}
+			a.drafts[key] = old
+		}
+	}
 	a.current.Set(nil)
 	a.failure.Set("")
 	if id == 0 {
@@ -533,12 +600,16 @@ func (a *App) load(id int64) {
 			return
 		}
 		t, err := a.db.Track(id)
+		if err == nil && d.onDisk {
+			d, err = a.readDraft(ctx, id)
+			d.onDisk = true
+		}
 		var r media.Record
 		if err == nil && ctx.Err() == nil {
 			// An external editor may have saved the song between indexing
 			// and selection. Reuse the opened record only while it is fresh.
 			if opened != nil && opened.ID == id && opened.Path == t.Path && opened.Stamp == t.Stamp {
-				if stamp, e := media.FileStamp(t.Path); e == nil && stamp == opened.Stamp {
+				if stamp, e := media.FileStamp(t.Path); e == nil && stamp == opened.Stamp && (opened.CacheToken() == "" || media.SameToken(t.Path, opened.CacheToken())) {
 					r = *opened
 				}
 			}
@@ -550,6 +621,25 @@ func (a *App) load(id int64) {
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, os.ErrNotExist) && t.ID != 0 {
+			if e := a.db.MarkMissing(ctx, []int64{id}, true); e == nil {
+				if counts, _, e := a.db.Statistics(ctx); e == nil {
+					a.c.Post(func() {
+						if seq == a.loadSeq {
+							a.counts.Set(counts)
+						}
+					})
+				}
+			}
+		} else if err == nil && a.db.IsMissing(ctx, id) {
+			if e := a.db.MarkMissing(ctx, []int64{id}, false); e == nil {
+				a.c.Post(func() {
+					if seq == a.loadSeq {
+						a.refresh(0, false)
+					}
+				})
+			}
 		}
 		var receipt media.Receipt
 		var details []echo.Detail
@@ -566,7 +656,7 @@ func (a *App) load(id int64) {
 				if withEcho {
 					details = a.db.EchoDetails(ctx, id)
 				}
-				if ctx.Err() == nil && t.Stamp != r.Stamp {
+				if ctx.Err() == nil && (t.Stamp != r.Stamp || t.HasLyrics != r.HasLyrics || t.Title != r.Title || t.Artist != r.Artist || t.Album != r.Album || t.HasCover != r.HasCover) {
 					summary := r.Summary
 					updated = a.db.UpdateProbe(ctx, t, summary) == nil
 					if updated {
@@ -588,10 +678,18 @@ func (a *App) load(id int64) {
 			if err != nil {
 				a.player.auditionID = 0
 				a.failure.Set(err.Error())
+				if a.recovering != nil && a.recovering.TrackID == id {
+					a.openRecovered(a.recovering, nil)
+				}
 				return
 			}
-			d.patch.Tags = d.patch.Tags.Copy()
-			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && d.stamp != r.Stamp}
+			if header, ok := a.drafts[id]; ok && header.onDisk {
+				header.stamp, header.revision = d.stamp, d.revision
+				a.drafts[id] = header
+			}
+			mutable := d.patch
+			mutable.Tags = d.patch.Tags.Copy()
+			e := &editor{record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
 			e.sidecarCtx = ctx
 			e.lyricKey = ui.NewSignal(e.initialLyricKey())
 			if !a.hideEcho.Peek() {
@@ -599,14 +697,21 @@ func (a *App) load(id int64) {
 			}
 			if edited && !d.lyricsKnown {
 				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
-				stored := d
-				stored.patch.Tags = d.patch.Tags.Copy()
-				a.drafts[id] = stored
+				a.drafts[id] = d
 			}
 			a.thumbs.showActive(e)
 			a.current.Set(e)
 			if !withEcho && !a.hideEcho.Peek() {
 				a.reloadEchoDetails(e)
+			}
+			if a.compareAfterLoad == id {
+				a.compareAfterLoad = 0
+				if e.stale {
+					a.conflict.Set(e)
+				}
+			}
+			if a.recovering != nil && a.recovering.TrackID == id {
+				a.openRecovered(a.recovering, e)
 			}
 			if a.player.auditionID == id {
 				a.player.auditionID = 0
@@ -675,20 +780,23 @@ func (a *App) importSources(paths []string, startup bool) {
 		a.importCompanions(e, paths)
 		return
 	}
+	if len(paths) > 0 && !slices.ContainsFunc(paths, func(path string) bool {
+		ext := strings.ToLower(filepath.Ext(path))
+		return ext != ".tsv" && ext != ".csv"
+	}) {
+		if a.hideEcho.Peek() {
+			a.c.Toast("已在偏好设置中关闭标签表导入")
+			return
+		}
+		a.tableFiles(paths, false, false)
+		return
+	}
 	if len(paths) == 1 {
 		if lyrics.Supported(paths[0]) && (a.current.Peek() == nil || a.loading.Peek()) {
 			a.openLyricFile(paths[0])
 			return
 		}
 		ext := strings.ToLower(filepath.Ext(paths[0]))
-		if ext == ".tsv" || ext == ".csv" {
-			if a.hideEcho.Peek() {
-				a.c.Toast("已在偏好设置中关闭标签表导入")
-				return
-			}
-			a.tableFile(paths[0], false, false)
-			return
-		}
 		if e := a.current.Peek(); e != nil {
 			if lyrics.Supported(paths[0]) {
 				a.importLyrics(e, paths[0], "")
@@ -745,6 +853,12 @@ func (a *App) importSources(paths []string, startup bool) {
 				summary = fmt.Sprintf("已索引 %s 首，已屏蔽 %s 个音游路径", count(p.Stored), count(p.Blocked))
 			} else if p.Seen == 0 {
 				summary = "没有找到支持的音乐文件"
+			}
+			if p.Moved > 0 {
+				summary += fmt.Sprintf(" · 已跟随改名 %d 首", p.Moved)
+			}
+			if p.Lost > 0 {
+				summary += fmt.Sprintf(" · 文件缺失 %d 首", p.Lost)
 			}
 			if errors.Is(err, context.Canceled) {
 				summary = "已停止扫描 · " + summary

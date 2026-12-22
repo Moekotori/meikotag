@@ -142,7 +142,7 @@ func scanComments(f io.ReaderAt, pos, n int64, r *Record, artOnly bool) error {
 		if artOnly || int64(sep+1) >= size {
 			continue
 		}
-		if IsLyrics(k) {
+		if IsOriginal(k) {
 			r.HasLyrics = true
 		}
 		if k != "TITLE" && k != "ARTIST" && k != "ALBUM" {

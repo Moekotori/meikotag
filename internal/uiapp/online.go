@@ -14,6 +14,19 @@ import (
 	"meikotag/internal/media"
 )
 
+type onlineClient interface {
+	SearchWith(context.Context, match.Query, string, match.Options, *match.Result, func(match.Result)) match.Result
+	ResolveWith(context.Context, match.Candidate, string, match.Options) match.Resolved
+	ProposeRouted(context.Context, media.Record, match.Result, string, match.Options, int, bool) (match.RoutedProposal, error)
+	Albums(context.Context, string, string, string) ([]match.Album, error)
+	AlbumCover(context.Context, match.Album) ([]byte, error)
+	AlbumTracks(context.Context, match.Album) ([]match.Candidate, error)
+	Search(context.Context, match.Query, string, func(match.Result)) match.Result
+	SearchBatch(context.Context, match.Query, string, int) match.Result
+	Resolve(context.Context, match.Candidate, string) match.Resolved
+	ResolveBatch(context.Context, []match.Candidate, string, int, media.Record, bool) (match.Resolved, string)
+	Complete(context.Context, match.Resolved, []match.Candidate, string, int, media.Record, bool) match.Resolved
+}
 type scopeChoice struct{ id, name string }
 
 var scopes = []scopeChoice{{match.All, "全部内容"}, {match.OnlyTags, "仅标签"}, {match.OnlyLyrics, "仅歌词"}, {match.OnlyCover, "仅封面"}}
@@ -178,7 +191,7 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 			return
 		}
 		winner := r.List[0]
-		if !retry && r.Finished == r.Total && a.auto.Peek() {
+		if !retry && r.Finished == r.Total && a.auto.Peek() && p.track().Format != media.SACD {
 			_, reason := match.Automatic(r.List, a.threshold.Peek(), scope == match.OnlyLyrics)
 			if revised || q.Title != strings.TrimSpace(p.title.Peek()) || q.Artist != strings.TrimSpace(p.artist.Peek()) {
 				reason = "已手动修改检索条件，请确认后应用"
@@ -189,7 +202,7 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 		if p.selected.Peek() != candidateKey(winner) {
 			a.selectResult(p, winner)
 		} else if p.automatic && p.detail.Peek() != nil {
-			a.acceptOnline(p, true)
+			a.finishAutomatic(p)
 		}
 	}
 	go func() {
@@ -253,8 +266,44 @@ func (a *App) selectResult(p *matchPanel, c match.Candidate) {
 				}
 			}
 			if p.automatic && !p.manual {
-				a.acceptOnline(p, true)
+				a.finishAutomatic(p)
 			}
+		})
+	}()
+}
+func (a *App) finishAutomatic(p *matchPanel) {
+	d, result := p.detail.Peek(), p.result.Peek()
+	if d == nil || result == nil || p.manual || !p.automatic {
+		return
+	}
+	scope, track, empty, threshold := p.scope.Peek(), p.track(), a.emptyOnly.Peek(), a.threshold.Peek()
+	if lyrics, cover := d.NeedsFallback(scope, track, empty); !lyrics && !cover {
+		a.acceptOnline(p, true)
+		return
+	}
+	if p.abort != nil {
+		p.abort()
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	p.abort = cancel
+	p.detailSeq++
+	seq := p.detailSeq
+	go func() {
+		defer cancel()
+		next := a.online.Complete(ctx, *d, result.List, scope, threshold, track, empty)
+		if ctx.Err() != nil {
+			return
+		}
+		b := decode(next.Cover, 180)
+		a.c.Post(func() {
+			if a.popMatch.Peek() != p || p.detailSeq != seq || p.manual || !p.automatic || p.detail.Peek() != d {
+				return
+			}
+			p.selected.Set(candidateKey(next.Candidate))
+			p.image = b
+			p.detail.Set(&next)
+			a.selectDefaults(p)
+			a.acceptOnline(p, true)
 		})
 	}()
 }
@@ -317,7 +366,11 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 		a.c.Toast("歌词已载入时间轴 · " + source)
 		return
 	}
-	a.apply(p.editor, values)
+	profile := ""
+	if auto && !p.manual && p.editor.patch.Empty() && !p.editor.stale && d.Missing(p.scope.Peek(), p.track(), a.emptyOnly.Peek()) == "" {
+		profile = (job{source: webSource, options: p.options, emptyOnly: a.emptyOnly.Peek(), batchPanel: batchPanel{scope: p.scope.Peek()}}).profile()
+	}
+	a.applyProfile(p.editor, values, profile)
 	if p.scope.Peek() == match.OnlyLyrics {
 		if ks := values.Tags.LyricsKeys(); len(ks) > 0 {
 			p.editor.lyricKey.Set(ks[0])
@@ -467,9 +520,11 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		ui.Text(fmt.Sprintf("%d%%", score.Total)).Style(title, s.TextColor(confidence(score.Total)))
 		if score.Warning != "" {
 			ui.Text(score.Warning).Style(caption, s.TextColor(amber))
+		} else if score.Version != "" {
+			ui.Text(score.Version).Style(caption, s.TextColor(blue))
 		}
 		ui.Spacer()
-		ui.Text(c.Source).Style(caption)
+		ui.Text(d.SourceLabel()).Style(caption).Tooltip(d.SourceLabel())
 	})
 	ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
 		for i, n := range []int{score.Title, score.Artist, score.Album, score.Duration} {
@@ -555,9 +610,12 @@ func priorityField(k string) int {
 	return 20
 }
 func shorten(s string) string {
-	r := []rune(s)
-	if len(r) > 230 {
-		return string(r[:230]) + "…"
+	n := 0
+	for i := range s {
+		if n == 230 {
+			return s[:i] + "…"
+		}
+		n++
 	}
 	return s
 }

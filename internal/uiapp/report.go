@@ -18,7 +18,7 @@ func (a *App) reopenReport() {
 				a.notice(err)
 				return
 			}
-			if stats.Done == 0 {
+			if stats.Started == 0 {
 				a.c.Toast("还没有批量处理记录")
 				return
 			}
@@ -58,10 +58,17 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 		ui.Text(r.Issue).Style(s.TextColor(danger), s.FontSize(13))
 	}
 	type page struct{ state, num int }
-	sel := ui.NewSignal(page{})
-	names := []string{"全部", "已写入", "已跳过", "失败"}
+	initial := page{}
+	names := []string{"已处理", "已写入", "已跳过", "失败"}
 	sizes := []int{r.Done, r.Written, r.Skipped, r.Failed}
 	colors := []s.Color{body, green, muted, danger}
+	if r.Options != "" && r.Total > r.Done {
+		initial.state = library.Pending
+		names = append(names, "未处理")
+		sizes = append(sizes, r.Total-r.Done)
+		colors = append(colors, blue)
+	}
+	sel := ui.NewSignal(initial)
 	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
 		for i, n := range names {
 			action("", n+"  "+count(sizes[i]), ghost, func() { sel.Set(page{state: i}) }).Style(smallStyle, s.When(func() bool { return sel.Get().state == i }, s.Background(tint), s.TextColor(blue)))
@@ -114,6 +121,16 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 			tool("arrow-right", "下一页", func() { sel.Set(page{p.state, p.num + 1}) }).Disabled(p.num+1 >= pages)
 			ui.Spacer()
 			action("list-checks", "选中这组曲目", gentle, func() { a.selectReport(r, p.state, names[p.state]) }).Disabled(sizes[p.state] == 0).Style(smallStyle).Tooltip("选中当前分组的全部页面，文件写入前仍需核对")
+			if r.Options != "" && (r.Done < r.Total || r.Failed > 0) {
+				if r.Failed > 0 {
+					action("refresh-cw", "重试失败项", ghost, func() { a.resumeJob(r, true) }).Style(smallStyle)
+				}
+				if r.Done < r.Total {
+					action("list-restart", "继续未完成项", gentle, func() { a.resumeJob(r, false) }).Style(smallStyle)
+				}
+			} else {
+				ui.Text("点击曲目定位到文件").Style(caption)
+			}
 			action("", "完成", primary, func() { a.report.Set(nil) })
 		})
 	})

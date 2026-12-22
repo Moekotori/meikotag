@@ -37,17 +37,8 @@ func (a *App) toggleAll() {
 	a.selectAll.Set(next)
 }
 func (a *App) selectedIDs() []int64 {
-	if a.selectAll.Peek() {
-		if a.checked.PeekLen() == 0 {
-			return a.ids.Peek().All()
-		}
-		return slices.DeleteFunc(a.ids.Peek().All(), a.checked.PeekHas)
-	}
-	ids := a.checked.PeekKeys()
-	if len(ids) == 0 && !a.multi.Peek() && a.active.Peek() != 0 {
-		return []int64{a.active.Peek()}
-	}
-	return ids
+	selection := a.selectedSet()
+	return slices.AppendSeq(make([]int64, 0, selection.n), selection.ids)
 }
 func (a *App) toggleRow(id int64, i int) {
 	a.checkTrack(id, i, a.c.Modifiers())
@@ -91,39 +82,72 @@ func (a *App) reveal() {
 		mygo.Shell.ShowItemInFolder(e.record.Path)
 	}
 }
-func (a *App) remove(ids []int64) {
-	if len(ids) == 0 || a.scanning.Peek() || a.writing.Peek() {
+func (a *App) remove(ids []int64) { a.removeSet(sliceSet(ids)) }
+func (a *App) removeSet(set trackSet) {
+	if set.n == 0 || !a.canWrite() {
 		return
 	}
-	for _, id := range ids {
-		if a.dirty.PeekHas(id) {
-			a.c.Toast("所选文件包含未保存的修改，请先保存或撤销")
-			return
-		}
+	dirty := make(map[int64]bool, len(a.drafts))
+	for id := range a.drafts {
+		dirty[id] = true
 	}
-	a.ask("从曲库移除 "+count(len(ids))+" 首？", "音乐和同目录的歌词文件都会留在磁盘上。", "移除", func() {
-		a.player.reset()
-		a.writing.Set(true)
-		a.status.Set("正在更新曲库…")
-		ctx, cancel := context.WithCancel(a.ctx)
-		a.jobCancel = cancel
-		go func() {
-			defer cancel()
-			e := a.db.Remove(ctx, ids)
-			a.c.Post(func() {
-				a.writing.Set(false)
-				a.status.Set("")
-				a.clearChecks()
-				if e != nil {
-					a.notice(e)
-				} else {
-					a.forgetHistory(ids)
-					a.refresh(0, false)
-					a.c.Toast("已从曲库移除，文件仍在原处")
+	generation := a.draftSeq
+	go func() {
+		if len(dirty) > 0 {
+			for id := range set.ids {
+				if dirty[id] {
+					a.c.Post(func() { a.c.Toast("所选文件包含未保存的修改，请先保存或撤销") })
+					return
 				}
+			}
+		}
+		linked, backups, err := a.db.RemovalImpact(a.ctx, set.ids)
+		a.c.Post(func() {
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			if !a.canWrite() {
+				return
+			}
+			detail := "仅移除本地索引。磁盘里的音乐、歌词、备份都会保留。"
+			if linked+backups > 0 {
+				detail += fmt.Sprintf("\n涉及 %d 首 ECHO 关联和 %d 份备份，ECHO 原库保持不变。", linked, backups)
+			}
+			a.ask("从曲库移除 "+count(set.n)+" 首？", detail, "移除", func() {
+				if !a.canWrite() {
+					return
+				}
+				if generation != a.draftSeq {
+					a.c.Toast("草稿已变更，请重新确认")
+					return
+				}
+				a.removeConfirmed(set)
 			})
-		}()
-	})
+		})
+	}()
+}
+func (a *App) removeConfirmed(set trackSet) {
+	a.player.reset()
+	a.writing.Set(true)
+	a.status.Set("正在更新曲库…")
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.jobCancel = cancel
+	go func() {
+		defer cancel()
+		e := a.db.RemoveSet(ctx, set.ids)
+		a.c.Post(func() {
+			a.writing.Set(false)
+			a.status.Set("")
+			a.clearChecks()
+			if e != nil {
+				a.notice(e)
+			} else {
+				a.refresh(0, false)
+				a.c.Toast("已从曲库移除，文件仍在原处")
+			}
+		})
+	}()
 }
 func (a *App) sortBy(k string) {
 	if a.sort.Peek() == k {
@@ -201,7 +225,7 @@ func (a *App) catalogTools() {
 		ui.Text(a.filterTitle).Style(title, s.FontSize(23), s.LetterSpacing(-.45), s.NoShrink(true), s.When(func() bool { return a.c.Size().Get().Width < 1260 }, s.FontSize(19)))
 		ui.Text(func() string { return count(a.ids.Get().Len()) + " 首" }).Style(caption, figures, s.Padding(4, 0, 0, 4))
 		ui.Show(func() bool { return a.snapshots.Get() && a.c.Size().Get().Width >= 1490 && a.filter.Get() != "dirty" }, func() {
-			action("", "核对标签", ghost, func() { a.checkIndex(a.ids.Peek().All()) }).Style(smallStyle, s.TextColor(blue), s.Padding(0, 6)).Tooltip("≈ 包含未核对的曲库记录。读取文件以更新统计。")
+			action("", "核对标签", ghost, func() { a.checkIndex(a.currentSet()) }).Style(smallStyle, s.TextColor(blue), s.Padding(0, 6)).Tooltip("≈ 包含未核对的曲库记录。读取文件以更新统计。")
 		})
 		ui.Spacer()
 		a.catalogSearch()
@@ -228,9 +252,12 @@ func (a *App) catalogTools() {
 				m.Item("分析所选并回传 ECHO…").Subtitle("补全 BPM 和响度").OnClick(a.analyzeSelected)
 			}
 			m.Submenu("整理与导出", a.organizeMenu)
+			if a.recoveryReady.Peek() {
+				m.Item("恢复歌词工作台").OnClick(a.restoreWorkbench)
+			}
 			m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
 			m.Item("重新读取当前文件").OnClick(a.reload)
-			m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.ids.Peek().All()) })
+			m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.currentSet()) })
 			m.Item("重新扫描当前目录").OnClick(func() {
 				if e := a.current.Peek(); e != nil {
 					a.importPaths([]string{filepath.Dir(e.record.Path)})
@@ -272,13 +299,13 @@ func (a *App) selectionTools() {
 			tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
 			tool("ellipsis", "更多批量操作", nil).Menu(func(m *ui.Menu) {
 				m.Submenu("整理与导出", a.organizeMenu)
-				m.Item("核对所选文件的标签").OnClick(func() { a.checkIndex(a.selectedIDs()) })
+				m.Item("核对所选文件的标签").OnClick(func() { a.checkIndex(a.selectedSet()) })
 				if !a.hideEcho.Peek() {
 					m.Submenu("ECHO 标签表", a.tableMenu)
 					m.Item("分析所选并回传 ECHO").OnClick(a.analyzeSelected)
 				}
 				m.Separator()
-				m.Item("从曲库移除").Danger().OnClick(func() { a.remove(a.selectedIDs()) })
+				m.Item("从曲库移除").Danger().OnClick(func() { a.removeSet(a.selectedSet()) })
 			}).Disabled(none)
 		}, func() {
 			action("pen-line", "批量编辑", ghost, a.batchEdit).Style(smallStyle).Disabled(none)
@@ -286,12 +313,12 @@ func (a *App) selectionTools() {
 			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Style(smallStyle).Disabled(none)
 			tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
 			tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
-			tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedIDs()) }).Disabled(none)
+			tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedSet()) }).Disabled(none)
 			ui.Show(a.echoVisible, func() {
 				tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu).Disabled(none)
 				tool("audio-lines", "分析所选并回传 ECHO", a.analyzeSelected).Disabled(none)
 			})
-			tool("trash-2", "从曲库移除", func() { a.remove(a.selectedIDs()) }).Disabled(none)
+			tool("trash-2", "从曲库移除", func() { a.removeSet(a.selectedSet()) }).Disabled(none)
 		})
 		vline(16)
 		tool("x", "取消选择", a.clearChecks).Tooltip("退出多选  ·  Esc")

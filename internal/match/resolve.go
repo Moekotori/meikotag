@@ -1,7 +1,6 @@
 package match
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -58,24 +57,10 @@ func (c *Client) netease(ctx context.Context, q Query) ([]Candidate, error) {
 	return out, nil
 }
 func (c *Client) detail(ctx context.Context, cand *Candidate) error {
-	var data struct {
-		Songs []struct {
-			No    int
-			Disc  string
-			Album struct {
-				PicURL, Company string
-				Artist          struct{ Name string }
-			}
-		}
-	}
-	path := queryURL("https://music.163.com/api/song/detail/", map[string]string{"id": cand.ID, "ids": "[" + cand.ID + "]"})
-	if e := c.json(ctx, path, &data); e != nil {
+	song, e := c.songDetail(ctx, cand.ID)
+	if e != nil {
 		return e
 	}
-	if len(data.Songs) == 0 {
-		return errors.New("没有专辑信息")
-	}
-	song := data.Songs[0]
 	cand.ArtURL = strings.Replace(song.Album.PicURL, "http://", "https://", 1)
 	set(cand.Tags, "ALBUMARTIST", song.Album.Artist.Name)
 	set(cand.Tags, "LABEL", song.Album.Company)
@@ -105,10 +90,12 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
-	WordSource string
-	Candidate  Candidate
-	Cover      []byte
-	Problems   []string
+	WordSource                                string
+	Candidate                                 Candidate
+	Cover                                     []byte
+	Problems                                  []string
+	LyricsFrom, CoverFrom                     string
+	detailProblem, lyricProblem, coverProblem string
 }
 
 // Resolve only the scope that the user requested. No artwork is downloaded
@@ -118,9 +105,15 @@ func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Reso
 }
 
 func (c *Client) ResolveWith(ctx context.Context, x Candidate, scope string, opt Options) Resolved {
+	return c.resolveOptions(ctx, x, scope, opt, false)
+}
+func (c *Client) resolve(ctx context.Context, x Candidate, scope string, haveLyrics, haveCover bool) Resolved {
+	return c.resolveOptions(ctx, x, scope, Options{SkipCover: haveCover}, haveLyrics)
+}
+func (c *Client) resolveOptions(ctx context.Context, x Candidate, scope string, opt Options, haveLyrics bool) Resolved {
 	cand := x
 	cand.Tags = x.Tags.Copy()
-	wantLyrics := scope == OnlyLyrics || scope == All
+	wantLyrics := !haveLyrics && (scope == OnlyLyrics || scope == All)
 	wantCover := !opt.SkipCover && (scope == OnlyCover || scope == All || scope == TagsAndCover)
 	wantDetail := x.Source == NetEase && scope != OnlyLyrics
 	wantAMLL := opt.AMLL && wantLyrics && (x.Source == NetEase || x.Source == QQ || x.Source == ITunes)
@@ -151,21 +144,24 @@ func (c *Client) ResolveWith(ctx context.Context, x Candidate, scope string, opt
 	var r Resolved
 	if wantDetail {
 		if err := c.detail(ctx, &cand); err != nil {
-			r.Problems = append(r.Problems, err.Error())
+			r.detailProblem = "标签详情 · " + err.Error()
+			r.Problems = append(r.Problems, r.detailProblem)
 		}
 	}
 	var coverErr error
 	if wantCover && cand.ArtURL != "" {
-		r.Cover, coverErr = c.cover(ctx, cand.ArtURL)
+		r.Cover, coverErr = c.fetchArt(ctx, cand.ArtURL)
 	}
 	wg.Wait()
 	cand.Lyrics, cand.Translation = words.Lyrics, words.Translation
 	cand.Romanization, cand.WordLyrics = words.Romanization, words.WordLyrics
 	if lyricsErr != nil {
-		r.Problems = append(r.Problems, lyricsErr.Error())
+		r.lyricProblem = "歌词 · " + lyricsErr.Error()
+		r.Problems = append(r.Problems, r.lyricProblem)
 	}
 	if coverErr != nil {
-		r.Problems = append(r.Problems, "封面 · "+coverErr.Error())
+		r.coverProblem = "封面 · " + coverErr.Error()
+		r.Problems = append(r.Problems, r.coverProblem)
 	} else if wantCover && scope == OnlyCover && cand.ArtURL == "" {
 		r.Problems = append(r.Problems, "此来源没有封面")
 	}
@@ -214,6 +210,9 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 				v = []string{v[0] + "/" + total}
 			}
 		}
+		if media.IsLyrics(k) && len(v) == 1 {
+			v = media.KeepOtherLyrics(existing[k], v[0])
+		}
 		if !slices.Equal(v, existing[k]) {
 			p.Tags[k] = v
 		}
@@ -242,9 +241,37 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 // ForTrack is shared by the preview, automatic fill and batch writes.
 func (r Resolved) ForTrack(scope string, local media.Record, emptyOnly bool) media.Patch {
 	p := r.Values(scope, local.Tags, local.HasCover, emptyOnly)
-	if p.ChangeCover && bytes.Equal(local.Cover, p.Cover) {
+	if p.ChangeCover && local.SameCover(p.Cover) {
 		p.ChangeCover = false
 		p.Cover = nil
 	}
 	return p
+}
+
+type artKey struct{}
+type artPermit struct {
+	pool chan struct{}
+	held bool
+}
+
+// Keep at most two potentially large images resident through the file
+// write. Waiting for a lyric or a detail response uses no image slot.
+func WithArtLimit(ctx context.Context, pool chan struct{}) (context.Context, func()) {
+	p := &artPermit{pool: pool}
+	return context.WithValue(ctx, artKey{}, p), func() {
+		if p.held {
+			<-p.pool
+		}
+	}
+}
+func (c *Client) fetchArt(ctx context.Context, path string) ([]byte, error) {
+	if p, ok := ctx.Value(artKey{}).(*artPermit); ok && !p.held {
+		select {
+		case p.pool <- struct{}{}:
+			p.held = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return c.cover(ctx, path)
 }

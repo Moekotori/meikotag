@@ -51,11 +51,11 @@ type planFile struct {
 	original  media.Record
 	before    draft
 	// proposal is retained separately so a skipped field can be re-enabled.
-	proposal      media.Patch
-	omitted       map[string]bool
-	note, problem string
-	rename        library.RenamePlan
-	selected      bool
+	proposal              media.Patch
+	omitted               map[string]bool
+	note, problem, filled string
+	rename                library.RenamePlan
+	selected              bool
 }
 type reviewPlan struct {
 	editing      *ui.Signal[int]
@@ -131,17 +131,25 @@ func (a *App) previewBatch(work job) {
 	} else if work.scope != "" {
 		mode = "批量补全"
 	}
-	a.preparePlan(planOptions{mode: mode, ids: work.ids, batch: &work, empty: work.emptyOnly})
+	if work.targets.n > 10000 {
+		a.c.Toast("预览每次最多一万首。直接写入可分批处理整个选择。")
+		return
+	}
+	a.preparePlan(planOptions{mode: mode, ids: slices.Collect(work.targets.ids), batch: &work, empty: work.emptyOnly})
 }
 
 func (a *App) preparePlan(o planOptions) {
 	if !a.canWrite() || len(o.ids) == 0 {
 		return
 	}
-	if o.batch != nil && o.batch.pending != nil {
-		o.pending = o.batch.pending
-	} else {
-		o.pending = maps.Clone(a.drafts)
+	o.pending = make(changeset)
+	for _, id := range o.ids {
+		if d, ok := a.drafts[id]; ok {
+			o.pending[id] = d
+		}
+	}
+	if o.batch != nil && o.batch.drafts {
+		o.batch.pending = o.pending
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.jobCancel = func() {
@@ -156,8 +164,12 @@ func (a *App) preparePlan(o planOptions) {
 	a.writing.Set(true)
 	go func() {
 		defer cancel()
-		plan, err := a.makePlan(ctx, o)
-		if ctx.Err() != nil {
+		var plan *reviewPlan
+		err := a.journal.flush()
+		if err == nil {
+			plan, err = a.makePlan(ctx, o)
+		}
+		if ctx.Err() != nil && plan == nil {
 			err = ctx.Err()
 		}
 		a.c.Post(func() {
@@ -204,10 +216,19 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		return nil, errors.New("请分组预览，整专配对每次至多 2,000 首，其他预览至多 10,000 首")
 	}
 	p := &reviewPlan{opt: o, rows: make([]planFile, len(o.ids))}
+	if o.batch != nil && o.batch.source == webSource && o.batch.scope != "" && !o.batch.drafts {
+		return a.onlinePlan(ctx, p)
+	}
 	if o.batch != nil {
 		return a.makeBatchPlan(ctx, p)
 	}
-	files := make([]media.Record, len(o.ids))
+	ctx, closeDB := library.EchoSession(ctx)
+	defer closeDB()
+	var files []media.Record
+	if len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
+		files = make([]media.Record, len(o.ids))
+	}
+	var page map[int64]media.Summary
 	art := make(map[string]organize.Artwork)
 	artErrors := make(map[string]error)
 	var requests []library.RenameRequest
@@ -224,18 +245,83 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			a.c.Post(func() { a.status.Set(message) })
 		}
 		row := &p.rows[i]
-		t, r, e := a.readPlanFile(ctx, o, id, row)
-		files[i].Summary = t
+		row.before = o.pending[id]
+		if row.before.onDisk {
+			if row.before, err = a.readDraft(ctx, id); err != nil {
+				return nil, err
+			}
+			budget -= int(payloadSize(row.before.patch.Tags))
+			if row.before.patch.Pictures == nil {
+				budget -= len(row.before.patch.Cover)
+			}
+			for _, pic := range row.before.patch.Pictures {
+				budget -= len(pic.Data)
+			}
+			if budget < 0 {
+				return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
+			}
+		}
+		row.original.ID = id
+		if i%128 == 0 {
+			page, err = a.db.Page(ctx, o.ids[i:min(i+128, len(o.ids))])
+			if err != nil {
+				return nil, err
+			}
+		}
+		t, ok := page[id]
+		if !ok {
+			row.problem = "已移出曲库"
+			continue
+		}
+		row.original.Summary = t
+		if files != nil {
+			files[i].Summary = t
+		}
+		r, e := media.Read(t.Path)
 		if e != nil {
 			row.problem = e.Error()
 			continue
 		}
-		budget -= previewTagBytes(r.Tags)
+		r.ID = id
+		if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && (row.before.stamp != r.Stamp || row.before.revision != "" && row.before.revision != r.Revision) {
+			row.problem = media.ErrChanged.Error()
+			continue
+		}
+		if o.folders != nil {
+			if err := a.db.CheckCompletion(ctx, t, o.folders); err != nil {
+				row.problem = err.Error()
+				continue
+			}
+		} else if o.mode != renameMode {
+			if err := a.db.CheckEcho(ctx, id, t.Path); err != nil {
+				row.problem = err.Error()
+				continue
+			}
+		}
+		for k, vs := range r.Tags {
+			budget -= len(k)
+			for _, v := range vs {
+				budget -= len(v)
+			}
+		}
 		if budget < 0 {
-			return nil, errPreviewLimit
+			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
+		}
+		row.original = r
+		if len(r.Cover) > 0 && (o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0) {
+			row.coverInfo = coverDescription(r.Cover, r.HasCover)
+		}
+		row.original.CompactArtwork()
+		if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
+			row.original.Cover = o.cover
 		}
 		local := row.local()
-		files[i] = local
+		if files != nil {
+			files[i] = local
+		}
+		if o.mode == saveMode {
+			local = r
+		}
 		switch o.mode {
 		case actionsMode:
 			row.proposal, row.note, e = o.rules.Apply(local.Summary, local.Tags)
@@ -363,20 +449,21 @@ func (a *App) acceptPlan(p *reviewPlan) {
 	}
 	work := job{backup: a.backup.Peek(), pending: changeset{}}
 	next := changeset{}
+	var selected []int64
 	for i := range p.rows {
 		row := &p.rows[i]
 		if !row.selected || !row.ready() {
 			continue
 		}
 		r := row.original
-		if !sameDraft(a.drafts[r.ID], row.before) {
+		if !sameDraft(a.drafts[r.ID], p.opt.pending[r.ID]) {
 			a.c.Toast("已有草稿发生变化，请重新预览")
 			return
 		}
-		work.ids = append(work.ids, r.ID)
+		selected = append(selected, r.ID)
 		switch p.opt.mode {
 		case renameMode:
-			work.renames = append(work.renames, row.rename)
+			work.linked = append(work.linked, row.rename)
 		case saveMode:
 			work.pending[r.ID] = row.before
 		default:
@@ -385,10 +472,12 @@ func (a *App) acceptPlan(p *reviewPlan) {
 				a.notice(fmt.Errorf("%s · %w", r.DisplayTitle(), err))
 				return
 			}
+			d.filled = row.approvedProfile()
 			next[r.ID] = d
 		}
 	}
-	if len(work.ids) == 0 {
+	work.targets = sliceSet(selected)
+	if len(selected) == 0 {
 		a.c.Toast("未选择有差异的文件")
 		return
 	}
@@ -400,27 +489,16 @@ func (a *App) acceptPlan(p *reviewPlan) {
 		work.drafts = true
 		a.runJob(work)
 	default:
+		// History must capture the full pre-edit patch, not a lazy list header.
+		for i := range p.rows {
+			row := &p.rows[i]
+			id := row.original.ID
+			if _, ok := next[id]; ok && a.drafts[id].onDisk {
+				a.drafts[id] = row.before
+			}
+		}
 		a.publish(next, "")
 		a.refreshDrafts(next)
 		a.c.Toast(fmt.Sprintf("已暂存 %d 首歌曲，Ctrl+Z 可撤销", len(next)))
 	}
-}
-
-func (a *App) orderedSelection() []int64 {
-	ids := a.selectedIDs()
-	if len(ids) < 2 || a.selectAll.Peek() {
-		return ids
-	}
-	selected := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		selected[id] = true
-	}
-	order := a.ids.Peek()
-	ids = ids[:0]
-	for i := 0; i < order.Len(); i++ {
-		if id := order.At(i); selected[id] {
-			ids = append(ids, id)
-		}
-	}
-	return slices.Clip(ids)
 }

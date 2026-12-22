@@ -189,6 +189,20 @@ func (a *App) lyricFormatMenu(m *ui.Menu, choose func(string)) {
 	}
 }
 func (d *lyricDesk) export(format string) {
+	d.confirmFormat(format, func() { d.exportAs(format) })
+}
+func (d *lyricDesk) confirmFormat(format string, fn func()) {
+	if losses := d.book.Losses(format); len(losses) > 0 {
+		d.a.ask("以 "+format+" 导出？", "此副本可能缺少"+strings.Join(losses, "、")+"。当前工作台和原文件会保留。", "继续导出", fn)
+		return
+	}
+	fn()
+}
+func (d *lyricDesk) exportAs(format string) {
+	if format == lyrics.EchoJSON {
+		d.saveEcho(false)
+		return
+	}
 	text, err := d.book.Render(format)
 	if err != nil {
 		d.a.notice(err)

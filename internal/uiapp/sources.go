@@ -40,6 +40,12 @@ func (p *matchPanel) chooseField(d *match.Resolved, patch media.Patch, k string,
 	}
 	if on {
 		item := fieldPick{key: candidateKey(d.Candidate), source: d.Candidate.Source, title: d.Candidate.Title}
+		if k == coverChange && d.CoverFrom != "" {
+			item.source = d.CoverFrom
+		}
+		if media.IsLyrics(k) && d.LyricsFrom != "" {
+			item.source = d.LyricsFrom
+		}
 		if k == "LYRICS:WORD" && d.WordSource != "" {
 			item.source = d.WordSource
 		}

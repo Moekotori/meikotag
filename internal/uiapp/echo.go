@@ -235,6 +235,7 @@ func (a *App) echoDetail(e *editor) {
 			})
 			if d.Warning != "" {
 				ui.Text(d.Warning).Style(s.FontSize(13), s.TextColor(danger))
+				action("refresh-cw", "重新关联 ECHO 曲库…", gentle, func() { a.openEchoFrom(echo.Source{Name: d.Name, Path: d.Ref.Source}) })
 			}
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Text(first(d.Tags.First("BPM"), "—")+" BPM   ·   "+first(d.Loudness, "— LUFS")).Style(label, grow, figures)
@@ -286,7 +287,7 @@ func (a *App) echoDetail(e *editor) {
 				if d.Document != "" {
 					action("file-text", "载入完整 ECHO 歌词文档", button, func() {
 						use := func() {
-							a.apply(e, media.Patch{Tags: media.Tags{"LYRICS": {d.Document}}})
+							a.applyLyricTracks(e, media.Tags{"LYRICS": {d.Document}})
 							e.lyricKey.Set("LYRICS")
 							a.tab.Set("lyrics")
 						}
@@ -298,7 +299,7 @@ func (a *App) echoDetail(e *editor) {
 					})
 				}
 				action("mic-vocal", "按轨道载入 ECHO 歌词", button, func() {
-					use := func() { a.apply(e, media.Patch{Tags: d.Lyrics}); e.lyricKey.Set("LYRICS"); a.tab.Set("lyrics") }
+					use := func() { a.applyLyricTracks(e, d.Lyrics); e.lyricKey.Set("LYRICS"); a.tab.Set("lyrics") }
 					if e.track().HasLyrics {
 						a.ask("替换同名歌词？", "只更新当前草稿，保存前可撤销。", "载入", use)
 					} else {

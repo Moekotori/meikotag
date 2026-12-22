@@ -59,6 +59,9 @@ func (l *layout) inspect() error {
 	case "RIFF", "RIFX", "RF64", "BW64", "riff":
 		return l.wave(h)
 	default:
+		if l.r.Format == "DSD" {
+			return l.r.readDisc(l.src, l.full, TagPath(l.r.Path))
+		}
 		if l.r.Format != "AAC" {
 			return errLayout
 		}
@@ -129,10 +132,17 @@ func (l *layout) dsf(h []byte) error {
 			}
 			l.r.Channels = int(le.Uint32(b[12:]))
 			l.r.Rate = int(le.Uint32(b[16:]))
+			bits := le.Uint32(b[20:])
+			if bits == 1 || bits == 8 {
+				l.r.Stream.LSB = bits == 1
+				l.r.Stream.Block = int(le.Uint32(b[32:]))
+				l.r.Stream.Samples = int64(le.Uint64(b[24:]))
+			}
 			if l.r.Rate > 0 {
 				l.r.Millis = int64(le.Uint64(b[24:])) * 1000 / int64(l.r.Rate)
 			}
 		case "data":
+			l.r.Stream.Offset, l.r.Stream.Size = off+12, n-12
 			data = true
 		}
 		off += n
@@ -217,6 +227,7 @@ func (l *layout) dff(h []byte) error {
 					l.r.Channels = int(be.Uint16(b))
 				}
 			case "DSD ":
+				l.r.Stream.Offset, l.r.Stream.Size, l.r.Stream.Block = pos, n, 1
 				sound = n
 			case "DST ":
 				sound = n
@@ -239,7 +250,7 @@ func (l *layout) dff(h []byte) error {
 }
 
 var waveTail = []byte{0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a}
-var infoKeys = map[string]string{"INAM": "TITLE", "IART": "ARTIST", "IPRD": "ALBUM", "ICRD": "DATE", "IGNR": "GENRE", "ITRK": "TRACKNUMBER", "IPRT": "TRACKNUMBER", "ICMT": "COMMENT", "ICOP": "COPYRIGHT", "ISFT": "ENCODING", "IWRI": "LYRICIST", "IMUS": "COMPOSER", "IENG": "ENGINEER", "ILNG": "LANGUAGE", "IPUB": "LABEL", "ISBJ": "SUBTITLE"}
+var infoKeys = map[string]string{"TITL": "TITLE", "IRPD": "ALBUM", "GNRE": "GENRE", "YEAR": "DATE", "INAM": "TITLE", "IART": "ARTIST", "IPRD": "ALBUM", "ICRD": "DATE", "IGNR": "GENRE", "ITRK": "TRACKNUMBER", "IPRT": "TRACKNUMBER", "ICMT": "COMMENT", "ICOP": "COPYRIGHT", "ISFT": "ENCODING", "IWRI": "LYRICIST", "IMUS": "COMPOSER", "IENG": "ENGINEER", "ILNG": "LANGUAGE", "IPUB": "LABEL", "ISBJ": "SUBTITLE"}
 
 func (l *layout) wave(h []byte) error {
 	if len(h) < 12 {
@@ -446,7 +457,9 @@ func (l *layout) patchInfo(b []byte, tags Tags, changes Tags) ([]byte, error) {
 		}
 		k := infoKeys[id]
 		if k != "" && tags != nil {
-			if v := legacy(b[off+8 : end]); v != "" {
+			// Existing standard INFO chunks win over aliases regardless of order.
+			alias := id == "TITL" || id == "IRPD" || id == "GNRE" || id == "YEAR"
+			if v := legacy(b[off+8 : end]); v != "" && (!alias || len(tags[k]) == 0) {
 				tags[k] = []string{v}
 			}
 		}

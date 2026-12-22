@@ -192,7 +192,7 @@ func (s *Sheet) Echo() (string, error) {
 		setText(root, "album", tagValue(s.tags, "ALBUM"))
 	}
 	if len(s.Cues) > 2000 {
-		return "", errors.New("ECHO 歌词最多 2000 行")
+		return "", ErrEchoLimit
 	}
 	synced := false
 	rows := make([]rawObject, 0, len(s.Cues))
@@ -220,4 +220,33 @@ func (s *Sheet) Echo() (string, error) {
 		return "", err
 	}
 	return text, nil
+}
+
+// EchoParts retains the timeline and document metadata on every page.
+// A single invalid cue is reported, never truncated or silently split.
+func (s *Sheet) EchoParts(emit func([]byte) error) error {
+	if _, err := s.Validate(EchoJSON); err != nil {
+		return err
+	}
+	for first := 0; first < len(s.Cues); {
+		size := min(2000, len(s.Cues)-first)
+		for {
+			page := *s
+			page.Cues = s.Cues[first : first+size]
+			text, err := page.Echo()
+			if errors.Is(err, ErrEchoLimit) && size > 1 {
+				size = (size + 1) / 2
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("第 %d 行开始的分卷 · %w", first+1, err)
+			}
+			if err = emit([]byte(text)); err != nil {
+				return err
+			}
+			first += size
+			break
+		}
+	}
+	return nil
 }

@@ -44,7 +44,7 @@ func TestRememberToolChoicesOnExit(t *testing.T) {
 		a.sort.Set("album")
 		a.desc.Set(true)
 		a.tab.Set("lyrics")
-		a.batch.Set(&batchPanel{ids: []int64{1}, scope: match.All})
+		a.batch.Set(&batchPanel{targets: sliceSet([]int64{1}), scope: match.All})
 	})
 	tt.Frame()
 	tt.Advance(time.Second)

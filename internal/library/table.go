@@ -12,9 +12,11 @@ import (
 )
 
 type TableChange struct {
-	ID    int64
-	Stamp media.Stamp
-	Patch media.Patch
+	ID       int64
+	Stamp    media.Stamp
+	Revision string
+	Profile  string
+	Patch    media.Patch
 }
 type Target struct {
 	Track media.Summary
@@ -29,17 +31,30 @@ func (s *Store) Targets(ctx context.Context, ids []int64) ([]Target, error) {
 	if e != nil {
 		return nil, e
 	}
+	links := make(map[int64][]echo.Ref)
+	rr, e := s.db.QueryContext(ctx, "SELECT track_id,source,echo_id,raw_path FROM echo_links WHERE track_id IN "+idSet(ids)+" ORDER BY batch DESC")
+	if e != nil {
+		return nil, e
+	}
+	defer rr.Close()
+	for rr.Next() {
+		var id int64
+		var r echo.Ref
+		if e = rr.Scan(&id, &r.Source, &r.ID, &r.RawPath); e != nil {
+			return nil, e
+		}
+		links[id] = append(links[id], r)
+	}
+	if e = rr.Err(); e != nil {
+		return nil, e
+	}
 	out := make([]Target, 0, len(ids))
 	for _, id := range ids {
 		track, ok := page[id]
 		if !ok {
 			return nil, errors.New("曲目已移除")
 		}
-		refs, e := s.EchoRefs(ctx, id)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, Target{track, refs})
+		out = append(out, Target{track, links[id]})
 	}
 	return out, nil
 }
@@ -87,70 +102,93 @@ func MatchTable(rows []echo.TableRow, targets []Target) ([]Target, error) {
 	return out, nil
 }
 
+func (s *Store) planRow(ctx context.Context, t Target, row echo.TableRow) (TableChange, media.Tags, error) {
+	var c TableChange
+	if err := ctx.Err(); err != nil {
+		return c, nil, err
+	}
+	if len(t.Refs) > 0 {
+		if err := s.CheckEcho(ctx, t.Track.ID, t.Track.Path); err != nil {
+			return c, nil, err
+		}
+	}
+	r, err := media.Read(t.Track.Path)
+	if err != nil {
+		return c, nil, err
+	}
+	p := row.Patch(r)
+	if err = p.Validate(); err != nil {
+		return c, nil, err
+	}
+	before := make(media.Tags, len(p.Tags))
+	for k := range p.Tags {
+		before[k] = r.Tags[k]
+	}
+	return TableChange{ID: t.Track.ID, Stamp: r.Stamp, Revision: r.Revision, Patch: p}, before, nil
+}
 func (s *Store) StageTable(ctx context.Context, targets []Target, rows []echo.TableRow) ([]TableChange, error) {
-	matches, e := MatchTable(rows, targets)
-	if e != nil {
-		return nil, e
+	matches, err := MatchTable(rows, targets)
+	if err != nil {
+		return nil, err
 	}
 	var changes []TableChange
 	for i, t := range matches {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		c, _, e := s.planRow(ctx, t, rows[i])
+		if e != nil {
+			return nil, e
 		}
-		if len(t.Refs) > 0 {
-			if err := s.CheckEcho(ctx, t.Track.ID, t.Track.Path); err != nil {
-				return nil, err
-			}
-		}
-		r, err := media.Read(t.Track.Path)
-		if err != nil {
-			return nil, err
-		}
-		p := rows[i].Patch(r)
-		if err = p.Validate(); err != nil {
-			return nil, err
-		}
-		if !p.Empty() {
-			changes = append(changes, TableChange{t.Track.ID, r.Stamp, p})
+		if !c.Patch.Empty() {
+			changes = append(changes, c)
 		}
 	}
 	return changes, nil
+}
+
+func (s *Store) exportRow(ctx context.Context, t Target, p TableChange, source *string) (echo.TableRow, error) {
+	item := echo.TableRow{Filename: filepath.Base(t.Track.Path)}
+	if err := ctx.Err(); err != nil {
+		return item, err
+	}
+	if len(t.Refs) > 0 {
+		ref := t.Refs[0]
+		if *source == "" {
+			*source = ref.Source
+		}
+		if !strings.EqualFold(*source, ref.Source) {
+			return item, errors.New("请分开导出不同 ECHO 曲库的曲目")
+		}
+		if err := s.CheckEcho(ctx, t.Track.ID, t.Track.Path); err != nil {
+			return item, err
+		}
+		item.ID = ref.ID
+	}
+	r, err := media.Read(t.Track.Path)
+	if err != nil {
+		return item, err
+	}
+	item.Tags = r.Tags
+	if p.ID != 0 || !p.Patch.Empty() {
+		if p.Stamp != r.Stamp || (p.Revision != "" && p.Revision != r.Revision) {
+			return item, media.ErrChanged
+		}
+		if item.Tags == nil {
+			item.Tags = media.Tags{}
+		}
+		for k, v := range p.Patch.Tags {
+			item.Tags[k] = v
+		}
+	}
+	return item, nil
 }
 func (s *Store) ExportTable(ctx context.Context, tg []Target, drafts map[int64]TableChange, withLyrics bool) ([]byte, error) {
 	var data []echo.TableRow
 	var source string
 	for _, t := range tg {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		r, err := media.Read(t.Track.Path)
+		row, err := s.exportRow(ctx, t, drafts[t.Track.ID], &source)
 		if err != nil {
 			return nil, err
 		}
-		tags := r.Tags.Copy()
-		if p, ok := drafts[t.Track.ID]; ok {
-			if p.Stamp != r.Stamp {
-				return nil, media.ErrChanged
-			}
-			for k, v := range p.Patch.Tags {
-				tags[k] = v
-			}
-		}
-		item := echo.TableRow{Filename: filepath.Base(t.Track.Path), Tags: tags}
-		if len(t.Refs) > 0 {
-			ref := t.Refs[0]
-			if source == "" {
-				source = ref.Source
-			}
-			if !strings.EqualFold(source, ref.Source) {
-				return nil, errors.New("请分开导出不同 ECHO 曲库的曲目")
-			}
-			if err = s.CheckEcho(ctx, t.Track.ID, t.Track.Path); err != nil {
-				return nil, err
-			}
-			item.ID = ref.ID
-		}
-		data = append(data, item)
+		data = append(data, row)
 	}
 	if _, err := MatchTable(data, tg); err != nil {
 		return nil, err

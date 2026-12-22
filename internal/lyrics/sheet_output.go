@@ -214,6 +214,9 @@ func (s *Sheet) changed(lane string) bool {
 // Patch returns only the edited tracks. Keep subsequent values under the
 // same tag untouched, as well as custom lyric tracks that were not aligned.
 func (s *Sheet) Patch() (map[string][]string, error) {
+	if loss := s.NamedLoss(); loss != "" {
+		return nil, fmt.Errorf("当前轨道无法保存%s，请使用 ECHO JSON 或单独导出", loss)
+	}
 	text, err := s.Render(s.Mode)
 	if err != nil {
 		return nil, err
@@ -264,9 +267,6 @@ func (s *Sheet) Patch() (map[string][]string, error) {
 		put(primary, text)
 	}
 	if primary != Main {
-		if s.Mode == Separated && wordEdit && !syncEvents {
-			return nil, errors.New("命名轨的逐字时间请用增强 LRC 或单独导出")
-		}
 		return result, nil
 	}
 	rich := s.Mode == EchoJSON || s.Mode == "TTML"
@@ -299,6 +299,12 @@ func (s *Sheet) Patch() (map[string][]string, error) {
 			return nil, errors.New("存在另一份未对齐的 ECHO 原稿，请先单独导出或使用 ECHO JSON 作为主轨")
 		}
 		out, e := s.Echo()
+		if errors.Is(e, ErrEchoLimit) && s.Mode == "TTML" && s.root == nil {
+			// A standalone TTML can keep timing and roles without a second copy.
+			if check, err := ttmlCues(text); err == nil && slices.EqualFunc(check, s.Cues, equalTTML) {
+				return result, nil
+			}
+		}
 		if e != nil {
 			return nil, e
 		}

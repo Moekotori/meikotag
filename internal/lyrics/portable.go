@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 )
 
+var ErrEchoLimit = errors.New("超过 ECHO 单份歌词的 2000 行、2 MB 或 UTF-16 长度上限，可分卷导出")
+
 // ExportEcho enforces ECHO's portable document bounds. The raw source can
 // still be saved or exported separately if it exceeds the portable format.
 func ExportEcho(tags map[string][]string, duration int64) (string, error) {
@@ -23,19 +25,22 @@ func ExportEcho(tags map[string][]string, duration int64) (string, error) {
 }
 
 func validateEcho(out string) error {
+	if len(out) > 2_000_000 {
+		return ErrEchoLimit
+	}
 	doc, err := readEcho(out)
 	if err != nil {
 		return err
 	}
-	if len(doc.Lines) > 2000 || len(out) > 2_000_000 {
-		return errors.New("超过 ECHO 歌词文档的 2,000 行或 2 MB 上限，可导出原文")
+	if len(doc.Lines) > 2000 {
+		return ErrEchoLimit
 	}
 	units := 0
 	for _, r := range out {
 		units += utf16.RuneLen(r)
 	}
 	if units > 1_000_000 {
-		return errors.New("超过 ECHO 文档的 UTF-16 长度限制，可导出原文")
+		return ErrEchoLimit
 	}
 	for i, l := range doc.Lines {
 		if len(l.Words) > 160 || utf8.RuneCountInString(l.Text) > 2000 {

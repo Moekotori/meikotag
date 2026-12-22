@@ -24,6 +24,11 @@ type RenamePlan struct {
 	target    string
 	original  os.FileInfo
 	backup    os.FileInfo
+	companion os.FileInfo
+	// Persist identities for a restart. The live file handles themselves
+	// deliberately never enter the job options.
+	Identity [3]string
+	External bool
 }
 
 func checkDestination(path string) error {
@@ -92,13 +97,44 @@ func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (Rena
 	if err != nil {
 		return p, err
 	}
-	if err = checkDestination(backupOf(to)); err != nil {
+	p.Identity[0], err = media.MoveIdentity(t.Path, p.original)
+	if err != nil {
+		return p, err
+	}
+	fromTag, toTag := t.Path, to
+	if media.MayHaveCompanion(t.Path) {
+		r, e := media.Read(t.Path)
+		if e != nil {
+			return p, e
+		}
+		p.External = r.ExternalTags()
+		if p.External {
+			fromTag, toTag = media.TagPath(t.Path), media.TagPath(to)
+			if e = checkDestination(toTag); e != nil {
+				return p, e
+			}
+			info, statErr := os.Lstat(fromTag)
+			if statErr == nil {
+				if !info.Mode().IsRegular() {
+					return p, media.ErrChanged
+				}
+				p.companion = info
+				p.Identity[1], err = media.MoveIdentity(fromTag, p.companion)
+				if err != nil {
+					return p, err
+				}
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return p, statErr
+			}
+		}
+	}
+	if err = checkDestination(backupOf(toTag)); err != nil {
 		return p, err
 	}
 	rec, lookup := s.readReceipt(ctx, t.Path)
 	switch {
 	case errors.Is(lookup, sql.ErrNoRows):
-		if _, e := os.Lstat(backupOf(t.Path)); !errors.Is(e, os.ErrNotExist) {
+		if _, e := os.Lstat(backupOf(fromTag)); !errors.Is(e, os.ErrNotExist) {
 			if e != nil {
 				return p, e
 			}
@@ -107,14 +143,27 @@ func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (Rena
 	case lookup != nil:
 		return p, lookup
 	default:
-		if rec.Backup != backupOf(t.Path) || rec.After != t.Stamp {
+		if rec.Backup != backupOf(fromTag) || rec.After != t.Stamp {
 			return p, errors.New("恢复记录已过期")
 		}
 		dir, e := os.Lstat(filepath.Dir(rec.Backup))
 		if e != nil || !dir.IsDir() || dir.Mode()&os.ModeSymlink != 0 {
 			return p, errors.New("无法验证备份目录")
 		}
-		p.backup, err = regular(rec.Backup, rec.Before)
+		if p.External {
+			if p.companion == nil {
+				return p, media.ErrChanged
+			}
+			p.backup, err = os.Lstat(rec.Backup)
+			if err == nil && !p.backup.Mode().IsRegular() {
+				return p, media.ErrChanged
+			}
+		} else {
+			p.backup, err = regular(rec.Backup, rec.Before)
+		}
+		if err == nil {
+			p.Identity[2], err = media.MoveIdentity(rec.Backup, p.backup)
+		}
 	}
 	return p, err
 }
@@ -147,7 +196,7 @@ func (s *Store) RenameBatch(ctx context.Context, selected []RenamePlan) (err err
 		if e != nil {
 			return e
 		}
-		if t.Path != p.From || t.Stamp != p.Stamp || p.original == nil || p.target != p.To || p.extraDir != extra {
+		if t.Path != p.From || t.Stamp != p.Stamp || p.original != nil && p.target != p.To || p.extraDir != extra {
 			return media.ErrChanged
 		}
 		requests[i] = RenameRequest{Track: t, To: p.To}
@@ -196,8 +245,17 @@ func (s *Store) RenameBatch(ctx context.Context, selected []RenamePlan) (err err
 		}
 	}()
 	for _, p := range fresh {
+		tagFrom, tagTo := p.From, p.To
+		if p.External {
+			tagFrom, tagTo = media.TagPath(p.From), media.TagPath(p.To)
+		}
+		if p.companion != nil {
+			if err = moved.move(ctx, tagFrom, tagTo, p.companion); err != nil {
+				return err
+			}
+		}
 		if p.backup != nil {
-			if err = moved.move(ctx, backupOf(p.From), backupOf(p.To), p.backup); err != nil {
+			if err = moved.move(ctx, backupOf(tagFrom), backupOf(tagTo), p.backup); err != nil {
 				return err
 			}
 		}
@@ -222,7 +280,15 @@ func (s *Store) RenameBatch(ctx context.Context, selected []RenamePlan) (err err
 }
 
 func sameRename(a, b RenamePlan) bool {
-	if a.Warning != b.Warning || !sameFileAt(a.original, b.original) || (a.backup != nil) != (b.backup != nil) ||
+	if a.External != b.External || a.Identity != b.Identity {
+		return false
+	}
+	if a.original == nil {
+		// Older persisted jobs can only attest to audio, tag and backup identities.
+		return a.Identity[0] != "" && (b.companion == nil || a.Identity[1] != "") &&
+			(b.backup == nil || a.Identity[2] != "") && len(a.Lyrics)+len(b.Lyrics)+len(a.Playlists)+len(b.Playlists) == 0 && a.Warning == b.Warning
+	}
+	if (a.companion == nil) != (b.companion == nil) || a.companion != nil && !sameFileAt(a.companion, b.companion) || a.Warning != b.Warning || !sameFileAt(a.original, b.original) || (a.backup != nil) != (b.backup != nil) ||
 		a.backup != nil && !sameFileAt(a.backup, b.backup) || len(a.Lyrics) != len(b.Lyrics) || len(a.Playlists) != len(b.Playlists) {
 		return false
 	}
@@ -255,12 +321,25 @@ func (s *Store) indexRename(ctx context.Context, tx *sql.Tx, t media.Summary, p 
 			return err
 		}
 	}
+	tagFrom, tagTo := p.From, p.To
+	if p.External {
+		tagFrom, tagTo = media.TagPath(p.From), media.TagPath(p.To)
+	}
 	if p.backup != nil {
-		if res, err = tx.ExecContext(ctx, "UPDATE history SET path=?,backup=? WHERE path=? AND backup=?", p.To, backupOf(p.To), p.From, backupOf(p.From)); err != nil {
+		before, after := backupOf(tagFrom), backupOf(tagTo)
+		// Change the parent key without leaving a dangling revision record, even
+		// on databases created without an ON UPDATE cascade.
+		if res, err = tx.ExecContext(ctx, "INSERT INTO history SELECT ?,?,before_size,before_mod,after_size,after_mod FROM history WHERE path=? AND backup=?", p.To, after, p.From, before); err != nil {
 			return err
 		}
 		if n, e := res.RowsAffected(); e != nil || n != 1 {
 			return media.ErrChanged
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE history_versions SET path=? WHERE path=?", p.To, p.From); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM history WHERE path=?", p.From); err != nil {
+			return err
 		}
 	}
 	return nil

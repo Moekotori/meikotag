@@ -169,7 +169,7 @@ func (a *App) openSheet(mode string) {
 			a.c.Toast("每次可预览 10,000 首，请先缩小选区")
 			return
 		}
-		req.ids = a.orderedSelection()
+		req.ids = slices.Collect(a.selectionSnapshot(true).ids)
 		if len(req.ids) == 0 {
 			a.c.Toast("请先选择要处理的歌曲")
 			return

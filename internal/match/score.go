@@ -5,12 +5,12 @@ package match
 import (
 	"cmp"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
@@ -27,17 +27,18 @@ type Candidate struct {
 	ArtURL                                        string
 	Lyrics, Translation, Romanization, WordLyrics string
 	Score                                         Evidence
+	deferred                                      *Query
 }
 type Evidence struct {
 	Total, Title, Artist, Album, Duration int
 	DeltaMS                               int64
-	Warning                               string
+	Warning, Version                      string
 	ExactISRC                             bool
 }
 
-var trackIndex = regexp.MustCompile(`^\s*(?:\d{1,2}[-.])?\d{1,3}[\s._-]+`)
-var separators = regexp.MustCompile(`\s+[-–—]\s+`)
-var isrcPattern = regexp.MustCompile(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
+var trackIndex = lazyregexp.New(`^\s*(?:\d{1,2}[-.])?\d{1,3}[\s._-]+`)
+var separators = lazyregexp.New(`\s+[-–—]\s+`)
+var isrcPattern = lazyregexp.New(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
 
 func FromTrack(r media.Record) Query {
 	q := Query{Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
@@ -69,26 +70,40 @@ func canonical(s string) string {
 	return b.String()
 }
 
-var instrumentalPattern = regexp.MustCompile(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`)
+var instrumentalPattern = lazyregexp.New(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`)
 
 func Instrumental(title string) bool {
 	return instrumentalPattern.MatchString(strings.ReplaceAll(title, "_", " "))
 }
 
-var variations = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
-	regexp.MustCompile(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
+var variations = []*lazyregexp.Pattern{
+	lazyregexp.New(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
+	lazyregexp.New(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
 	instrumentalPattern,
-	regexp.MustCompile(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
-	regexp.MustCompile(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
-	regexp.MustCompile(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),
-	regexp.MustCompile(`(?i)\b(sped[\s-]*up|nightcore|speed[\s-]*up)\b|加速`),
-	regexp.MustCompile(`(?i)\bslowed\b|降速|慢速`),
-	regexp.MustCompile(`(?i)\b(radio edit|short|tv size|edit)\b|剪辑|截取`),
-	regexp.MustCompile(`(?i)\bextended\b|加长|加長`),
-	regexp.MustCompile(`(?i)\bdemo\b|小样`),
+	lazyregexp.New(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
+	lazyregexp.New(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
+	lazyregexp.New(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),
+	lazyregexp.New(`(?i)\b(sped[\s-]*up|nightcore|speed[\s-]*up)\b|加速`),
+	lazyregexp.New(`(?i)\bslowed\b|降速|慢速`),
+	lazyregexp.New(`(?i)\b(radio edit|short|tv size|edit)\b|剪辑|截取`),
+	lazyregexp.New(`(?i)\bextended\b|加长|加長`),
+	lazyregexp.New(`(?i)\bdemo\b|小样`),
 }
 
+var editionNames = []string{"现场版", "混音版", "伴奏", "不插电", "翻唱", "重制版", "加速版", "降速版", "剪辑版", "加长版", "小样"}
+
+func edition(q Query) (int, string) {
+	var mask int
+	var labels []string
+	text := q.Title + " " + q.Album
+	for i, pattern := range variations {
+		if pattern.MatchString(text) {
+			mask |= 1 << i
+			labels = append(labels, editionNames[i])
+		}
+	}
+	return mask, strings.Join(labels, " / ")
+}
 func variant(a, b string) bool {
 	for _, re := range variations {
 		if re.MatchString(a) != re.MatchString(b) {
@@ -194,8 +209,15 @@ func Compare(q, c Query) Evidence {
 	if e.Duration >= 0 && e.Duration < 85 {
 		capAt(74, "时长相差超过 4 秒")
 	}
-	if variant(q.Title, c.Title) {
-		capAt(60, "可能是不同版本")
+	local, localEdition := edition(q)
+	other, otherEdition := edition(c)
+	e.Version = otherEdition
+	if local != other || (q.Title != c.Title && variant(q.Title, c.Title)) {
+		kind := otherEdition
+		if kind == "" {
+			kind = localEdition
+		}
+		capAt(60, "版本待核对 · "+kind)
 	}
 	if q.ISRC != "" && c.ISRC != "" && !e.ExactISRC {
 		capAt(54, "ISRC 不同")
@@ -223,7 +245,10 @@ func sortScored(list []Candidate) {
 			}
 			return 1
 		}
-		return cmp.Compare(priority(b), priority(a))
+		if d := cmp.Compare(priority(b), priority(a)); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
 }
 func priority(c Candidate) int {

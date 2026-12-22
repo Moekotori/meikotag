@@ -163,7 +163,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 		loading.Set(true)
 		source := a.fieldSource()
 		go func() {
-			info := source.common(ctx, p.ids)
+			info := source.common(ctx, slices.Collect(p.targets.ids))
 			if ctx.Err() == nil {
 				a.c.Post(func() {
 					if ctx.Err() == nil {
@@ -174,7 +174,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 			}
 		}()
 	}
-	if len(p.ids) <= 100 {
+	if p.targets.n <= 100 {
 		start()
 	}
 	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Height(31)).Children(func() {
@@ -201,7 +201,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 			}
 		})
 		action("sliders-horizontal", "批量规则", gentle, func() {
-			if len(p.ids) > 10000 {
+			if p.targets.n > 10000 {
 				a.c.Toast("每次可预览 10,000 首，请先缩小选区")
 				return
 			}
@@ -214,7 +214,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 			a.openSheet(actionsMode)
 			if next := a.work.dialog.Peek(); next != nil {
 				req := *next
-				req.backBatch = &batchPanel{ids: p.ids, form: input}
+				req.backBatch = &batchPanel{targets: p.targets, form: input}
 				if len(rules.Steps) > 0 {
 					req.initial = recipe{Mode: actionsMode, Rules: rules}
 				}

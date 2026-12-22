@@ -17,17 +17,20 @@ func TestModuleBoundaries(t *testing.T) {
 	allowed := map[string][]string{
 		"analysis":    nil,
 		"artwork":     nil,
-		"audition":    {"media"},
+		"audition":    {"media", "dsd", "preview"},
 		"boundedfile": nil,
-		"lyrics":      {"boundedfile"},
-		"media":       {"boundedfile"},
+		"lyrics":      {"boundedfile", "lazyregexp"},
+		"media":       {"boundedfile", "dsd"},
 		"echo":        {"analysis", "lyrics", "media"},
-		"match":       {"media"},
-		"organize":    {"lyrics", "match", "media"},
+		"match":       {"media", "lazyregexp"},
+		"organize":    {"lyrics", "match", "media", "lazyregexp"},
 		"playlist":    nil,
 		"library":     {"echo", "media", "lyrics", "playlist"},
 		"update":      nil,
 		"uiapp":       {"artwork", "audition", "boundedfile", "echo", "library", "lyrics", "match", "media", "organize", "update"},
+		"preview":     nil,
+		"dsd":         nil,
+		"lazyregexp":  nil,
 	}
 	root := filepath.Join("..", "internal")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

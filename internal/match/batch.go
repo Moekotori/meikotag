@@ -1,0 +1,250 @@
+package match
+
+import (
+	"context"
+	"math"
+	"strings"
+	"unicode/utf8"
+
+	"meikotag/internal/media"
+)
+
+type preferencesKey struct{}
+
+func WithOptions(ctx context.Context, opt Options) context.Context {
+	return context.WithValue(ctx, preferencesKey{}, opt)
+}
+func batchOptions(ctx context.Context) Options {
+	opt, _ := ctx.Value(preferencesKey{}).(Options)
+	return opt
+}
+func (c *Client) search(ctx context.Context, q Query, providers map[string]provider, update func(Result)) Result {
+	return c.searchProviders(ctx, q, providers, batchOptions(ctx), nil, update)
+}
+
+// SearchBatch starts with sources that carry the requested data. A perfect,
+// corroborated recording need not queue behind the slowest catalog. Ambiguous
+// or weaker matches still get the full set before any automatic write.
+func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, threshold int) Result {
+	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title+q.Artist) > 512 {
+		return c.Search(ctx, q, scope, nil)
+	}
+	opt := batchOptions(ctx)
+	if opt.Routes != (Routes{}) {
+		return c.SearchWith(ctx, q, scope, opt, nil, nil)
+	}
+	wantsLyrics := scope == All || scope == OnlyLyrics
+	full := q.Artist != "" && q.Album != "" && q.Millis > 0 && q.ISRC == "" && !q.FromName
+	providers := map[string]provider{NetEase: c.netease}
+	if opt.QQ {
+		providers[QQ] = c.qq
+	}
+	if wantsLyrics && !full {
+		providers[LRCLib] = c.lrclib
+	}
+	if q.ISRC != "" && scope != OnlyLyrics {
+		providers[MusicBrainz] = c.brainz
+	}
+	r := c.search(ctx, q, providers, nil)
+	if ctx.Err() != nil {
+		return r
+	}
+	best, reason := Automatic(r.List, threshold, scope == OnlyLyrics)
+	if reason == "" && best.Score.Total == 100 && best.Source != LRCLib {
+		verified := best.Score.ExactISRC
+		if best.Score.Title == 100 && best.Score.Artist == 100 && best.Score.Duration == 100 && q.ISRC == "" {
+			verified = best.Score.Album == 100
+			if !verified && best.Album != "" && q.Album == "" {
+				// No local album. Require the same release from two catalogs.
+				for _, other := range r.List {
+					if other.Source != best.Source && other.Score.Total == 100 && canonical(other.Album) == canonical(best.Album) && fallbackRecording(best, other, threshold) {
+						verified = true
+						break
+					}
+				}
+			}
+		}
+		if verified {
+			if full {
+				r.List[0].deferred = &q
+			}
+			return r
+		}
+	}
+	extra := map[string]provider{}
+	if wantsLyrics && providers[LRCLib] == nil {
+		extra[LRCLib] = c.lrclib
+	}
+	if providers[MusicBrainz] == nil && scope != OnlyLyrics {
+		extra[MusicBrainz] = c.brainz
+	}
+	if scope == All || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
+		extra[ITunes] = c.itunes
+	}
+	if len(extra) > 0 {
+		more := c.search(ctx, q, extra, nil)
+		r.List = append(r.List, more.List...)
+		r.Problems = append(r.Problems, more.Problems...)
+		r.Finished += more.Finished
+		r.Total += more.Total
+		r.Reports = append(r.Reports, more.Reports...)
+		Rank(q, r.List)
+	}
+	return r
+}
+
+func fallbackRecording(a, b Candidate, threshold int) bool {
+	if b.Score.Warning != "" || b.Score.Total < max(90, threshold) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
+		return false
+	}
+	if canonical(a.Title) != canonical(b.Title) || canonical(a.Artist) != canonical(b.Artist) {
+		return false
+	}
+	if a.ISRC != "" && b.ISRC != "" && canonical(a.ISRC) != canonical(b.ISRC) {
+		return false
+	}
+	if a.Album != "" && b.Album != "" && canonical(a.Album) != canonical(b.Album) && !(a.Score.ExactISRC && b.Score.ExactISRC) {
+		return false
+	}
+	return true
+}
+
+func hasAllLyrics(t media.Tags) bool {
+	for _, key := range []string{"LYRICS", "LYRICS:TRANSLATION", "LYRICS:ROMANIZATION", "LYRICS:WORD"} {
+		if len(t[key]) == 0 {
+			return false
+		}
+	}
+	return true
+}
+func Covered(scope string, track media.Record) bool {
+	return scope == OnlyCover && track.HasCover || scope == OnlyLyrics && hasAllLyrics(track.Tags)
+}
+
+func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope string, threshold int, local media.Record, emptyOnly bool) (Resolved, string) {
+	w, reason := Automatic(list, threshold, scope == OnlyLyrics)
+	if reason != "" {
+		return Resolved{}, reason
+	}
+	if scope == All && w.Source == LRCLib {
+		for _, alt := range list {
+			if alt.Source != LRCLib && fallbackRecording(w, alt, threshold) && alt.Score.Total == w.Score.Total {
+				w = alt
+				break
+			}
+		}
+	}
+	d := c.resolve(ctx, w, scope, emptyOnly && hasAllLyrics(local.Tags), emptyOnly && local.HasCover)
+	d = c.Complete(ctx, d, list, scope, threshold, local, emptyOnly)
+	// An exact primary search only deferred secondary lookups. If the
+	// requested content is absent, recover it under the same confidence rules.
+	if w.deferred != nil && ctx.Err() == nil {
+		lyr, art := d.NeedsFallback(scope, local, emptyOnly)
+		extra := map[string]provider{}
+		if lyr {
+			extra[LRCLib] = c.lrclib
+		}
+		if art {
+			extra[ITunes] = c.itunes
+			extra[MusicBrainz] = c.brainz
+		}
+		if len(extra) > 0 {
+			fallback := c.search(ctx, *w.deferred, extra, nil)
+			d = c.Complete(ctx, d, fallback.List, scope, threshold, local, emptyOnly)
+			d.Problems = append(d.Problems, fallback.Problems...)
+		}
+	}
+	return c.augment(ctx, d, scope, batchOptions(ctx)), ""
+}
+
+func (d Resolved) NeedsFallback(scope string, local media.Record, emptyOnly bool) (lyrics, cover bool) {
+	lyrics = (scope == OnlyLyrics || scope == All) && strings.TrimSpace(d.Candidate.Lyrics) == "" && (!emptyOnly || local.Tags.First("LYRICS") == "")
+	cover = (scope == OnlyCover || scope == All) && len(d.Cover) == 0 && (!emptyOnly || !local.HasCover)
+	return
+}
+
+// Complete only runs after Automatic has approved the winner. Do not
+// combine different editions or carry a translation across lyric sources.
+func (c *Client) Complete(ctx context.Context, d Resolved, list []Candidate, scope string, threshold int, local media.Record, emptyOnly bool) Resolved {
+	original := d.Candidate
+	needsLyric, needsCover := d.NeedsFallback(scope, local, emptyOnly)
+	attempts := 0
+	for _, alt := range list {
+		if ctx.Err() != nil || attempts >= 3 || (!needsLyric && !needsCover) {
+			break
+		}
+		if (alt.Source == original.Source && alt.ID == original.ID) || !fallbackRecording(original, alt, threshold) {
+			continue
+		}
+		if needsLyric && (alt.Lyrics != "" || alt.Source == NetEase || alt.Source == QQ) {
+			attempts++
+			other := c.Resolve(ctx, alt, OnlyLyrics)
+			v := other.Candidate
+			if strings.TrimSpace(v.Lyrics) != "" {
+				if scope == OnlyLyrics {
+					return other
+				}
+				d.Candidate.Lyrics, d.Candidate.Translation, d.Candidate.Romanization, d.Candidate.WordLyrics = v.Lyrics, v.Translation, v.Romanization, v.WordLyrics
+				d.LyricsFrom = v.Source
+				d.clearProblem(d.lyricProblem)
+				d.lyricProblem = ""
+				needsLyric = false
+			}
+		}
+		if needsCover && (alt.ArtURL != "" || alt.Source == NetEase || alt.Source == QQ) {
+			attempts++
+			other := c.Resolve(ctx, alt, OnlyCover)
+			if len(other.Cover) > 0 {
+				if scope == OnlyCover {
+					return other
+				}
+				d.Cover = other.Cover
+				d.CoverFrom = alt.Source
+				d.clearProblem(d.coverProblem)
+				d.coverProblem = ""
+				needsCover = false
+			}
+		}
+	}
+	return d
+}
+
+func (d Resolved) SourceLabel() string {
+	text := d.Candidate.Source
+	if d.LyricsFrom != "" {
+		text += " · 歌词 " + d.LyricsFrom
+	}
+	if d.CoverFrom != "" {
+		text += " · 封面 " + d.CoverFrom
+	}
+	return text
+}
+
+func (d *Resolved) clearProblem(msg string) {
+	if msg == "" {
+		return
+	}
+	for i, s := range d.Problems {
+		if s == msg {
+			d.Problems = append(d.Problems[:i:i], d.Problems[i+1:]...)
+			return
+		}
+	}
+}
+
+// A partial response is useful to write, but never earns a completion
+// checkpoint for the missing scope. A later retry can fill the remainder.
+func (d Resolved) Missing(scope string, local media.Record, emptyOnly bool) string {
+	var missing []string
+	if (scope == OnlyTags || scope == All) && (d.detailProblem != "" || len(d.Candidate.Tags) == 0) {
+		missing = append(missing, "标签详情")
+	}
+	lyrics, art := d.NeedsFallback(scope, local, emptyOnly)
+	if lyrics {
+		missing = append(missing, "歌词")
+	}
+	if art {
+		missing = append(missing, "封面")
+	}
+	return strings.Join(missing, "、")
+}

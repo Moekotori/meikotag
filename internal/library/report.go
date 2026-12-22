@@ -22,6 +22,7 @@ CREATE INDEX IF NOT EXISTS job_by_track ON job_items(track_id);
 `
 
 type BatchStats struct {
+	Options                               string
 	Started                               int64
 	Total, Done, Written, Skipped, Failed int
 }
@@ -31,6 +32,7 @@ const (
 	Written
 	Skipped
 	Failed
+	Pending        // only used by the viewer. Stored state zero means pending.
 	ReportPageSize = 32
 )
 
@@ -88,7 +90,7 @@ func (s *Store) SaveOutcomes(ctx context.Context, stats BatchStats, items []Outc
 	return tx.Commit()
 }
 func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
-	err = s.db.QueryRowContext(ctx, "SELECT started,total,done,written,skipped,failed FROM last_job WHERE single=1").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed)
+	err = s.db.QueryRowContext(ctx, "SELECT j.started,total,done,written,skipped,failed,coalesce(o.options,'') FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -96,13 +98,15 @@ func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
 }
 
 func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) ([]OutcomeRow, error) {
-	if page < 0 || state < AnyState || state > Failed {
+	if page < 0 || state < AnyState || state > Pending {
 		return nil, errors.New("无效的报告页")
 	}
 	// Limit the indexed result first, then fetch names for only this page.
-	where := ""
+	where := " WHERE state<>0"
 	var args []any
-	if state != AnyState {
+	if state == Pending {
+		where = " WHERE state=0"
+	} else if state != AnyState {
 		where = " WHERE state=?"
 		args = append(args, state)
 	}
@@ -119,6 +123,10 @@ func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) 
 		var row OutcomeRow
 		if e = rows.Scan(&row.ID, &row.State, &row.Note, &row.Path, &row.Title); e != nil {
 			return nil, e
+		}
+		if state == Pending {
+			row.State = Pending
+			row.Note = row.Path
 		}
 		if row.ID == 0 {
 			row.Title = "已移出曲库"

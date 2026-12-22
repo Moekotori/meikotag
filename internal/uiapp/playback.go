@@ -3,6 +3,7 @@ package uiapp
 import (
 	"context"
 	"fmt"
+	"meikotag/internal/media"
 	"time"
 
 	"meikotag/internal/audition"
@@ -129,7 +130,10 @@ func (p *playback) toggle() {
 	p.busy.Set(true)
 	ctx, cancel := context.WithCancel(p.a.ctx)
 	p.cancelOpen = cancel
-	path, format := e.record.Path, e.record.Format
+	record := e.record
+	if record.Format == media.RawDSD {
+		record.Tags = e.allTags()
+	}
 	go func() {
 		// A quick succession of skips must not start several read-ahead
 		// buffers. A superseded request waiting for the slot costs no I/O.
@@ -142,7 +146,7 @@ func (p *playback) toggle() {
 		if ctx.Err() != nil {
 			return
 		}
-		play, err := audition.Open(path, format)
+		play, err := audition.OpenRecord(ctx, record)
 		if ctx.Err() != nil {
 			if play != nil {
 				play.Close()
@@ -164,10 +168,11 @@ func (p *playback) toggle() {
 				}
 				return
 			}
-			cancel()
-			p.cancelOpen = nil
+			// DSD and FFmpeg read from the context for the whole playback.
 			p.busy.Set(false)
 			if err != nil {
+				cancel()
+				p.cancelOpen = nil
 				p.a.notice(fmt.Errorf("无法试听，仍可编辑标签 · %w", err))
 				return
 			}

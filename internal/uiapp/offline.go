@@ -127,7 +127,7 @@ func (a *App) importCompanions(e *editor, paths []string) {
 				}
 			}
 			apply := func() {
-				a.apply(e, media.Patch{Tags: tags})
+				a.applyLyricTracks(e, tags)
 				e.lyricKey.Set(keys[0])
 				a.tab.Set("lyrics")
 				a.c.Toast(fmt.Sprintf("已载入 %d 条歌词轨，保存后内嵌", len(keys)))
@@ -181,6 +181,10 @@ func (a *App) offlinePatch(ctx context.Context, r media.Record, j job) (media.Pa
 		note = "同名歌词"
 	}
 	for key, vs := range patch.Tags {
+		if len(vs) == 1 && media.IsLyrics(key) {
+			vs = media.KeepOtherLyrics(r.Tags[key], vs[0])
+			patch.Tags[key] = vs
+		}
 		if len(vs) == 0 || slices.Equal(vs, r.Tags[key]) || j.emptyOnly && len(r.Tags[key]) > 0 {
 			delete(patch.Tags, key)
 		}

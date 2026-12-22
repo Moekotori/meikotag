@@ -51,6 +51,13 @@ func previewTagBytes(tags media.Tags) int {
 func (a *App) readPlanFile(ctx context.Context, o planOptions, id int64, row *planFile) (media.Summary, media.Record, error) {
 	row.before = o.pending[id]
 	row.original.ID = id
+	if row.before.onDisk {
+		d, e := a.readDraft(ctx, id)
+		if e != nil {
+			return media.Summary{}, media.Record{}, e
+		}
+		row.before = d
+	}
 	t, err := a.db.Track(id)
 	if err != nil {
 		return t, media.Record{}, err
@@ -66,7 +73,7 @@ func (a *App) readPlanFile(ctx context.Context, o planOptions, id int64, row *pl
 		return t, media.Record{}, err
 	}
 	r.ID = id
-	if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && row.before.stamp != r.Stamp {
+	if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && (row.before.stamp != r.Stamp || row.before.revision != "" && row.before.revision != r.Revision) {
 		return t, media.Record{}, media.ErrChanged
 	}
 	if o.mode != renameMode && o.folders == nil {
@@ -78,7 +85,7 @@ func (a *App) readPlanFile(ctx context.Context, o planOptions, id int64, row *pl
 	if len(r.Cover) > 0 && (o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0 || o.batch != nil && (o.batch.drafts || o.batch.scope != "")) {
 		row.coverInfo = coverDescription(r.Cover, r.HasCover)
 	}
-	row.original.Cover = nil
+	row.original.CompactArtwork()
 	if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
 		row.original.Cover = o.cover
 	}
@@ -104,7 +111,13 @@ func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan,
 		}
 		// Charge rows before they enter the ordered result window. A slow
 		// request must not allow later proposals to bypass the memory limit.
-		if !budget.reserve(r.Tags, nil) {
+		for _, pic := range row.before.patch.Pictures {
+			if !budget.reserve(nil, pic.Data) {
+				cancel()
+				return planFile{}
+			}
+		}
+		if !budget.reserve(r.Tags, nil) || !budget.reserve(row.before.patch.Tags, row.before.patch.Cover) {
 			cancel()
 			return planFile{}
 		}
@@ -112,7 +125,11 @@ func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan,
 			row.note = "已有草稿，已跳过"
 			return row
 		}
-		row.proposal, row.note, err = a.batchPatch(ctx, r, *o.batch)
+		if o.batch.drafts {
+			row.proposal = row.before.patch
+		} else {
+			row.proposal, row.note, err = a.batchPatch(ctx, r, *o.batch)
+		}
 		if !o.batch.drafts && !budget.reserve(row.proposal.Tags, row.proposal.Cover) {
 			cancel()
 			return planFile{}

@@ -14,11 +14,12 @@ import (
 )
 
 type organizer struct {
-	mode        string
-	ids         []int64
-	text        string
-	playlistDir string
-	empty       bool
+	mode          string
+	ids           []int64
+	text          string
+	playlistDir   string
+	empty         bool
+	exportTargets trackSet
 }
 
 func (a *App) organizeDisabled() bool {
@@ -50,11 +51,24 @@ func (a *App) organize(mode string) {
 	if !a.canWrite() || a.querying.Peek() {
 		return
 	}
-	ids := a.orderedSelection()
-	if len(ids) == 0 {
+	selection := a.selectionSnapshot(true)
+	if selection.n == 0 {
 		a.c.Toast("请先选择要整理的歌曲")
 		return
 	}
+	if mode == exportMode {
+		a.organizer.Set(&organizer{mode: mode, exportTargets: selection})
+		return
+	}
+	maxRows := 10000
+	if mode == pasteMode || mode == albumMode {
+		maxRows = 2000
+	}
+	if selection.n > maxRows {
+		a.c.Toast("请选择不超过 " + count(maxRows) + " 首歌曲进行预览")
+		return
+	}
+	ids := slices.AppendSeq(make([]int64, 0, selection.n), selection.ids)
 	a.organizer.Set(&organizer{mode: mode, ids: ids})
 }
 
@@ -62,7 +76,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	panel.Style(s.Width(670), s.MaxWidth(s.Percent(93)), s.MaxHeight(s.Percent(91)), s.Gap(16), s.Padding(23), s.Radius(13), enter)
 	close := func() { a.organizer.Set(nil) }
 	dialogTitle("album", w.mode, close)
-	ui.Text(fmt.Sprintf("按列表顺序处理 %d 首歌曲", len(w.ids))).Style(subhead)
+	ui.Text(fmt.Sprintf("按列表顺序处理 %d 首歌曲", max(len(w.ids), w.exportTargets.n))).Style(subhead)
 	empty := ui.NewSignal(w.mode == folderMode || w.empty)
 	c := &a.choices
 	switch w.mode {
@@ -132,7 +146,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 				if !words.Peek() {
 					kind = ""
 				}
-				a.runJob(job{batchPanel: batchPanel{ids: w.ids}, output: dirs[0], exportFormat: kind, exportArt: art.Peek()})
+				a.runJob(job{batchPanel: batchPanel{targets: w.exportTargets}, output: dirs[0], exportFormat: kind, exportArt: art.Peek()})
 			}).Disabled(func() bool { return !art.Get() && !words.Get() })
 		})
 		return

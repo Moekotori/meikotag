@@ -3,10 +3,11 @@ package match
 import (
 	"cmp"
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"meikotag/internal/lazyregexp"
 )
 
 // Options is a value snapshot. Retries are only valid for the same query,
@@ -35,8 +36,8 @@ func (r Result) Failed() []string {
 	return out
 }
 
-var simplify = regexp.MustCompile(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(?:feat\.?|ft\.?)\s+.+)\s*$`)
-var primaryArtist = regexp.MustCompile(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
+var simplify = lazyregexp.New(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(?:feat\.?|ft\.?)\s+.+)\s*$`)
+var primaryArtist = lazyregexp.New(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
 
 func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Query, more bool) ([]Candidate, SourceReport) {
 	log := SourceReport{Name: name}
@@ -126,6 +127,9 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 			}
 		}
 	}
+	return c.searchProviders(ctx, q, providers, opt, retry, update)
+}
+func (c *Client) searchProviders(ctx context.Context, q Query, providers map[string]provider, opt Options, retry *Result, update func(Result)) Result {
 	out := Result{Total: len(providers)}
 	if retry != nil {
 		// Keep successful earlier queries from a provider whose later
@@ -227,4 +231,18 @@ func Group(list []Candidate) [][]Candidate {
 		}
 	}
 	return out
+}
+func (c *Client) augment(ctx context.Context, d Resolved, scope string, opt Options) Resolved {
+	x := d.Candidate
+	if opt.AMLL && (scope == All || scope == OnlyLyrics) && (x.Source == NetEase || x.Source == QQ || x.Source == ITunes) {
+		word, err := c.FetchAMLL(ctx, x)
+		if err == nil {
+			d.Candidate.WordLyrics = word
+			d.WordSource = AMLL
+			d.Problems = slices.DeleteFunc(d.Problems, func(v string) bool { return v == "此版本没有可用歌词" })
+		} else if ctx.Err() == nil {
+			d.Problems = append(d.Problems, "AMLL · "+err.Error())
+		}
+	}
+	return d
 }

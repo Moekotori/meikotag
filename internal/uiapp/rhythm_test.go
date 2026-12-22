@@ -100,7 +100,7 @@ func TestRhythmCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := job{batchPanel: batchPanel{scope: match.OnlyLyrics, ids: ids}, backup: true}
+	work := job{batchPanel: batchPanel{scope: match.OnlyLyrics, targets: sliceSet(ids)}, backup: true}
 	for _, source := range []string{webSource, echoSource, fileSource} {
 		work.source = source
 		note, wrote, err := a.process(t.Context(), track, work)

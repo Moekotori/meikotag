@@ -30,14 +30,16 @@ const (
 )
 
 type Client struct {
-	http    *http.Client
-	mu      sync.Mutex
-	last    map[string]time.Time
-	lanes   map[string]*hostLane
-	slots   chan struct{}
-	pending map[requestKey]*pendingRead
-	cache   map[string]entry
-	covers  []coverEntry
+	http      *http.Client
+	mu        sync.Mutex
+	last      map[string]time.Time
+	lanes     map[string]*hostLane
+	slots     chan struct{}
+	pending   map[requestKey]*pendingRead
+	cache     map[string]entry
+	covers    []coverEntry
+	bodies    map[requestKey]bodyEntry
+	bodyBytes int
 }
 type entry struct {
 	until time.Time
@@ -53,7 +55,7 @@ func NewClient() *Client {
 	}},
 		last: make(map[string]time.Time), lanes: make(map[string]*hostLane),
 		slots: make(chan struct{}, maxRequests), pending: make(map[requestKey]*pendingRead),
-		cache: make(map[string]entry),
+		bodies: make(map[requestKey]bodyEntry), cache: make(map[string]entry),
 	}
 }
 func allowed(host string) bool {
@@ -66,6 +68,12 @@ func allowed(host string) bool {
 	return strings.HasSuffix(host, ".archive.org") || strings.HasSuffix(host, ".music.126.net") || strings.HasSuffix(host, ".mzstatic.com")
 }
 func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, error) {
+	return c.fetchPaced(ctx, path, limit, "")
+}
+
+// reservedHost is only set after the detail queue acquires that host's
+// normal time slot. A redirect or URL with a different host cannot use it.
+func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reservedHost string) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if e != nil {
 		return nil, e
@@ -73,10 +81,20 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, e
 	if req.URL.Scheme != "https" || !allowed(req.URL.Hostname()) || req.URL.Hostname() == "raw.githubusercontent.com" && !strings.HasPrefix(req.URL.Path, "/amll-dev/amll-ttml-db/refs/heads/main/") {
 		return nil, errors.New("无效的数据地址")
 	}
-	if e = c.admit(ctx, req.URL.Hostname()); e != nil {
-		return nil, e
+	if req.URL.Hostname() != reservedHost {
+		if e = c.wait(ctx, req.URL.Hostname()); e != nil {
+			return nil, e
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case c.slots <- struct{}{}:
 	}
 	defer func() { <-c.slots }()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
 	if req.URL.Host == "music.163.com" {
 		req.Header.Set("Referer", "https://music.163.com/")
@@ -92,6 +110,19 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, e
 		return nil, errors.New("连接失败或请求超时")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+		delay := res.Header.Get("Retry-After")
+		seconds, _ := strconv.Atoi(delay)
+		if deadline, err := http.ParseTime(delay); err == nil {
+			seconds = int(time.Until(deadline).Seconds()) + 1
+		}
+		if seconds <= 0 {
+			seconds = 3
+		}
+		c.mu.Lock()
+		c.last[req.URL.Hostname()] = time.Now().Add(time.Duration(min(seconds, 120)) * time.Second)
+		c.mu.Unlock()
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
 	}

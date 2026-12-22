@@ -116,56 +116,105 @@ func splitIndexes(t media.Tags) error {
 	}
 	return nil
 }
+
+// TableWriter enforces both ECHO limits using the actual UTF-8 TSV bytes,
+// including quoting and the header. Emit consumes the bytes synchronously.
+type TableWriter struct {
+	Lyrics      bool
+	Emit        func([]byte) error
+	sheet, line bytes.Buffer
+	csv         *csv.Writer
+	header      []byte
+	count       int
+}
+
+func (p *TableWriter) Append(row TableRow) error {
+	fields := tableFields
+	if !p.Lyrics {
+		fields = fields[:len(fields)-1]
+	}
+	if p.csv == nil {
+		p.csv = csv.NewWriter(&p.line)
+		p.csv.Comma = '\t'
+		header := []string{"trackId", "filename", "echoTagFormat"}
+		for _, f := range fields {
+			header = append(header, f[0])
+		}
+		if err := p.csv.Write(header); err != nil {
+			return err
+		}
+		p.csv.Flush()
+		if err := p.csv.Error(); err != nil {
+			return err
+		}
+		p.header = bytes.Clone(p.line.Bytes())
+	}
+	if row.ID == "" && row.Filename == "" {
+		return errors.New("缺少 ECHO ID 或文件名")
+	}
+	values := []string{row.ID, row.Filename, "2"}
+	tags := row.Tags.Copy()
+	if err := splitIndexes(tags); err != nil {
+		return fmt.Errorf("%s · %w", row.Filename, err)
+	}
+	for _, f := range fields {
+		k := f[1]
+		if err := checkCell(k, tags[k]); err != nil {
+			return fmt.Errorf("%s · %w", row.Filename, err)
+		}
+		v := tags.First(k)
+		if multi(k) {
+			v = Join(tags[k])
+		}
+		values = append(values, v)
+	}
+	p.line.Reset()
+	if err := p.csv.Write(values); err != nil {
+		return err
+	}
+	p.csv.Flush()
+	if err := p.csv.Error(); err != nil {
+		return err
+	}
+	if len(p.header)+p.line.Len() > TableLimit {
+		return fmt.Errorf("%s 单行已超过 ECHO 的 1 MiB 限制，请单独导出歌词", row.Filename)
+	}
+	if p.count == MaxRows || p.sheet.Len()+p.line.Len() > TableLimit {
+		if err := p.Flush(); err != nil {
+			return err
+		}
+	}
+	if p.count == 0 {
+		p.sheet.Write(p.header)
+	}
+	p.sheet.Write(p.line.Bytes())
+	p.count++
+	return nil
+}
+func (p *TableWriter) Flush() error {
+	if p.count == 0 {
+		return nil
+	}
+	if err := p.Emit(p.sheet.Bytes()); err != nil {
+		return err
+	}
+	p.sheet.Reset()
+	p.count = 0
+	return nil
+}
 func EncodeTable(rows []TableRow, lyrics bool) ([]byte, error) {
 	if len(rows) == 0 || len(rows) > MaxRows {
 		return nil, errors.New("每份 ECHO 表格需要 1 到 200 首曲目")
 	}
-	fields := tableFields
-	if !lyrics {
-		fields = fields[:len(fields)-1]
-	}
-	var b bytes.Buffer
-	w := csv.NewWriter(&b)
-	w.Comma = '\t'
-	header := []string{"trackId", "filename", "echoTagFormat"}
-	for _, f := range fields {
-		header = append(header, f[0])
-	}
-	if err := w.Write(header); err != nil {
-		return nil, err
-	}
+	p := TableWriter{Lyrics: lyrics, Emit: func([]byte) error {
+		return errors.New("表格超过 ECHO 的 1 MiB 限制，请减少曲目或不含歌词导出")
+	}}
 	for _, row := range rows {
-		if row.ID == "" && row.Filename == "" {
-			return nil, errors.New("缺少 ECHO ID 或文件名")
-		}
-		values := []string{row.ID, row.Filename, "2"}
-		tags := row.Tags.Copy()
-		if err := splitIndexes(tags); err != nil {
-			return nil, fmt.Errorf("%s · %w", row.Filename, err)
-		}
-		for _, f := range fields {
-			k := f[1]
-			if err := checkCell(k, tags[k]); err != nil {
-				return nil, fmt.Errorf("%s · %w", row.Filename, err)
-			}
-			v := tags.First(k)
-			if multi(k) {
-				v = Join(tags[k])
-			}
-			values = append(values, v)
-		}
-		if err := w.Write(values); err != nil {
+		if err := p.Append(row); err != nil {
 			return nil, err
-		}
-		w.Flush()
-		if err := w.Error(); err != nil {
-			return nil, err
-		}
-		if b.Len() > TableLimit {
-			return nil, errors.New("表格超过 ECHO 的 1 MiB 限制，请减少曲目或不含歌词导出")
 		}
 	}
-	return b.Bytes(), nil
+	return p.sheet.Bytes(), nil
 }
 
 func ReadTable(path string) ([]TableRow, error) {
@@ -304,6 +353,9 @@ func (row TableRow) Patch(r media.Record) media.Patch {
 			tags[n] = []string{before + "/" + oldTotal}
 			delete(tags, total)
 		}
+	}
+	if first := tags.First("LYRICS"); first != "" {
+		tags["LYRICS"] = media.KeepOtherLyrics(r.Tags["LYRICS"], first)
 	}
 	for k, v := range tags {
 		if slices.Equal(r.Tags[k], v) {

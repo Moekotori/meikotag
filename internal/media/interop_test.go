@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"meikotag/internal/preview"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// Optional developer smoke. FFmpeg is never loaded by the application.
+// Optional independent decoding checks for the extra formats.
 func TestMoreAudioFormats(t *testing.T) {
 	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
 		t.Skip("set MEIKOTAG_INTEROP=1 with ffmpeg available")
@@ -53,17 +54,21 @@ func TestMoreAudioFormats(t *testing.T) {
 				patch.ChangeCover = true
 				patch.Cover = cover(t)
 			}
-			r, _, err = Save(ctx, r, patch, false)
+			r, rec, err := Save(ctx, r, patch, true)
 			if err != nil || !r.HasLyrics || r.Title != "春风" || !bytes.Equal(r.Cover, patch.Cover) {
 				t.Fatal(err, r.Summary)
 			}
 			if len(before) == 0 || !bytes.Equal(before, decode()) {
 				t.Fatal("audio changed")
 			}
+			if orig, err := Restore(rec); err != nil || orig.Revision != rec.BeforeRevision {
+				t.Fatalf("restore %s: %v", tc.ext, err)
+			}
 		})
 	}
 }
 
+// Optional interoperability smoke with the same executable as the fallback player.
 func TestExternalAudioRoundTrip(t *testing.T) {
 	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
 		t.Skip("set MEIKOTAG_INTEROP=1 with ffmpeg available")
@@ -113,12 +118,36 @@ func TestExternalAudioRoundTrip(t *testing.T) {
 			if err != nil || !slices.Equal(r.Tags["ARTIST"], multi) || !slices.Equal(r.Tags["GENRE"], multi) || r.Tags.First("LYRICS:TRANSLATION") != translation {
 				t.Fatal(err, r.Tags.First("ARTIST"))
 			}
-			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
+			r, receipt, err := Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
 			if err != nil || r.Tags.First("LYRICS:TRANSLATION") != "" || r.HasCover || r.Tags.First("LYRICS:ROMANIZATION") != "tsuki" {
 				t.Fatal(err)
 			}
-			if !bytes.Equal(before, decode()) {
+			if tc.ext == "dsf" || tc.ext == "dff" {
+				d, err := preview.Open(ctx, path, r.Millis)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				buf := make([]float32, 64)
+				if n, e := d.Read(buf); n <= 0 {
+					t.Fatal(n, e)
+				}
+				if e := d.SetPosition(0); e != nil {
+					t.Fatal(e)
+				}
+				if n, e := d.Read(buf); n <= 0 {
+					t.Fatal(n, e)
+				}
+				if err := d.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !bytes.Equal(before, decode()) { // also verifies the stream after seeking
 				t.Fatal("decoded audio changed")
+			}
+			r, err = Restore(receipt)
+			if err != nil || r.Revision != receipt.BeforeRevision || !r.HasCover || r.Tags.First("LYRICS:TRANSLATION") != translation {
+				t.Fatalf("restore %s: %v", tc.ext, err)
 			}
 		})
 	}

@@ -40,7 +40,7 @@ func TestBatchWriteAndReceipts(t *testing.T) {
 	})
 	ids := a.ids.Peek().All()
 	slices.Reverse(ids)
-	work := job{batchPanel: batchPanel{ids: ids}, values: media.Tags{"ALBUM": {"Test Album"}}, backup: true}
+	work := job{batchPanel: batchPanel{targets: sliceSet(ids)}, values: media.Tags{"ALBUM": {"Test Album"}}, backup: true}
 	preview, err := a.makePlan(t.Context(), planOptions{mode: "批量编辑", ids: ids, batch: &work})
 	if err != nil {
 		t.Fatal(err)

@@ -92,18 +92,30 @@ func (v Routes) pick(list []Candidate, scope string, opt Options, threshold int)
 	return chosen, ""
 }
 
-// RoutedPatch is used only after the user has explicitly requested separate
-// sources. Every contributing candidate must meet the normal safety gates.
+type RoutedProposal struct {
+	Patch         media.Patch
+	Note, Missing string
+	Approved      bool
+}
+
 func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result, scope string, opt Options, threshold int, emptyOnly bool) (media.Patch, string, error) {
+	p, e := c.ProposeRouted(ctx, r, results, scope, opt, threshold, emptyOnly)
+	return p.Patch, p.Note, e
+}
+
+// ProposeRouted is used only after the user has explicitly requested separate
+// sources. Every contributing candidate must meet the normal safety gates.
+func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Result, scope string, opt Options, threshold int, emptyOnly bool) (RoutedProposal, error) {
+	var missing []string
 	out := media.Patch{Tags: media.Tags{}}
 	picks, reason := opt.Routes.pick(results.List, scope, opt, threshold)
 	if reason != "" {
-		return out, reason, nil
+		return RoutedProposal{Note: reason}, nil
 	}
 	if emptyOnly && r.HasCover {
 		delete(picks, OnlyCover)
 	}
-	if emptyOnly && scope == OnlyLyrics && r.HasLyrics {
+	if emptyOnly && Covered(OnlyLyrics, r) {
 		delete(picks, OnlyLyrics)
 	}
 	// Resolving cover art already loads the recording's album metadata.
@@ -125,18 +137,33 @@ func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result
 	}
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
-		return out, "", err
+		return RoutedProposal{}, err
 	}
 	if shared {
 		resultsByKind[OnlyTags] = &Resolved{Candidate: resultsByKind[OnlyCover].Candidate}
 	}
 	var notes []string
 	for _, kind := range kinds {
-		d := resultsByKind[kind]
-		if d == nil {
+		if emptyOnly && Covered(kind, r) {
 			continue
 		}
-		x := picks[kind]
+		result, ok := resultsByKind[kind]
+		if !ok {
+			if m := (Resolved{}).Missing(kind, r, emptyOnly); m != "" {
+				missing = append(missing, m)
+			}
+			continue
+		}
+		d := *result
+		if ctx.Err() != nil {
+			return RoutedProposal{}, ctx.Err()
+		}
+		if opt.Routes.source(kind) == "" {
+			d = c.Complete(ctx, d, results.List, kind, threshold, r, emptyOnly)
+		}
+		if m := d.Missing(kind, r, emptyOnly); m != "" && !(kind == OnlyLyrics && d.WordSource == AMLL && d.Candidate.WordLyrics != "") {
+			missing = append(missing, m)
+		}
 		p := d.ForTrack(kind, r, emptyOnly)
 		maps.Copy(out.Tags, p.Tags)
 		if p.ChangeCover {
@@ -144,8 +171,8 @@ func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result
 			out.ChangeCover = true
 		}
 		label := map[string]string{OnlyTags: "标签", OnlyLyrics: "歌词", OnlyCover: "封面"}[kind]
-		notes = append(notes, fmt.Sprintf("%s %s %d%%", label, x.Source, x.Score.Total))
+		notes = append(notes, fmt.Sprintf("%s %s %d%%", label, d.SourceLabel(), d.Candidate.Score.Total))
 		notes = append(notes, d.Problems...)
 	}
-	return out, strings.Join(notes, " · "), nil
+	return RoutedProposal{Patch: out, Note: strings.Join(notes, " · "), Missing: strings.Join(missing, "、"), Approved: true}, nil
 }

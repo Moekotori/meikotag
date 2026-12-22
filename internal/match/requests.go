@@ -2,6 +2,7 @@ package match
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"meikotag/internal/media"
@@ -29,7 +30,7 @@ func requestInterval(host string) time.Duration {
 
 // Only the head request on a host runs a timer. Never occupy an HTTP slot
 // while waiting for a provider's next start time.
-func (c *Client) admit(ctx context.Context, host string) error {
+func (c *Client) wait(ctx context.Context, host string) error {
 	c.mu.Lock()
 	lane := c.lanes[host]
 	if lane == nil {
@@ -68,19 +69,15 @@ func (c *Client) admit(ctx context.Context, host string) error {
 		case <-time.After(delay):
 		}
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case c.slots <- struct{}{}:
-	}
-	if err := ctx.Err(); err != nil {
-		<-c.slots
-		return err
-	}
 	c.mu.Lock()
 	c.last[host] = time.Now()
 	c.mu.Unlock()
 	return nil
+}
+
+type bodyEntry struct {
+	expires time.Time
+	body    []byte
 }
 
 type requestKey struct {
@@ -105,6 +102,10 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, err
 			return nil, err
 		}
 		c.mu.Lock()
+		if entry, ok := c.bodies[key]; ok && time.Now().Before(entry.expires) {
+			c.mu.Unlock()
+			return entry.body, nil
+		}
 		call := c.pending[key]
 		if call == nil {
 			call = &pendingRead{done: make(chan struct{})}
@@ -113,6 +114,27 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, err
 			call.body, call.err = c.fetch(ctx, path, limit)
 			call.canceled = call.err != nil && ctx.Err() != nil
 			c.mu.Lock()
+			// The search result cache already holds parsed queries. Only retain
+			// small detail replies and artwork, with an aggregate bound.
+			if call.err == nil && len(call.body) > 0 && len(call.body) <= 1<<20 && (strings.Contains(path, "/api/song/")) {
+				if old, ok := c.bodies[key]; ok {
+					c.bodyBytes -= len(old.body)
+					delete(c.bodies, key)
+				}
+				for len(c.bodies) >= 48 || c.bodyBytes+len(call.body) > 3<<20 {
+					var oldest requestKey
+					var at time.Time
+					for k, v := range c.bodies {
+						if at.IsZero() || v.expires.Before(at) {
+							oldest, at = k, v.expires
+						}
+					}
+					c.bodyBytes -= len(c.bodies[oldest].body)
+					delete(c.bodies, oldest)
+				}
+				c.bodies[key] = bodyEntry{time.Now().Add(5 * time.Minute), call.body}
+				c.bodyBytes += len(call.body)
+			}
 			delete(c.pending, key)
 			close(call.done)
 			c.mu.Unlock()

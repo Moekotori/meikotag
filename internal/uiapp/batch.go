@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,10 +17,10 @@ import (
 )
 
 type batchPanel struct {
-	ids    []int64
-	scope  string
-	drafts bool
-	form   *batchForm
+	targets trackSet
+	scope   string
+	drafts  bool
+	form    *batchForm
 }
 type jobReport struct {
 	library.BatchStats
@@ -29,15 +28,15 @@ type jobReport struct {
 }
 
 func (a *App) batchEdit() {
-	ids := a.selectedIDs()
-	if len(ids) > 0 {
-		a.batch.Set(&batchPanel{ids: ids})
+	targets := a.selectedSet()
+	if targets.n > 0 {
+		a.batch.Set(&batchPanel{targets: targets})
 	}
 }
 func (a *App) batchMatch(scope string) {
-	ids := a.selectedIDs()
-	if len(ids) > 0 {
-		a.batch.Set(&batchPanel{ids: ids, scope: scope})
+	targets := a.selectedSet()
+	if targets.n > 0 {
+		a.batch.Set(&batchPanel{targets: targets, scope: scope})
 	}
 }
 func (a *App) saveAll() {
@@ -46,7 +45,7 @@ func (a *App) saveAll() {
 	}
 	ids := a.dirty.PeekKeys()
 	slices.Sort(ids)
-	a.batch.Set(&batchPanel{ids: ids, drafts: true})
+	a.batch.Set(&batchPanel{targets: sliceSet(ids), drafts: true})
 }
 
 type job struct {
@@ -54,7 +53,8 @@ type job struct {
 	hideEcho         bool
 	skipInstrumental bool
 	options          match.Options
-	renames          []library.RenamePlan
+	linked           []library.RenamePlan
+	renames          map[int64]library.RenamePlan
 	output           string
 	exportArt        bool
 	exportFormat     string
@@ -64,6 +64,12 @@ type job struct {
 	emptyOnly, backup bool
 	values            media.Tags
 	pending           map[int64]draft
+	parallel          int
+	force             bool
+	previous          library.BatchStats
+	retry             bool
+	item              library.WorkItem
+	reads, art        chan struct{}
 }
 
 func (j job) completes() bool {
@@ -79,7 +85,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 		heading = "批量补全"
 	}
 	dialogTitle("sliders-horizontal", heading, func() { a.batch.Set(nil) })
-	ui.Text("将处理 " + count(len(p.ids)) + " 首歌曲").Style(subhead)
+	ui.Text("将处理 " + count(p.targets.n) + " 首歌曲").Style(subhead)
 	fields := map[string]*ui.Signal[string]{}
 	c := &a.choices
 	startScope, startSource := p.scope, webSource
@@ -118,6 +124,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 		route[match.OnlyLyrics].Set("")
 	}
 	remember(a, route[match.OnlyLyrics], &c.Routes.Lyrics)
+	skipDone := ui.NewSignal(true)
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
 	} else if p.scope != "" {
@@ -180,6 +187,13 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				})
 			}
 			ui.Text(info).Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
+			if selected == webSource {
+				ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
+					ui.Checkbox(skipDone, "跳过已补全").Tooltip("同一来源和范围，文件未更改时跳过。取消勾选可重新匹配。")
+					ui.Spacer()
+					a.parallelPicker()
+				})
+			}
 		})
 		ui.Row().Style(s.Gap(24)).Children(func() {
 			ui.Checkbox(empty, "只填入空字段")
@@ -205,11 +219,11 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
 		if p.scope == "" && !p.drafts {
 			action("cloud-download", "批量补全…", ghost, func() {
-				a.batch.Set(&batchPanel{ids: p.ids, scope: match.All, form: captureBatch(fields, empty.Peek())})
+				a.batch.Set(&batchPanel{targets: p.targets, scope: match.All, form: captureBatch(fields, empty.Peek())})
 			}).Style(s.TextColor(blue))
 			ui.Spacer()
 		} else if p.form != nil {
-			action("arrow-left", "返回批量编辑", ghost, func() { a.batch.Set(&batchPanel{ids: p.ids, form: p.form}) }).Style(smallStyle)
+			action("arrow-left", "返回批量编辑", ghost, func() { a.batch.Set(&batchPanel{targets: p.targets, form: p.form}) }).Style(smallStyle)
 			ui.Spacer()
 		}
 		action("", "取消", button, func() { a.batch.Set(nil) })
@@ -217,7 +231,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			if !a.canWrite() {
 				return
 			}
-			work := job{hideEcho: a.hideEcho.Peek(), batchPanel: *p, threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
+			work := job{hideEcho: a.hideEcho.Peek(), batchPanel: *p, parallel: a.parallel.Peek(), force: !skipDone.Peek(), threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}}
 			work.scope = scope.Peek()
 			if work.scope == match.All || work.scope == match.OnlyLyrics {
 				work.skipInstrumental = skipInst.Peek()
@@ -240,11 +254,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				a.c.Toast("请填写需要修改的字段")
 				return
 			}
-			for id, d := range a.drafts {
-				// History publishes immutable drafts. Share their string
-				// slices and image data with this job's own map.
-				work.pending[id] = d
-			}
+
 			a.batch.Set(nil)
 			if preview {
 				if p.scope == "" && !p.drafts {
@@ -259,131 +269,20 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 		action("table-2", "预览差异", primary, func() { submit(true) })
 	})
 }
-func (a *App) runJob(work job) {
-	if work.completes() {
-		work.folders = &media.RhythmFolders{}
-	}
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.jobCancel = func() {
-		cancel()
-		a.status.Set("正在停止，等待当前文件处理完毕…")
-	}
-	a.writing.Set(true)
-	phase := "正在处理"
-	if len(work.renames) > 0 {
-		a.status.Set("正在核对并重命名音频、外置歌词和播放列表…")
-	} else if work.networkMatch() {
-		phase = "联网匹配"
-		a.status.Set("联网匹配 0 / " + count(len(work.ids)))
-	} else if work.output != "" {
-		phase = "正在导出"
-		a.status.Set("准备导出…")
-	} else {
-		a.status.Set("准备写入…")
-	}
-	a.player.reset()
-	go func() {
-		defer cancel()
-		report := jobReport{BatchStats: library.BatchStats{Started: time.Now().UnixNano(), Total: len(work.ids)}}
-		var saved []int64
-		items := make([]library.Outcome, 0, 128)
-		flush := func() bool {
-			err := a.db.SaveOutcomes(a.ctx, report.BatchStats, items)
-			items = items[:0]
-			if err != nil {
-				report.Issue = "结果未能完整记录，已停止后续处理 · " + err.Error()
-				return false
-			}
-			return true
-		}
-		type outcome struct {
-			note  string
-			wrote bool
-			err   error
-		}
-		collect := func(i int, r outcome) bool {
-			id := work.ids[i]
-			result, wrote, err := r.note, r.wrote, r.err
-			if !wrote && len(work.renames) == 0 && errors.Is(err, context.Canceled) {
-				return false
-			}
-			if wrote && work.output == "" {
-				saved = append(saved, id)
-			}
-			item := library.Outcome{ID: id, Note: result}
-			switch {
-			case err != nil:
-				report.Failed++
-				item.State = library.Failed
-				item.Note = err.Error()
-				if result != "" {
-					item.Note = result + " · " + item.Note
-				}
-			case !wrote:
-				report.Skipped++
-				item.State = library.Skipped
-			default:
-				report.Written++
-				item.State = library.Written
-			}
-			report.Done++
-			if report.Issue == "" {
-				items = append(items, item)
-				if len(items) == cap(items) && !flush() {
-					return false
-				}
-			}
-			return report.Issue == ""
-		}
-		if len(work.renames) > 0 {
-			err := a.db.RenameBatch(ctx, work.renames)
-			// The transaction is already complete. Even a late cancel must
-			// not leave committed files out of history or the report.
-			for i, p := range work.renames {
-				var note string
-				if err == nil {
-					note = fmt.Sprintf("%s · 外置歌词 %d 份 · 播放列表 %d 份", p.To, len(p.Lyrics), len(p.Playlists))
-					if p.Warning != "" {
-						note += " · " + p.Warning
-					}
-				}
-				collect(i, outcome{note, err == nil, err})
-			}
-		} else {
-			progress := a.trackProgress(ctx, phase, len(work.ids), work.output == "")
-			runTracks(ctx, len(work.ids), work.workers(), func(ctx context.Context, i int) outcome {
-				t, err := a.db.Track(work.ids[i])
-				if err != nil {
-					progress(false)
-					return outcome{err: err}
-				}
-				note, wrote, err := a.process(ctx, t, work)
-				progress(wrote && err == nil)
-				return outcome{note, wrote, err}
-			}, collect)
-		}
-		if len(items) > 0 && report.Issue == "" {
-			flush()
-		}
-		a.c.Post(func() {
-			a.jobCancel = nil
-			a.writing.Set(false)
-			a.status.Set("")
-			a.forgetHistory(saved)
-			for _, id := range saved {
-				delete(a.drafts, id)
-				a.dirty.Delete(id)
-			}
-			a.clearChecks()
-			if a.active.Peek() != 0 {
-				a.load(a.active.Peek())
-			}
-			a.refresh(0, false)
-			a.report.Set(&report)
-		})
-	}()
-}
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
+	if j.renames != nil {
+		if j.item.HasDraft {
+			return "已有未保存的草稿", false, nil
+		}
+		p, ok := j.renames[t.ID]
+		if !ok {
+			return "", false, errors.New("缺少重命名预览")
+		}
+		if err := a.db.Rename(ctx, p); err != nil {
+			return "", false, err
+		}
+		return p.To, true, nil
+	}
 	if j.output != "" {
 		r, err := media.Read(t.Path)
 		if err != nil {
@@ -395,12 +294,9 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 		return strings.Join(names, "、"), len(names) > 0, err
 	}
-	_, ok := j.pending[t.ID]
-	if !j.drafts && ok {
-		return "已有未保存的草稿", false, nil
-	}
-	if j.drafts && !ok {
-		return "没有草稿", false, nil
+	r, skipped, err := j.readFile(ctx, t)
+	if err != nil || skipped != "" {
+		return skipped, false, err
 	}
 	if j.completes() {
 		if err := a.db.CheckCompletion(ctx, t, j.folders); errors.Is(err, media.ErrRhythmGame) {
@@ -409,20 +305,20 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 			return "", false, err
 		}
 	}
-	r, err := media.Read(t.Path)
+	choice, err := a.propose(ctx, r, j)
 	if err != nil {
-		return "", false, err
+		return choice.note, false, err
 	}
-	r.ID = t.ID
-	if t.Modified >= 0 && r.Stamp != t.Stamp && !ok {
-		return "", false, media.ErrChanged
-	}
-	patch, note, err := a.batchPatch(ctx, r, j)
-	if err != nil {
-		return note, false, err
+	patch, note, partial := choice.patch, choice.note, choice.partial
+	profile := choice.profile(j)
+	if patch.Empty() && !choice.matched && partial == "" {
+		return note, false, nil
 	}
 	if patch.Empty() {
-		return "无可写差异 " + note, false, nil
+		if partial != "" {
+			return note, false, fmt.Errorf("缺少%s，可重试", partial)
+		}
+		return "无可写差异 " + note, false, a.db.MarkFilled(ctx, r, profile)
 	}
 	if j.completes() {
 		err = a.db.CheckCompletion(ctx, t, j.folders)
@@ -435,19 +331,51 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if err != nil {
 		return note, false, err
 	}
-	after, rec, err := media.Save(ctx, r, patch, j.backup)
+	after, rec, err := media.SaveGuarded(ctx, r, patch, j.backup, func() error {
+		if j.completes() {
+			return a.db.CheckCompletion(ctx, t, nil)
+		}
+		return a.db.CheckEcho(ctx, t.ID, t.Path)
+	})
 	if err != nil {
 		return note, false, err
 	}
-	if err = a.db.RecordSave(after.Summary, rec); err != nil {
+	if err = a.db.RecordFill(after, rec, profile); err != nil {
 		return note, true, fmt.Errorf("写入成功，但索引更新失败 · %w", err)
+	}
+	if partial != "" {
+		return note, true, fmt.Errorf("已写入可用内容，缺少%s，可重试", partial)
 	}
 	return note, true, nil
 }
+
+type proposal struct {
+	patch                          media.Patch
+	note, partial, approvedProfile string
+	matched                        bool
+}
+
+func (p proposal) profile(j job) string {
+	if j.drafts {
+		return p.approvedProfile
+	}
+	if p.matched && p.partial == "" {
+		return j.profile()
+	}
+	return ""
+}
+
 func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
+	choice, e := a.propose(ctx, r, j)
+	if choice.partial != "" {
+		choice.note += " · 缺少" + choice.partial
+	}
+	return choice.patch, choice.note, e
+}
+func (a *App) propose(ctx context.Context, r media.Record, j job) (proposal, error) {
 	if !j.drafts && j.skipInstrumental && match.Instrumental(r.DisplayTitle()) {
 		if j.scope == match.OnlyLyrics {
-			return media.Patch{}, "已跳过伴奏歌词", nil
+			return proposal{note: "已跳过伴奏歌词"}, nil
 		}
 		if j.scope == match.All {
 			j.scope = match.TagsAndCover
@@ -455,42 +383,57 @@ func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patc
 			if j.source == echoSource {
 				j.scope = match.OnlyTags
 			}
-			patch, note, err := a.requestedPatch(ctx, r, j)
-			for k := range patch.Tags {
+			choice, err := a.requestedPatch(ctx, r, j)
+			for k := range choice.patch.Tags {
 				if media.IsLyrics(k) {
-					delete(patch.Tags, k)
+					delete(choice.patch.Tags, k)
 				}
 			}
-			if note != "" {
-				note += "  · "
+			if choice.note != "" {
+				choice.note += "  · "
 			}
-			return patch, note + "已跳过伴奏歌词", err
+			choice.note += "已跳过伴奏歌词"
+			return choice, err
 		}
 	}
 	return a.requestedPatch(ctx, r, j)
 }
-func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
-	var patch media.Patch
-	note := ""
+func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (proposal, error) {
+	if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
+		var release func()
+		ctx, release = match.WithArtLimit(ctx, j.art)
+		defer release()
+	}
 	var err error
+	var patch media.Patch
+	note, partial := "", ""
 	switch {
 	case j.drafts:
-		pending := j.pending[r.ID]
-		if r.Stamp != pending.stamp {
-			return patch, "", media.ErrChanged
+		pending, ok := j.pending[r.ID]
+		if !ok || pending.onDisk {
+			pending, err = a.readDraft(ctx, r.ID)
+			if err != nil {
+				return proposal{}, err
+			}
 		}
-		patch = pending.patch
+		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
+			return proposal{}, media.ErrChanged
+		}
+		return proposal{patch: pending.patch, matched: true, approvedProfile: pending.filled}, nil
 	case j.source == fileSource || j.source == echoSource:
 		patch, note, err = a.offlinePatch(ctx, r, j)
 		if err != nil {
-			return patch, "", err
+			return proposal{}, err
 		}
 		if patch.Empty() {
-			return patch, note + " · 未写入", nil
+			return proposal{note: note + " · 未写入"}, nil
 		}
 	case j.scope != "":
-		if j.emptyOnly && (j.scope == match.OnlyLyrics && r.HasLyrics || j.scope == match.OnlyCover && r.HasCover) {
-			return patch, "已有内容", nil
+		if r.Format == media.SACD {
+			return proposal{note: "整碟镜像不自动匹配单曲"}, nil
+		}
+		if j.emptyOnly && match.Covered(j.scope, r) {
+			return proposal{note: "已有内容"}, nil
 		}
 		var fallback media.Tags
 		if !j.hideEcho && (r.Title == "" || r.Artist == "") {
@@ -498,32 +441,38 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (media.
 				fallback = info[0].Tags
 			}
 		}
-		result := a.online.SearchWith(ctx, matchQuery(r, fallback), j.scope, j.options, nil, nil)
+		ctx = match.WithOptions(ctx, j.options)
+		result := a.online.SearchBatch(ctx, matchQuery(r, fallback), j.scope, j.threshold)
 		if ctx.Err() != nil {
-			return patch, "", ctx.Err()
+			return proposal{}, ctx.Err()
 		}
 		if len(result.List) == 0 && len(result.Problems) > 0 {
-			return patch, "", errors.New(strings.Join(result.Problems, " / "))
+			return proposal{}, errors.New(strings.Join(result.Problems, " / "))
 		}
 		if j.options.Routes != (match.Routes{}) {
-			return a.online.RoutedPatch(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
+			routed, err := a.online.ProposeRouted(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
+			return proposal{patch: routed.Patch, note: routed.Note, partial: routed.Missing, matched: routed.Approved}, err
 		}
-		winner, reason := match.Automatic(result.List, j.threshold, j.scope == match.OnlyLyrics)
+		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
 		if reason != "" {
 			if len(result.List) > 0 {
 				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
 			}
-			return patch, reason, nil
+			return proposal{note: reason}, nil
 		}
-		j.options.SkipCover = j.emptyOnly && r.HasCover
-		d := a.online.ResolveWith(ctx, winner, j.scope, j.options)
+		winner := d.Candidate
 		if ctx.Err() != nil {
-			return patch, "", ctx.Err()
+			return proposal{}, ctx.Err()
 		}
 		patch = d.ForTrack(j.scope, r, j.emptyOnly)
-		note = winner.Source + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		note = d.SourceLabel() + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		partial = d.Missing(j.scope, r, j.emptyOnly)
+
 		if len(d.Problems) > 0 {
 			note += " · " + strings.Join(d.Problems, " / ")
+			if patch.Empty() {
+				return proposal{note: note}, errors.New("来源未能返回所需内容")
+			}
 		}
 	default:
 		patch.Tags = media.Tags{}
@@ -534,6 +483,50 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (media.
 			patch.Tags[k] = values
 		}
 	}
+	return proposal{patch: patch, note: note, partial: partial, matched: true}, nil
+}
 
-	return patch, note, nil
+// Shared by preview and direct application. Do all cheap skips before reading
+// any audio or talking to a provider. Recheck the metadata on a token miss.
+func (j job) readFile(ctx context.Context, t media.Summary) (r media.Record, note string, err error) {
+	if t.ID == 0 {
+		return r, "已移出曲库", nil
+	}
+	_, present := j.pending[t.ID]
+	present = present || j.item.HasDraft
+	if !j.drafts && present {
+		return r, "已有未保存的草稿", nil
+	}
+	if j.drafts && !present {
+		return r, "没有草稿", nil
+	}
+	const unchanged = "已补全 · 文件未变"
+	w := j.item
+	if w.Revision != "" && w.Size == t.Size && w.Modified == t.Modified && media.SameToken(t.Path, w.Token) {
+		return r, unchanged, nil
+	}
+	if j.reads != nil {
+		select {
+		case j.reads <- struct{}{}:
+			defer func() { <-j.reads }()
+		case <-ctx.Done():
+			return r, "", ctx.Err()
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return r, "", err
+	}
+	r, err = media.Read(t.Path)
+	if err != nil {
+		return media.Record{}, "", err
+	}
+	r.ID = t.ID
+	if w.Revision != "" && w.Revision == r.Revision && w.Size == r.Size && w.Modified == r.Modified {
+		return media.Record{}, unchanged, nil
+	}
+	if t.Modified >= 0 && r.Stamp != t.Stamp && !present {
+		return media.Record{}, "", media.ErrChanged
+	}
+	r.CompactArtwork()
+	return r, "", ctx.Err()
 }

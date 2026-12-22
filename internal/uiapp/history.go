@@ -20,7 +20,10 @@ type draftStep struct {
 }
 
 func sameDraft(x, y draft) bool {
-	return x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && x.patch.Pictures.Equal(y.patch.Pictures) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
+	if x.onDisk && y.onDisk {
+		return true
+	}
+	return x.filled == y.filled && x.revision == y.revision && x.onDisk == y.onDisk && x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && x.patch.Pictures.Equal(y.patch.Pictures) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
 }
 func (a *App) setDrafts(next changeset) {
 	for id, d := range next {
@@ -28,10 +31,12 @@ func (a *App) setDrafts(next changeset) {
 			delete(a.drafts, id)
 			a.dirty.Delete(id)
 		} else {
+			d.onDisk = false
 			a.drafts[id] = d
 			a.dirty.Add(id)
 		}
 	}
+	a.rememberDrafts(next)
 }
 
 // Typing creates a private, single-track step. While that step is open
@@ -144,15 +149,16 @@ func (a *App) refreshDrafts(changes changeset) {
 		a.epoch.Update(inc)
 	}
 }
-func (a *App) changed(e *editor) { a.publishEditor(e, "") }
-func (a *App) publishEditor(e *editor, key string) {
+func (a *App) changed(e *editor)                   { a.publishEditor(e, "") }
+func (a *App) publishEditor(e *editor, key string) { a.publishProfile(e, key, "") }
+func (a *App) publishProfile(e *editor, key, profile string) {
 	id := e.record.ID
-	stamp := e.record.Stamp
+	stamp, revision := e.record.Stamp, e.record.Revision
 	if e.stale {
-		stamp = a.drafts[id].stamp
+		stamp, revision = a.drafts[id].stamp, a.drafts[id].revision
 	}
 	prev := a.drafts[id]
-	next := draft{stamp: stamp, patch: e.patch, lyricsKnown: true}
+	next := draft{stamp: stamp, revision: revision, filled: profile, patch: e.patch, lyricsKnown: true}
 	if key != "" && prev.lyricsKnown && prev.stamp == stamp {
 		// Only this field changed. Reuse the other frozen value slices,
 		// never the editor's writable slices or a mutable history map.
@@ -212,5 +218,20 @@ func patchOn(r media.Record, existing, add media.Patch) draft {
 	if add.ChangeCover {
 		e.changeArtwork(add)
 	}
-	return draft{stamp: r.Stamp, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}
+	return draft{stamp: r.Stamp, revision: r.Revision, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}
+}
+func (a *App) pruneSaved(ids *selection) {
+	prune := func(steps []draftStep) []draftStep {
+		return slices.DeleteFunc(steps, func(x draftStep) bool {
+			for id := range x.before {
+				if ids.PeekHas(id) {
+					delete(x.before, id)
+					delete(x.after, id)
+				}
+			}
+			return len(x.before) == 0
+		})
+	}
+	a.past = prune(a.past)
+	a.future = prune(a.future)
 }

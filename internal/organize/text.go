@@ -5,13 +5,13 @@ package organize
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
@@ -58,12 +58,12 @@ func field(v string) string {
 }
 
 var (
-	discLine  = regexp.MustCompile("(?i)^\\s*(?:cd|disc|disk|碟)\\s*[-.:：#]?\\s*([0-9]{1,3})(?:$|\\s+.*$)")
-	numbered  = regexp.MustCompile("(?i)^(?:tr(?:ack)?\\.?\\s*)?([0-9]{1,3})(?:[.．、:：)）_-]\\s*|\\s+|$)(.*)$")
-	dash      = regexp.MustCompile("\\s+[-–—－]\\s+")
-	spaceCols = regexp.MustCompile("[ \\x{00a0}　]{2,}")
-	clockTail = regexp.MustCompile("(?:^|[\\s　]+|[（(\\[])(?:([0-9]{1,2})[:：])?([0-9]{1,3})[:：]([0-5][0-9])[）)\\]]?$")
-	tableRule = regexp.MustCompile("^[-: |\\t]+$")
+	discLine  = lazyregexp.New("(?i)^\\s*(?:cd|disc|disk|碟)\\s*[-.:：#]?\\s*([0-9]{1,3})(?:$|\\s+.*$)")
+	numbered  = lazyregexp.New("(?i)^(?:tr(?:ack)?\\.?\\s*)?([0-9]{1,3})(?:[.．、:：)）_-]\\s*|\\s+|$)(.*)$")
+	dash      = lazyregexp.New("\\s+[-–—－]\\s+")
+	spaceCols = lazyregexp.New("[ \\x{00a0}　]{2,}")
+	clockTail = lazyregexp.New("(?:^|[\\s　]+|[（(\\[])(?:([0-9]{1,2})[:：])?([0-9]{1,3})[:：]([0-5][0-9])[）)\\]]?$")
+	tableRule = lazyregexp.New("^[-: |\\t]+$")
 )
 
 func duration(s string) (string, int64) {

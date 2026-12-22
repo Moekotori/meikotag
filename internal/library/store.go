@@ -1,5 +1,5 @@
-// Package library holds only searchable summaries. Audio, covers and lyrics
-// never enter SQLite. Readers use separate connections from the WAL writer.
+// Package library indexes searchable summaries. Explicit local edits are
+// journaled separately. Readers use separate connections from the WAL writer.
 package library
 
 import (
@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"iter"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +33,7 @@ type Query struct {
 	Text, Filter, Sort string
 	Desc               bool
 }
-type Counts struct{ All, Missing, Lyrics, Cover int }
+type Counts struct{ All, Missing, Lyrics, Cover, Lost int }
 type Results struct {
 	IDs          Order
 	Counts       Counts
@@ -47,7 +49,7 @@ CREATE TABLE IF NOT EXISTS tracks(
  format TEXT NOT NULL, ms INTEGER NOT NULL,
  lyrics INTEGER NOT NULL, cover INTEGER NOT NULL,
  rate INTEGER DEFAULT 0, bits INTEGER DEFAULT 0, kbps INTEGER DEFAULT 0,
- echo_title TEXT NOT NULL DEFAULT '',
+ echo_title TEXT NOT NULL DEFAULT '',file_key BLOB,
  missing INTEGER GENERATED ALWAYS AS (title='' OR artist='' OR album='') VIRTUAL);
 CREATE INDEX IF NOT EXISTS by_artist ON tracks(artist COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS by_album ON tracks(album COLLATE NOCASE);
@@ -67,7 +69,9 @@ END;
 CREATE TRIGGER IF NOT EXISTS totals_u AFTER UPDATE ON tracks BEGIN
  UPDATE totals SET tags=tags+new.missing-old.missing,lyrics=lyrics+old.lyrics-new.lyrics,cover=cover+old.cover-new.cover WHERE single=1;
 END;
+CREATE TABLE IF NOT EXISTS unavailable(track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS history(path TEXT PRIMARY KEY, backup TEXT, before_size INTEGER, before_mod INTEGER, after_size INTEGER, after_mod INTEGER);
+CREATE TABLE IF NOT EXISTS history_versions(path TEXT PRIMARY KEY REFERENCES history(path) ON DELETE CASCADE,old TEXT NOT NULL, new TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS echo_links(track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
  source TEXT NOT NULL,echo_id TEXT NOT NULL,raw_path TEXT NOT NULL,batch TEXT NOT NULL,PRIMARY KEY(track_id,source)) WITHOUT ROWID;
@@ -164,7 +168,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(3)
 	store := &Store{db: db}
 	fail := func(e error) (*Store, error) { db.Close(); return nil, e }
-	if _, err = db.Exec("BEGIN;" + schema + reportSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
+	if _, err = db.Exec("BEGIN;" + schema + reportSchema + queueSchema + draftSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
 		return fail(err)
 	}
 	var haveFTS, n int
@@ -185,6 +189,17 @@ func Open(path string) (*Store, error) {
 		}
 	}
 	if _, err = db.Exec("CREATE INDEX IF NOT EXISTS by_display_title ON tracks(" + titleOrder + ")"); err != nil {
+		return fail(err)
+	}
+	if err = db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name='file_key'").Scan(&n); err != nil {
+		return fail(err)
+	}
+	if n == 0 {
+		if _, err = db.Exec("ALTER TABLE tracks ADD COLUMN file_key BLOB"); err != nil {
+			return fail(err)
+		}
+	}
+	if _, err = db.Exec("CREATE INDEX IF NOT EXISTS track_file_key ON tracks(file_key) WHERE file_key IS NOT NULL"); err != nil {
 		return fail(err)
 	}
 	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='names'").Scan(&n); err != nil {
@@ -279,10 +294,10 @@ func document(t media.Summary) string {
 
 const titleOrder = `coalesce(nullif(title,''),echo_title) COLLATE NOCASE`
 const cols = `id,path,size,modified,title,artist,album,format,ms,lyrics,cover,rate,bits,kbps,echo_title`
-const put = `INSERT INTO tracks(path,size,modified,title,artist,album,format,ms,lyrics,cover,rate,bits,kbps,echo_title)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,
+const put = `INSERT INTO tracks(path,size,modified,title,artist,album,format,ms,lyrics,cover,rate,bits,kbps,echo_title,file_key)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET size=excluded.size,modified=excluded.modified,
  title=excluded.title,artist=excluded.artist,album=excluded.album,format=excluded.format,
- ms=excluded.ms,lyrics=excluded.lyrics,cover=excluded.cover,rate=excluded.rate,bits=excluded.bits,kbps=excluded.kbps`
+ ms=excluded.ms,lyrics=excluded.lyrics,cover=excluded.cover,rate=excluded.rate,bits=excluded.bits,kbps=excluded.kbps,file_key=excluded.file_key`
 
 func (s *Store) Put(tracks []media.Summary) error { return s.put(tracks, nil, nil, "") }
 
@@ -296,8 +311,8 @@ func (s *Store) UpdateProbe(ctx context.Context, old, t media.Summary) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE tracks SET size=?,modified=?,title=?,artist=?,album=?,format=?,ms=?,lyrics=?,cover=?,rate=?,bits=?,kbps=?
-	 WHERE id=? AND path=? AND size=? AND modified=?`, t.Size, t.Modified, t.Title, t.Artist, t.Album, t.Format, t.Millis, t.HasLyrics, t.HasCover, t.Rate, t.Bits, t.Kbps, old.ID, old.Path, old.Size, old.Modified)
+	res, err := tx.ExecContext(ctx, `UPDATE tracks SET size=?,modified=?,title=?,artist=?,album=?,format=?,ms=?,lyrics=?,cover=?,rate=?,bits=?,kbps=?,file_key=?
+	 WHERE id=? AND path=? AND size=? AND modified=?`, t.Size, t.Modified, t.Title, t.Artist, t.Album, t.Format, t.Millis, t.HasLyrics, t.HasCover, t.Rate, t.Bits, t.Kbps, fileKeyArg(t.FileKey), old.ID, old.Path, old.Size, old.Modified)
 	if err != nil {
 		return err
 	}
@@ -315,7 +330,7 @@ func (s *Store) UpdateProbe(ctx context.Context, old, t media.Summary) error {
 func (s *Store) RecordSave(t media.Summary, receipt media.Receipt) error {
 	return s.put([]media.Summary{t}, &receipt, nil, "")
 }
-func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string) error {
+func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string, completed ...Completion) error {
 	if len(tracks) == 0 {
 		return nil
 	}
@@ -329,7 +344,8 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 	q := put
 	var link, existing *sql.Stmt
 	if refs != nil {
-		q += `,echo_title=excluded.echo_title WHERE tracks.modified<0 AND (tracks.modified<>excluded.modified OR tracks.echo_title<>excluded.echo_title)`
+		q += `,echo_title=excluded.echo_title WHERE tracks.modified<0 AND (tracks.modified,tracks.size,tracks.echo_title,tracks.title,tracks.artist,tracks.album,tracks.ms,tracks.lyrics,tracks.cover,tracks.rate,tracks.bits,tracks.kbps,tracks.format)
+            IS NOT (excluded.modified,excluded.size,excluded.echo_title,excluded.title,excluded.artist,excluded.album,excluded.ms,excluded.lyrics,excluded.cover,excluded.rate,excluded.bits,excluded.kbps,excluded.format)`
 		link, err = tx.Prepare("INSERT OR REPLACE INTO echo_links(track_id,source,echo_id,raw_path,batch) VALUES(?,?,?,?,?)")
 		if err != nil {
 			return err
@@ -356,7 +372,7 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 	}
 	for i := range tracks {
 		t := &tracks[i]
-		err = stmt.QueryRow(t.Path, t.Size, t.Modified, t.Title, t.Artist, t.Album, t.Format, t.Millis, t.HasLyrics, t.HasCover, t.Rate, t.Bits, t.Kbps, t.LibraryTitle).Scan(&t.ID, &t.LibraryTitle)
+		err = stmt.QueryRow(t.Path, t.Size, t.Modified, t.Title, t.Artist, t.Album, t.Format, t.Millis, t.HasLyrics, t.HasCover, t.Rate, t.Bits, t.Kbps, t.LibraryTitle, fileKeyArg(t.FileKey)).Scan(&t.ID, &t.LibraryTitle)
 		changed := err == nil
 		indexed := t
 		if refs != nil && errors.Is(err, sql.ErrNoRows) {
@@ -386,12 +402,23 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 		}
 	}
 	if receipt != nil {
+		if _, err = tx.Exec("DELETE FROM drafts WHERE track_id=?", tracks[0].ID); err != nil {
+			return err
+		}
 		if receipt.Backup == "" {
 			_, err = tx.Exec("DELETE FROM history WHERE path=?", tracks[0].Path)
 		} else {
 			_, err = tx.Exec("INSERT OR REPLACE INTO history VALUES(?,?,?,?,?,?)", receipt.Path, receipt.Backup, receipt.Before.Size, receipt.Before.Modified, receipt.After.Size, receipt.After.Modified)
+			if err == nil {
+				_, err = tx.Exec("INSERT OR REPLACE INTO history_versions VALUES(?,?,?)", receipt.Path, receipt.BeforeRevision, receipt.AfterRevision)
+			}
 		}
 		if err != nil {
+			return err
+		}
+	}
+	for _, c := range completed {
+		if err := recordCompletion(tx, tracks[0], c); err != nil {
 			return err
 		}
 	}
@@ -403,13 +430,16 @@ func (s *Store) Receipt(path string) (out media.Receipt, ok bool) {
 }
 func (s *Store) readReceipt(ctx context.Context, path string) (out media.Receipt, err error) {
 	out.Path = path
-	err = s.db.QueryRowContext(ctx, "SELECT backup,before_size,before_mod,after_size,after_mod FROM history WHERE path=?", path).Scan(&out.Backup, &out.Before.Size, &out.Before.Modified, &out.After.Size, &out.After.Modified)
+	err = s.db.QueryRowContext(ctx, "SELECT backup,before_size,before_mod,after_size,after_mod,coalesce(v.old,''),coalesce(v.new,'') FROM history h LEFT JOIN history_versions v ON v.path=h.path WHERE h.path=?", path).Scan(&out.Backup, &out.Before.Size, &out.Before.Modified, &out.After.Size, &out.After.Modified, &out.BeforeRevision, &out.AfterRevision)
 	return out, err
 }
 func (s *Store) Remove(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	return s.RemoveSet(ctx, slices.Values(ids))
+}
+func (s *Store) RemoveSet(ctx context.Context, ids iter.Seq[int64]) error {
 	s.write.Lock()
 	defer s.write.Unlock()
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -417,13 +447,11 @@ func (s *Store) Remove(ctx context.Context, ids []int64) error {
 		return e
 	}
 	defer tx.Rollback()
-	for len(ids) > 0 {
+	for chunk := range blocks(ids, 512) {
 		if e = ctx.Err(); e != nil {
 			return e
 		}
-		n := min(len(ids), 512)
-		clause := idSet(ids[:n])
-		ids = ids[n:]
+		clause := idSet(chunk)
 		if s.fts {
 			if _, e = tx.Exec("DELETE FROM names WHERE rowid IN " + clause); e != nil {
 				return e
@@ -436,10 +464,10 @@ func (s *Store) Remove(ctx context.Context, ids []int64) error {
 	return tx.Commit()
 }
 
-const statsQuery = `SELECT n,tags,lyrics,cover,EXISTS(SELECT 1 FROM tracks WHERE modified<0) FROM totals WHERE single=1`
+const statsQuery = `SELECT n,tags,lyrics,cover,(SELECT count(*) FROM unavailable),EXISTS(SELECT 1 FROM tracks WHERE modified<0) FROM totals WHERE single=1`
 
 func (s *Store) Statistics(ctx context.Context) (c Counts, snapshots bool, err error) {
-	err = s.db.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &snapshots)
+	err = s.db.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &snapshots)
 	return
 }
 func (s *Store) Query(ctx context.Context, q Query) (Results, error) {
@@ -455,7 +483,7 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 	}
 	defer tx.Rollback()
 	c := &out.Counts
-	if e = tx.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &out.HasSnapshots); e != nil {
+	if e = tx.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &out.HasSnapshots); e != nil {
 		return out, e
 	}
 	if c.All == 0 {
@@ -499,6 +527,9 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 			}
 		}
 		clauses = append(clauses, "id IN (SELECT track_id FROM echo_links WHERE batch=(SELECT v FROM prefs WHERE k='echoBatch'))")
+	case "lost":
+		capacity = c.Lost
+		clauses = append(clauses, "id IN (SELECT track_id FROM unavailable)")
 	case "lyrics":
 		capacity = c.Lyrics
 		clauses = append(clauses, "lyrics=0")

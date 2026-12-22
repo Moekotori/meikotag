@@ -3,15 +3,16 @@ package lyrics
 import (
 	"cmp"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
 var (
-	labRow     = regexp.MustCompile(`(?m)^(\d{1,7}(?:\.\d{1,9})?)[ \t]+(\d{1,7}(?:\.\d{1,9})?)[ \t]+([^\r\n]+)`)
-	subBreak   = regexp.MustCompile(`(?i)\[br\]`)
-	assKaraoke = regexp.MustCompile(`\\(?:kf|ko|K|k)\s*(\d{1,8})`)
+	labRow     = lazyregexp.New(`(?m)^(\d{1,7}(?:\.\d{1,9})?)[ \t]+(\d{1,7}(?:\.\d{1,9})?)[ \t]+([^\r\n]+)`)
+	subBreak   = lazyregexp.New(`(?i)\[br\]`)
+	assKaraoke = lazyregexp.New(`\\(?:kf|ko|K|k)\s*(\d{1,8})`)
 	assEscapes = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, "\u00a0")
 )
 

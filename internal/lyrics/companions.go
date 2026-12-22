@@ -4,29 +4,30 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"meikotag/internal/lazyregexp"
 )
 
 // The text is always the editable source. Parsing builds a temporary timeline
 // for preview and ECHO export, without discarding the source's private fields.
 var (
-	kscRow       = regexp.MustCompile(`(?im)^\s*karaoke\.add\(\s*'([\d:.]+)'\s*,\s*'([\d:.]+)'\s*,\s*'((?:''|[^'])*)'\s*,\s*'([\d, ]+)'\s*\)`)
-	groupedChar  = regexp.MustCompile(`\[[^\[\]]+\]|.`)
-	role         = regexp.MustCompile(`(?m)^\[([0-8])\]`)
-	durationTag  = regexp.MustCompile(`<(\d{1,8})>`)
-	syllableMark = regexp.MustCompile(`\d\][^\r\n\[]+\[\d{1,4}:\d`)
-	shortPair    = regexp.MustCompile(`(?m)^\[(\d{1,8})\]\[(\d{1,8})\]`)
-	syncTag      = regexp.MustCompile(`(?i)<sync\b[^>]*\bstart\s*=\s*["']?(\d+)[^>]*>`)
-	sbvRow       = regexp.MustCompile(`(?m)^(\d{1,3}:\d\d:\d\d\.\d{1,3}),(\d{1,3}:\d\d:\d\d\.\d{1,3})[ \t]*$`)
-	subText      = regexp.MustCompile(`(?is)<(text|p)\b([^>]*)>(.*?)</(?:text|p)>`)
-	subAttr      = regexp.MustCompile(`(?i)\b(start|dur|t|d)=["']([\d.]+)["']`)
-	subWord      = regexp.MustCompile(`(?is)<s\b([^>]*)>(.*?)</s>`)
-	subHead      = regexp.MustCompile(`(?is)<(?:text|p)\b[^>]*>`)
-	rawBreak     = regexp.MustCompile(`(?i)<br\s*/?>`)
-	yamlNumber   = regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?(?:start_ms|end_ms):[ \t]*(\d+)`)
-	quickSection = regexp.MustCompile(`(?im)^\[(lyrics|translation|pronunciation):\s*format@([^\]\n,]+)[^\]\n]*\]`)
+	kscRow       = lazyregexp.New(`(?im)^\s*karaoke\.add\(\s*'([\d:.]+)'\s*,\s*'([\d:.]+)'\s*,\s*'((?:''|[^'])*)'\s*,\s*'([\d, ]+)'\s*\)`)
+	groupedChar  = lazyregexp.New(`\[[^\[\]]+\]|.`)
+	role         = lazyregexp.New(`(?m)^\[([0-8])\]`)
+	durationTag  = lazyregexp.New(`<(\d{1,8})>`)
+	syllableMark = lazyregexp.New(`\d\][^\r\n\[]+\[\d{1,4}:\d`)
+	shortPair    = lazyregexp.New(`(?m)^\[(\d{1,8})\]\[(\d{1,8})\]`)
+	syncTag      = lazyregexp.New(`(?i)<sync\b[^>]*\bstart\s*=\s*["']?(\d+)[^>]*>`)
+	sbvRow       = lazyregexp.New(`(?m)^(\d{1,3}:\d\d:\d\d\.\d{1,3}),(\d{1,3}:\d\d:\d\d\.\d{1,3})[ \t]*$`)
+	subText      = lazyregexp.New(`(?is)<(text|p)\b([^>]*)>(.*?)</(?:text|p)>`)
+	subAttr      = lazyregexp.New(`(?i)\b(start|dur|t|d)=["']([\d.]+)["']`)
+	subWord      = lazyregexp.New(`(?is)<s\b([^>]*)>(.*?)</s>`)
+	subHead      = lazyregexp.New(`(?is)<(?:text|p)\b[^>]*>`)
+	rawBreak     = lazyregexp.New(`(?i)<br\s*/?>`)
+	yamlNumber   = lazyregexp.New(`(?m)^[ \t]*(?:-[ \t]+)?(?:start_ms|end_ms):[ \t]*(\d+)`)
+	quickSection = lazyregexp.New(`(?im)^\[(lyrics|translation|pronunciation):\s*format@([^\]\n,]+)[^\]\n]*\]`)
 )
 
 func structuredKind(text string) string {
@@ -353,7 +354,7 @@ func shiftStructured(kind, text string, delta int64) (string, error) {
 	shift := func(ms int64) int64 { return max(0, ms+delta) }
 	ms := func(s string) string { return strconv.FormatInt(shift(number(s)), 10) }
 	secs := func(s string) string { return strconv.FormatFloat(float64(shift(parseClock(s)))/1000, 'f', -1, 64) }
-	pair := func(re *regexp.Regexp, raw string) string {
+	pair := func(re *lazyregexp.Pattern, raw string) string {
 		return re.ReplaceAllStringFunc(raw, func(s string) string {
 			m := re.FindStringSubmatchIndex(s)
 			edit := ms

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -52,7 +53,8 @@ func fieldValues(k, text string) []string {
 }
 func inc(n int) int { return n + 1 }
 
-func (a *App) apply(e *editor, p media.Patch) {
+func (a *App) apply(e *editor, p media.Patch) { a.applyProfile(e, p, "") }
+func (a *App) applyProfile(e *editor, p media.Patch, profile string) {
 	if a.current.Peek() != e || a.writing.Peek() {
 		return
 	}
@@ -71,7 +73,7 @@ func (a *App) apply(e *editor, p media.Patch) {
 		e.changeArtwork(p)
 		a.thumbs.showActive(e)
 	}
-	a.changed(e)
+	a.publishProfile(e, "", profile)
 	e.version.Update(inc)
 }
 func (a *App) readArt(e *editor, path string) {
@@ -141,8 +143,11 @@ func (a *App) reload() {
 	}
 	fn := func() {
 		a.forgetHistory([]int64{id})
-		delete(a.drafts, id)
-		a.dirty.Delete(id)
+		if _, dirty := a.drafts[id]; dirty {
+			delete(a.drafts, id)
+			a.dirty.Delete(id)
+			a.rememberDrafts(changeset{id: {}})
+		}
 		a.load(id)
 		a.afterRestore(id)
 	}
@@ -165,7 +170,7 @@ func (a *App) save() {
 		return
 	}
 	if e.stale {
-		a.notice(media.ErrChanged)
+		a.conflict.Set(e)
 		return
 	}
 	a.player.reset()
@@ -179,20 +184,26 @@ func (a *App) save() {
 	plain := a.filter.Peek() == "all" && a.search.Peek() == "" && !a.querying.Peek()
 	seq := a.querySeq
 	cover := e.cover.Peek()
+	filled := a.drafts[e.record.ID].filled
 	go func() {
 		defer cancel()
+		ctx, closeSession := library.EchoSession(ctx)
+		defer closeSession()
 		id := e.record.ID
-		err := a.db.CheckEcho(ctx, id, e.record.Path)
+		err := a.journal.flush()
+		if err == nil {
+			err = a.db.CheckEcho(ctx, id, e.record.Path)
+		}
 		var after media.Record
 		var rec media.Receipt
 		if err == nil {
-			after, rec, err = media.Save(ctx, e.record, p, backup)
+			after, rec, err = media.SaveGuarded(ctx, e.record, p, backup, func() error { return a.db.CheckEcho(ctx, id, e.record.Path) })
 		}
 		var ix error
 		var counts library.Counts
 		var snapshots, counted bool
 		if err == nil {
-			ix = a.db.RecordSave(after.Summary, rec)
+			ix = a.db.RecordFill(after, rec, filled)
 			if ix == nil && plain {
 				var statErr error
 				counts, snapshots, statErr = a.db.Statistics(ctx)
@@ -203,7 +214,12 @@ func (a *App) save() {
 			a.writing.Set(false)
 			a.status.Set("")
 			if err != nil {
-				a.notice(err)
+				if errors.Is(err, media.ErrChanged) && a.current.Peek() == e {
+					a.compareAfterLoad = id
+					a.load(id)
+				} else {
+					a.notice(err)
+				}
 				return
 			}
 			a.forgetHistory([]int64{id})
@@ -213,6 +229,7 @@ func (a *App) save() {
 				// Save verified the artwork bytes, even for a text-only edit.
 				a.thumbs.remember(artKey{after.Path, after.Stamp}, cover)
 			}
+			a.draftSeq++
 			if a.active.Peek() == id {
 				// load checks both the index and the live file stamp before
 				// reusing the record that Save just read for verification.
@@ -229,7 +246,9 @@ func (a *App) save() {
 				return
 			}
 			message := "已保存 · " + after.DisplayTitle()
-			if len(e.echo) > 0 {
+			if after.ExternalTags() {
+				message = "已保存独立标签 · " + filepath.Base(media.TagPath(after.Path))
+			} else if len(e.echo) > 0 {
 				message = "已写入音频，ECHO 可通过目录监听或增量扫描更新"
 			}
 			if rec.Backup != "" {
@@ -252,9 +271,11 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 	a.writing.Set(true)
 	go func() {
 		var r media.Record
-		err := a.db.CheckEcho(a.ctx, id, receipt.Path)
+		ctx, closeSession := library.EchoSession(a.ctx)
+		defer closeSession()
+		err := a.db.CheckEcho(ctx, id, receipt.Path)
 		if err == nil {
-			r, err = media.Restore(receipt)
+			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(ctx, id, receipt.Path) })
 			if err == nil {
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
 			}
@@ -273,6 +294,84 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 			}
 			a.refresh(0, false)
 			a.c.Toast("已恢复上一次保存前的文件")
+		})
+	}()
+}
+func (a *App) relink() {
+	id := a.active.Peek()
+	if id == 0 || !a.canWrite() {
+		return
+	}
+	path := a.chooseFile("重新关联缺失的音频", media.Extensions)
+	if path == "" {
+		return
+	}
+	pending, hasDraft := a.drafts[id]
+	version := a.draftSeq
+	go func() {
+		old, err := a.db.Track(id)
+		if err == nil && hasDraft && pending.onDisk {
+			pending, err = a.readDraft(a.ctx, id)
+		}
+		if err != nil {
+			a.c.Post(func() { a.notice(err) })
+			return
+		}
+		r, err := media.Read(path)
+		if err != nil {
+			a.c.Post(func() { a.notice(err) })
+			return
+		}
+		linked, backups, err := a.db.RemovalImpact(a.ctx, slices.Values([]int64{id}))
+		a.c.Post(func() {
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			detail := old.Path + "\n→ " + path + "\n只更新索引，音频内容不变。"
+			if linked > 0 {
+				detail += " ECHO 关联需重新导入后才能写入。"
+			}
+			if backups > 0 {
+				detail += " 上一版备份仍在原目录。"
+			}
+			if version != a.draftSeq {
+				a.c.Toast("草稿已变更，请重新选择文件")
+				return
+			}
+			if hasDraft {
+				if pending.revision == "" || pending.revision != r.Revision || pending.stamp != r.Stamp {
+					a.c.Toast("新文件与草稿原件不匹配，请先导出或撤销草稿")
+					return
+				}
+				detail += " 已核对并保留当前草稿。"
+			}
+			a.ask("将「"+old.DisplayTitle()+"」关联到此文件？", detail, "重新关联", func() {
+				if version != a.draftSeq {
+					a.c.Toast("草稿已变更，请重新选择文件")
+					return
+				}
+				if !a.canWrite() {
+					return
+				}
+				a.writing.Set(true)
+				go func() {
+					err := a.db.Relink(a.ctx, id, old.Path, r.Summary, false)
+					a.c.Post(func() {
+						a.writing.Set(false)
+						if err != nil {
+							a.notice(err)
+							return
+						}
+						a.filter.Set("all")
+						a.search.Set("")
+						a.active.Set(id)
+						a.load(id)
+						a.refresh(0, false)
+						a.c.Toast("已重新关联 · " + r.DisplayTitle())
+					})
+				}()
+			})
 		})
 	}()
 }

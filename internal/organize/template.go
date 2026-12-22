@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"meikotag/internal/lazyregexp"
 	"meikotag/internal/media"
 )
 
@@ -22,9 +23,9 @@ type Template struct {
 	extract *regexp.Regexp
 }
 
-var variable = regexp.MustCompile(`\{([^{}:]+)(?::0?([1-9]))?\}`)
-var unsafeName = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
-var device = regexp.MustCompile(`(?i)^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$) *(?:\.|$)`)
+var variable = lazyregexp.New(`\{([^{}:]+)(?::0?([1-9]))?\}`)
+var unsafeName = lazyregexp.New(`[<>:"/\\|?*\x00-\x1f]`)
+var device = lazyregexp.New(`(?i)^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$) *(?:\.|$)`)
 
 // Compile only accepts named placeholders and escaped literals, never
 // arbitrary regular expressions or directory components.
