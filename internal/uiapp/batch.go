@@ -13,6 +13,7 @@ import (
 	"meikotag/internal/library"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
+	"meikotag/internal/organize"
 )
 
 type batchPanel struct {
@@ -47,6 +48,10 @@ func (a *App) saveAll() {
 }
 
 type job struct {
+	options                match.Options
+	renames                map[int64]library.RenamePlan
+	output                 string
+	exportArt, exportWords bool
 	batchPanel
 	source            string
 	threshold         int
@@ -76,6 +81,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	source := ui.NewSignal(webSource)
 	empty := ui.NewSignal(a.emptyOnly.Peek())
 	skipDone := ui.NewSignal(true)
+	route := map[string]*ui.Signal[string]{match.OnlyTags: ui.NewSignal(""), match.OnlyLyrics: ui.NewSignal(""), match.OnlyCover: ui.NewSignal("")}
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
 	} else if p.scope != "" {
@@ -108,6 +114,27 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 					ui.Text("范围").Style(label, s.Width(46))
 					for _, opt := range options {
 						action("", opt.name, ghost, func() { scope.Set(opt.id) }).Style(smallStyle, s.When(func() bool { return scope.Get() == opt.id }, s.TextColor(blue), s.Background(tint)))
+					}
+				})
+			}
+			if selected == webSource {
+				ui.Row().Style(s.Gap(9), s.NoShrink(true)).Children(func() {
+					for _, choice := range scopes[1:] {
+						k := choice.id
+						ui.Show(func() bool { return scope.Get() == match.All || scope.Get() == k }, func() {
+							sources := []string{"", match.NetEase, match.QQ, match.MusicBrainz, match.ITunes}
+							if k == match.OnlyLyrics {
+								sources = []string{"", match.NetEase, match.QQ, match.LRCLib}
+								if a.amll.Peek() {
+									sources = append(sources, match.ITunes)
+								}
+							}
+							ui.Column().Style(grow, s.Gap(5)).Children(func() {
+								name := strings.TrimPrefix(choice.name, "仅")
+								ui.Text(name + "来源").Style(caption)
+								ui.SelectNamed(route[k], sources, func(v string) string { return first(v, "自动") }).Style(s.Width(s.Fill))
+							})
+						})
 					}
 				})
 			}
@@ -149,12 +176,20 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			ui.Spacer()
 		}
 		action("", "取消", button, func() { a.batch.Set(nil) })
-		action("save-all", "确认写入", primary, func() {
+		submit := func(preview bool) {
 			if !a.canWrite() {
 				return
 			}
 			work := job{batchPanel: *p, parallel: a.parallel.Peek(), force: !skipDone.Peek(), threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}}
 			work.scope = scope.Peek()
+			work.options = a.onlineOptions()
+			selectedSource := func(k string) string {
+				if work.scope == match.All || work.scope == k {
+					return route[k].Peek()
+				}
+				return ""
+			}
+			work.options.Routes = match.Routes{Tags: selectedSource(match.OnlyTags), Lyrics: selectedSource(match.OnlyLyrics), Cover: selectedSource(match.OnlyCover)}
 			work.source = source.Peek()
 			for k, v := range fields {
 				if t := fieldValues(k, v.Peek()); len(t) != 0 {
@@ -167,14 +202,44 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			}
 
 			a.batch.Set(nil)
-			a.runJob(work)
-		})
+			if preview {
+				a.previewBatch(work)
+			} else {
+				a.runJob(work)
+			}
+		}
+		action("save-all", "确认写入", button, func() { submit(false) }).Tooltip("直接写入上面指定的内容")
+		action("table-2", "预览差异", primary, func() { submit(true) })
 	})
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
-	pending, ok := j.pending[t.ID]
+	if j.renames != nil {
+		if j.item.HasDraft {
+			return "已有未保存的草稿", false, nil
+		}
+		p, ok := j.renames[t.ID]
+		if !ok {
+			return "", false, errors.New("缺少重命名预览")
+		}
+		if err := a.db.Rename(ctx, p); err != nil {
+			return "", false, err
+		}
+		return p.To, true, nil
+	}
+	if j.output != "" {
+		r, err := media.Read(t.Path)
+		if err != nil {
+			return "", false, err
+		}
+		names, err := organize.Export(ctx, j.output, r, j.exportWords, j.exportArt)
+		if len(names) == 0 && err == nil {
+			return "没有可导出的内嵌内容", false, nil
+		}
+		return strings.Join(names, "、"), len(names) > 0, err
+	}
+	_, ok := j.pending[t.ID]
 	if !ok && j.item.HasDraft {
-		pending = draft{onDisk: true}
+
 		ok = true
 	}
 	if !j.drafts && ok {
@@ -211,86 +276,22 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if t.Modified >= 0 && r.Stamp != t.Stamp && !ok {
 		return "", false, media.ErrChanged
 	}
-	var patch media.Patch
-	note := ""
-	profile := j.profile()
-	partial := ""
-	switch {
-	case j.drafts:
-		if pending.onDisk {
-			pending, err = a.readDraft(ctx, t.ID)
-			if err != nil {
-				return "", false, err
-			}
-		}
-		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
-			return "", false, media.ErrChanged
-		}
-		patch = pending.patch
-	case j.source == fileSource || j.source == echoSource:
-		patch, note, err = a.offlinePatch(ctx, r, j)
-		if err != nil {
-			return "", false, err
-		}
-		if patch.Empty() {
-			return note + " · 未写入", false, nil
-		}
-	case j.scope != "":
-		if r.Format == media.SACD {
-			return "整碟镜像不自动匹配单曲", false, nil
-		}
-		if j.emptyOnly && match.Covered(j.scope, r) {
-			return "已有内容", false, nil
-		}
-		var fallback media.Tags
-		if r.Title == "" || r.Artist == "" {
-			if info := a.db.EchoDetails(ctx, t.ID); len(info) > 0 && info[0].Warning == "" {
-				fallback = info[0].Tags
-			}
-		}
-		result := a.online.SearchBatch(ctx, matchQuery(r, fallback), j.scope, j.threshold)
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		if len(result.List) == 0 && len(result.Problems) > 0 {
-			return "", false, errors.New(strings.Join(result.Problems, " / "))
-		}
-		if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
-			var release func()
-			ctx, release = match.WithArtLimit(ctx, j.art)
-			defer release()
-		}
-		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
-		if reason != "" {
-			if len(result.List) > 0 {
-				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
-			}
-			return reason, false, nil
-		}
-		winner := d.Candidate
-		if ctx.Err() != nil {
-			return "", false, ctx.Err()
-		}
-		patch = d.ForTrack(j.scope, r, j.emptyOnly)
-		note = d.SourceLabel() + "  " + strconv.Itoa(winner.Score.Total) + "%"
-		partial = d.Missing(j.scope, r, j.emptyOnly)
-		if partial != "" {
-			profile = ""
-		}
-		if len(d.Problems) > 0 {
-			note += " · " + strings.Join(d.Problems, " / ")
-			if patch.Empty() {
-				return note, false, errors.New("来源未能返回所需内容")
-			}
-		}
-	default:
-		patch.Tags = media.Tags{}
-		for k, values := range j.values {
-			if j.emptyOnly && len(r.Tags[k]) > 0 || slices.Equal(r.Tags[k], values) {
-				continue
-			}
-			patch.Tags[k] = values
-		}
+	if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
+		var release func()
+		ctx, release = match.WithArtLimit(ctx, j.art)
+		defer release()
+	}
+	choice, err := a.propose(ctx, r, j)
+	if err != nil {
+		return choice.note, false, err
+	}
+	patch, note, partial := choice.patch, choice.note, choice.partial
+	profile := ""
+	if choice.matched && partial == "" {
+		profile = j.profile()
+	}
+	if patch.Empty() && !choice.matched && partial == "" {
+		return note, false, nil
 	}
 	if patch.Empty() {
 		if partial != "" {
@@ -312,4 +313,100 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		return note, true, fmt.Errorf("已写入可用内容，缺少%s，可重试", partial)
 	}
 	return note, true, nil
+}
+
+type proposal struct {
+	patch         media.Patch
+	note, partial string
+	matched       bool
+}
+
+func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
+	choice, e := a.propose(ctx, r, j)
+	if choice.partial != "" {
+		choice.note += " · 缺少" + choice.partial
+	}
+	return choice.patch, choice.note, e
+}
+func (a *App) propose(ctx context.Context, r media.Record, j job) (proposal, error) {
+	var err error
+	var patch media.Patch
+	note, partial := "", ""
+	switch {
+	case j.drafts:
+		pending, ok := j.pending[r.ID]
+		if !ok || pending.onDisk {
+			pending, err = a.readDraft(ctx, r.ID)
+			if err != nil {
+				return proposal{}, err
+			}
+		}
+		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
+			return proposal{}, media.ErrChanged
+		}
+		patch = pending.patch
+	case j.source == fileSource || j.source == echoSource:
+		patch, note, err = a.offlinePatch(ctx, r, j)
+		if err != nil {
+			return proposal{}, err
+		}
+		if patch.Empty() {
+			return proposal{note: note + " · 未写入"}, nil
+		}
+	case j.scope != "":
+		if r.Format == media.SACD {
+			return proposal{note: "整碟镜像不自动匹配单曲"}, nil
+		}
+		if j.emptyOnly && match.Covered(j.scope, r) {
+			return proposal{note: "已有内容"}, nil
+		}
+		var fallback media.Tags
+		if r.Title == "" || r.Artist == "" {
+			if info := a.db.EchoDetails(ctx, r.ID); len(info) > 0 && info[0].Warning == "" {
+				fallback = info[0].Tags
+			}
+		}
+		ctx = match.WithOptions(ctx, j.options)
+		result := a.online.SearchBatch(ctx, matchQuery(r, fallback), j.scope, j.threshold)
+		if ctx.Err() != nil {
+			return proposal{}, ctx.Err()
+		}
+		if len(result.List) == 0 && len(result.Problems) > 0 {
+			return proposal{}, errors.New(strings.Join(result.Problems, " / "))
+		}
+		if j.options.Routes != (match.Routes{}) {
+			routed, err := a.online.ProposeRouted(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
+			return proposal{patch: routed.Patch, note: routed.Note, partial: routed.Missing, matched: routed.Approved}, err
+		}
+		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
+		if reason != "" {
+			if len(result.List) > 0 {
+				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
+			}
+			return proposal{note: reason}, nil
+		}
+		winner := d.Candidate
+		if ctx.Err() != nil {
+			return proposal{}, ctx.Err()
+		}
+		patch = d.ForTrack(j.scope, r, j.emptyOnly)
+		note = d.SourceLabel() + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		partial = d.Missing(j.scope, r, j.emptyOnly)
+
+		if len(d.Problems) > 0 {
+			note += " · " + strings.Join(d.Problems, " / ")
+			if patch.Empty() {
+				return proposal{note: note}, errors.New("来源未能返回所需内容")
+			}
+		}
+	default:
+		patch.Tags = media.Tags{}
+		for k, values := range j.values {
+			if j.emptyOnly && len(r.Tags[k]) > 0 || slices.Equal(r.Tags[k], values) {
+				continue
+			}
+			patch.Tags[k] = values
+		}
+	}
+	return proposal{patch: patch, note: note, partial: partial, matched: true}, nil
 }

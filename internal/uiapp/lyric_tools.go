@@ -25,8 +25,13 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 		if !d.main() && k != lyrics.Main {
 			continue
 		}
-		m.Item(lyricName(k)).OnClick(func() { d.choose(k) })
+		m.Item(lyricName(k)).OnClick(func() { d.choose(k, "") })
 	}
+	m.Submenu("按编码导入原文", func(sub *ui.Menu) {
+		for _, charset := range lyrics.Charsets {
+			sub.Item(charset).OnClick(func() { d.choose(lyrics.Main, charset) })
+		}
+	})
 	m.Separator()
 	m.Item("粘贴或编辑源文…").OnClick(func() { d.sourceOpen.Set(true) })
 	if d.file != nil {
@@ -41,48 +46,23 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 		})
 	}
 }
-func (d *lyricDesk) choose(key string) {
+func (d *lyricDesk) choose(key, charset string) {
 	path := d.a.chooseFile("导入"+lyricName(key), lyrics.Extensions)
 	if path != "" {
-		d.loadFiles([]string{path}, key)
+		d.loadFiles([]string{path}, key, charset)
 	}
 }
 func (d *lyricDesk) drop(paths []string) {
-	if len(paths) == 0 || len(paths) > len(deskLanes) {
+	if len(paths) == 0 || len(paths) > len(deskLanes)+1 {
 		d.a.c.Toast("请拖入当前歌曲的歌词")
 		return
 	}
-	d.loadFiles(paths, "")
+	d.loadFiles(paths, "", "")
 }
-func (d *lyricDesk) loadFiles(paths []string, key string) {
+func (d *lyricDesk) loadFiles(paths []string, key, charset string) {
 	go func() {
 		p := &lyricImport{lanes: map[string]string{}}
-		var err error
-		for _, path := range paths {
-			k := key
-			if k == "" {
-				k = lyrics.Companion(path)
-			}
-			if !lyrics.Supported(path) {
-				err = fmt.Errorf("请选择歌词文件")
-				break
-			}
-			if p.lanes[k] != "" {
-				err = fmt.Errorf("发现两份%s，请一次载入一份", lyricName(k))
-				break
-			}
-			doc, e := lyrics.Open(path, "")
-			if e != nil {
-				err = e
-				break
-			}
-			if strings.TrimSpace(doc.Text) == "" {
-				err = fmt.Errorf("歌词文件为空")
-				break
-			}
-			p.lanes[k] = doc.Text
-			p.files = append(p.files, lyricName(k)+"   ·   "+filepath.Base(path)+"   ·   "+lyrics.Detect(doc.Text))
-		}
+		_, err := readCompanions(d.a.ctx, paths, key, charset, p)
 		d.a.c.Post(func() {
 			if d.a.studio.Peek() != d {
 				return
@@ -152,12 +132,57 @@ func (d *lyricDesk) loadLanes(lanes map[string]string, byIndex bool) error {
 }
 
 func (d *lyricDesk) exportMenu(m *ui.Menu) {
-	for _, format := range outputKind {
-		item := m.Item(format)
-		if format == "KRC" || format == "QRC" {
+	lyricFormatMenu(m, d.export)
+}
+
+func lyricFormatMenu(m *ui.Menu, choose func(string)) {
+	for _, kind := range outputKind {
+		item := m.Item(kind)
+		if kind == "KRC" || kind == "QRC" {
 			item.Subtitle("明文")
 		}
-		item.OnClick(func() { d.export(format) })
+		item.OnClick(func() { choose(kind) })
+	}
+	for _, group := range []string{"逐字与多轨", "更多字幕", "歌词文档与标签"} {
+		m.Submenu(group, func(sub *ui.Menu) {
+			for _, kind := range lyrics.ExtraFormats {
+				category, hint := "更多字幕", ""
+				switch kind {
+				case "LQE":
+					category, hint = "逐字与多轨", "Lyricify · 逐字、翻译和罗马音"
+				case "LYS":
+					category, hint = "逐字与多轨", "Lyricify · 逐字与和声"
+				case "LYL":
+					category, hint = "逐字与多轨", "Lyricify · 行起止时间"
+				case "TRC", "SPL":
+					category, hint = "逐字与多轨", "逐字时间"
+				case "KSC":
+					category, hint = "逐字与多轨", "逐字时长 · 间隙计入前一词"
+				case "Lyrics JSON", "Lyrics YAML":
+					category, hint = "歌词文档与标签", "逐行和逐字起止时间"
+				case "LAB":
+					category, hint = "歌词文档与标签", "秒数标签 · 制表符分隔"
+				case "ASS":
+					hint = "卡拉 OK 逐字 · 10 毫秒精度"
+				case "SUB":
+					hint = "SubViewer 2.0"
+				case "MicroDVD":
+					hint = ".sub · 30 帧/秒"
+				case "MPL2":
+					hint = "100 毫秒精度"
+				case "YTT", "JSON3":
+					hint = "字幕与逐字起点"
+				}
+				if category != group {
+					continue
+				}
+				item := sub.Item(kind)
+				if hint != "" {
+					item.Subtitle(hint)
+				}
+				item.OnClick(func() { choose(kind) })
+			}
+		})
 	}
 }
 func (d *lyricDesk) export(format string) {
@@ -180,12 +205,9 @@ func (d *lyricDesk) exportAs(format string) {
 		d.a.notice(err)
 		return
 	}
-	ext := strings.ToLower(format)
-	if format == "增强 LRC" {
-		ext = "lrc"
-	}
+	ext := lyrics.Extension(format)
 	src := d.sourcePath()
-	stem := strings.TrimSuffix(src, filepath.Ext(src))
+	stem := lyrics.Stem(src)
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: d.a.win, Title: "导出 " + format, DefaultPath: stem + "." + ext, Filters: []mygo.FileFilter{{Name: format, Extensions: []string{ext}}}})
 	if err != nil || path == "" {
 		d.a.notice(err)

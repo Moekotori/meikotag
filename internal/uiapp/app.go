@@ -22,15 +22,18 @@ import (
 	"meikotag/internal/lyrics"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
+	"meikotag/internal/organize"
 )
 
 type draft struct {
-	onDisk   bool
-	stamp    media.Stamp
-	revision string
-	patch    media.Patch
+	onDisk                 bool
+	stamp                  media.Stamp
+	revision               string
+	patch                  media.Patch
+	hasLyrics, lyricsKnown bool
 }
 type editor struct {
+	external organize.Artwork
 	record   media.Record
 	patch    media.Patch
 	cover    *ui.Signal[*ui.Bitmap]
@@ -66,6 +69,19 @@ func (e *editor) art() []byte {
 	}
 	return e.record.Cover
 }
+func (e *editor) hasLyrics() bool {
+	for k, v := range e.patch.Tags {
+		if media.IsOriginal(k) && len(v) != 0 {
+			return true
+		}
+	}
+	for k := range e.record.Tags {
+		if media.IsOriginal(k) && len(e.values(k)) != 0 {
+			return true
+		}
+	}
+	return false
+}
 func (e *editor) track() media.Record {
 	r := e.record
 	r.Tags = e.allTags()
@@ -83,25 +99,31 @@ type question struct {
 	run                    func()
 }
 type App struct {
-	journal       *draftJournal
-	recovering    *workbenchCopy
-	recoveryReady *ui.Signal[bool]
-	initErr       error
-	draftSeq      uint64
-	db            *library.Store
-	ctx           context.Context
-	close         context.CancelFunc
-	win           *mygo.Window
-	c             *ui.Context
-	args          []string
-	online        onlineClient
-	player        *playback
-	thumbs        *artCache
-	prefSeq       atomic.Uint64
-	prefLock      sync.Mutex
-	prefWrites    sync.WaitGroup
-	reduceMotion  *ui.Signal[bool]
-	loadSlots     chan struct{}
+	journal         *draftJournal
+	recovering      *workbenchCopy
+	recoveryReady   *ui.Signal[bool]
+	initErr         error
+	draftSeq        uint64
+	guide           *ui.Signal[bool]
+	qq, amll, smart *ui.Signal[bool]
+	cell            *ui.Signal[cellTarget]
+	plan            *ui.Signal[*reviewPlan]
+	organizer       *ui.Signal[*organizer]
+	past, future    []draftStep
+	db              *library.Store
+	ctx             context.Context
+	close           context.CancelFunc
+	win             *mygo.Window
+	c               *ui.Context
+	args            []string
+	online          onlineClient
+	player          *playback
+	thumbs          *artCache
+	prefSeq         atomic.Uint64
+	prefLock        sync.Mutex
+	prefWrites      sync.WaitGroup
+	reduceMotion    *ui.Signal[bool]
+	loadSlots       chan struct{}
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -112,7 +134,8 @@ type App struct {
 	current                                              *ui.Signal[*editor]
 	failure, status                                      *ui.Signal[string]
 	list                                                 *ui.ListElement[int64, int64]
-	searchField                                          ui.Element
+	searchField                                          *ui.TextInputElement
+	focusResults                                         bool
 	queryCancel, scanCancel, loadCancel                  context.CancelFunc
 	querySeq, loadSeq                                    int
 	revealTarget                                         int64
@@ -128,7 +151,7 @@ type App struct {
 	selectedAnchor                                       int
 	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
 	threshold, parallel                                  *ui.Signal[int]
-	theme                                                *ui.Signal[string]
+	appearance                                           *appearance
 	settings, help, quit                                 *ui.Signal[bool]
 	prompt                                               *ui.Signal[*question]
 	popMatch                                             *ui.Signal[*matchPanel]
@@ -158,12 +181,12 @@ func New(db *library.Store, args []string) *App {
 	}
 	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
 		studio:    ui.NewSignal[*lyricDesk](nil),
-		loadSlots: make(chan struct{}, 3), multi: b(false), timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
+		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
 		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
 		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
 		pages: make(map[int64]*page), epoch: ui.NewSignal(0), checked: newSelection(), dirty: ui.NewSet[int64](), drafts: map[int64]draft{}, selectAll: b(false),
-		theme: str(first(db.Preference("theme"), "light")), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
+		appearance: newAppearance(db.Preference), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
 		pinyin:       b(db.Preference("preferPinyin") == "true"),
 		reduceMotion: b(db.Preference("reduceMotion") == "true"),
 		threshold:    ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
@@ -179,6 +202,13 @@ func New(db *library.Store, args []string) *App {
 	if len(ids) > 0 {
 		a.dirty.Replace(ids...)
 	}
+	a.plan = ui.NewSignal[*reviewPlan](nil)
+	a.organizer = ui.NewSignal[*organizer](nil)
+	a.cell = ui.NewSignal(cellTarget{})
+	a.qq = b(db.Preference("qq") == "true")
+	a.amll = b(db.Preference("amll") == "true")
+	a.smart = b(db.Preference("smart") == "true")
+	a.guide = b(len(args) == 0 && db.Preference("guideDone") != "true")
 	return a
 }
 func (a *App) Attach(w *mygo.Window) {
@@ -217,6 +247,9 @@ func (a *App) shutdown() {
 	if a.journal != nil {
 		a.journal.flush()
 	}
+	if a.appearance.pending != nil {
+		a.savePrefs()
+	}
 	a.close()
 	if a.player != nil {
 		a.player.close()
@@ -235,7 +268,9 @@ func (a *App) ask(title, detail, confirm string, fn func()) {
 func (a *App) connect() {
 	a.c = ui.Current()
 	a.syncMotion()
-	setupTheme(a.c, a.theme.Peek())
+	a.applyTheme()
+	a.appearance.wall.surface = ui.NewMemo(a.wallSurface)
+	a.restoreWallpaper()
 	a.player = newPlayback(a)
 	a.thumbs = newArtCache(a)
 	ui.Watch(a.active.Get, func(id, _ int64) { a.load(id) })
@@ -247,7 +282,12 @@ func (a *App) connect() {
 		if previous == (library.Query{}) && len(a.args) == 1 && media.Supported(a.args[0]) {
 			return
 		}
-		a.clearChecks()
+		a.focusResults = false
+		if q.Filter != previous.Filter || q.Text != previous.Text {
+			a.clearChecks()
+		} else {
+			a.selectedAnchor = -1
+		}
 		delay := time.Duration(0)
 		if q.Text != "" && q.Text != previous.Text {
 			delay = 145 * time.Millisecond
@@ -347,6 +387,14 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			if len(firstPage) > 0 {
 				a.pages[result.IDs.At(0)] = &page{data: ui.NewSignalFunc(firstPage, nil), last: time.Now()}
 			}
+			if result.IDs.Len() != a.ids.Peek().Len() {
+				// Do not expand "select all" to newly scanned tracks, or
+				// retain selections which have left a filtered result.
+				if a.selectAll.Peek() || result.IDs.Len() < a.ids.Peek().Len() {
+					a.clearChecks()
+				}
+				a.selectedAnchor = -1
+			}
 			a.ids.Set(result.IDs)
 			a.epoch.Update(inc)
 			a.snapshots.Set(result.HasSnapshots)
@@ -366,13 +414,23 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				})
 				return
 			}
-			if reset && a.list != nil && a.list.Valid() && result.IDs.Len() > 0 {
-				a.list.ScrollTo(0, 0)
-			}
 			if result.IDs.Len() == 0 {
 				a.active.Set(0)
 			} else if old == 0 || result.IDs.Index(old) < 0 {
 				a.active.Set(result.IDs.At(0))
+			}
+			if reset || a.focusResults {
+				a.c.Post(func() {
+					if seq != a.querySeq {
+						return
+					}
+					if a.focusResults && a.searchField != nil && a.searchField.Valid() && ui.Untrack(a.searchField.Focused) {
+						a.openResults()
+					} else if reset {
+						a.showTrack(a.active.Peek(), false)
+					}
+					a.focusResults = false
+				})
 			}
 		})
 	}()
@@ -418,13 +476,20 @@ func decodeFor(ctx context.Context, data []byte, size int) *ui.Bitmap {
 	return b
 }
 func (a *App) load(id int64) {
+	if a.cell.Peek().id != id {
+		a.cell.Set(cellTarget{})
+	}
 	opened := a.opening
 	a.opening = nil
 	a.thumbs.cancelActive()
 	if a.loadCancel != nil {
 		a.loadCancel()
 	}
+	resume := a.player.auditionID == id && id != 0
 	a.player.reset()
+	if resume {
+		a.player.auditionID = id
+	}
 	a.loadSeq++
 	seq := a.loadSeq
 	a.current.Set(nil)
@@ -448,6 +513,7 @@ func (a *App) load(id int64) {
 		t, err := a.db.Track(id)
 		if err == nil && d.onDisk {
 			d, err = a.readDraft(ctx, id)
+			d.onDisk = true
 		}
 		var r media.Record
 		if err == nil && ctx.Err() == nil {
@@ -519,6 +585,7 @@ func (a *App) load(id int64) {
 				return
 			}
 			if err != nil {
+				a.player.auditionID = 0
 				a.failure.Set(err.Error())
 				return
 			}
@@ -526,9 +593,7 @@ func (a *App) load(id int64) {
 				header.stamp, header.revision = d.stamp, d.revision
 				a.drafts[id] = header
 			}
-			if d.patch.Tags == nil {
-				d.patch.Tags = media.Tags{}
-			}
+			d.patch.Tags = d.patch.Tags.Copy()
 			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
 			key := "LYRICS"
 			if keys := e.allTags().LyricsKeys(); len(keys) > 0 && !slices.Contains(keys, key) {
@@ -536,6 +601,12 @@ func (a *App) load(id int64) {
 			}
 			e.lyricKey = ui.NewSignal(key)
 			e.echo = details
+			if edited && !d.lyricsKnown {
+				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
+				stored := d
+				stored.patch.Tags = d.patch.Tags.Copy()
+				a.drafts[id] = stored
+			}
 			a.thumbs.showActive(e)
 			a.current.Set(e)
 			if a.compareAfterLoad == id {
@@ -546,6 +617,12 @@ func (a *App) load(id int64) {
 			}
 			if a.recovering != nil && a.recovering.TrackID == id {
 				a.openRecovered(a.recovering, e)
+			}
+			if a.player.auditionID == id {
+				a.player.auditionID = 0
+				if a.studio.Peek() == nil {
+					a.player.toggle()
+				}
 			}
 			if updated {
 				if refreshed && counts.All == a.counts.Peek().All {
@@ -567,6 +644,18 @@ func (a *App) load(id int64) {
 				case <-time.After(160 * time.Millisecond):
 				}
 				files := lyrics.FindSidecars(ctx, r.Path)
+				if !r.HasCover && ctx.Err() == nil {
+					if pic, err := organize.FolderCover(ctx, r.Path); err == nil {
+						a.c.Post(func() {
+							if a.current.Peek() == e && ctx.Err() == nil {
+								e.external = pic
+								if !e.patch.ChangeCover {
+									a.thumbs.showActive(e)
+								}
+							}
+						})
+					}
+				}
 				if len(files) > 0 && ctx.Err() == nil {
 					a.c.Post(func() {
 						if a.current.Peek() == e {

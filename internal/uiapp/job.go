@@ -16,21 +16,30 @@ import (
 // Store only the user's batch choices. Credentials, fetched results, audio
 // and artwork never enter the queue. A restart always requires confirmation.
 type jobOptions struct {
-	Source, Scope         string
-	Threshold             int
-	Drafts, Empty, Backup bool
-	Values                media.Tags
+	Source, Scope                 string
+	Threshold                     int
+	Drafts, Empty, Backup         bool
+	Values                        media.Tags
+	Search                        match.Options
+	Output                        string
+	ExportArt, ExportWords, Force bool
+	Renames                       map[int64]library.RenamePlan
 }
 
-func (j job) options() string {
-	b, _ := json.Marshal(jobOptions{j.source, j.scope, j.threshold, j.drafts, j.emptyOnly, j.backup, j.values})
+func (j job) encodeOptions() string {
+	b, _ := json.Marshal(jobOptions{j.source, j.scope, j.threshold, j.drafts, j.emptyOnly, j.backup, j.values, j.options, j.output, j.exportArt, j.exportWords, j.force, j.renames})
 	return string(b)
 }
 func (j job) profile() string {
 	if j.source != webSource || j.scope == "" {
 		return ""
 	}
-	return "web/1/" + j.scope + "/" + strconv.FormatBool(j.emptyOnly)
+	profile := "web/1/" + j.scope + "/" + strconv.FormatBool(j.emptyOnly)
+	if j.options != (match.Options{}) {
+		b, _ := json.Marshal(j.options)
+		profile += "/" + string(b)
+	}
+	return profile
 }
 func (j job) concurrency() int {
 	if j.source == webSource && j.scope != "" {
@@ -66,7 +75,7 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 			}
 		}
 	}
-	if !opt.Drafts {
+	if !opt.Drafts && opt.Output == "" && opt.Renames == nil {
 		if opt.Empty {
 			desc += " · 仅空字段"
 		} else {
@@ -78,12 +87,18 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 	} else {
 		desc += " · 不保留备份"
 	}
+	if opt.Output != "" {
+		desc = "导出到 " + opt.Output
+	}
+	if opt.Renames != nil {
+		desc = "按上次预览继续重命名，逐个核对原文件和目标路径"
+	}
 	a.ask(fmt.Sprintf("%s · %s 首", title, count(n)), desc+"。已成功写入的曲目不会重复处理。", title, func() {
 		if !a.canWrite() {
 			return
 		}
 		a.report.Set(nil)
-		a.runJob(job{batchPanel: batchPanel{scope: opt.Scope, drafts: opt.Drafts}, source: opt.Source, threshold: opt.Threshold, emptyOnly: opt.Empty, backup: opt.Backup || a.backup.Peek(), values: opt.Values, parallel: a.parallel.Peek(), previous: r.BatchStats, retry: retry})
+		a.runJob(job{batchPanel: batchPanel{scope: opt.Scope, drafts: opt.Drafts}, source: opt.Source, threshold: opt.Threshold, emptyOnly: opt.Empty, backup: opt.Backup || a.backup.Peek(), values: opt.Values, options: opt.Search, force: opt.Force, output: opt.Output, exportArt: opt.ExportArt, exportWords: opt.ExportWords, renames: opt.Renames, parallel: a.parallel.Peek(), previous: r.BatchStats, retry: retry})
 	})
 }
 
@@ -106,6 +121,10 @@ func (a *App) runJob(work job) {
 		a.c.Post(func() {
 			a.writing.Set(false)
 			a.status.Set("")
+			a.forgetHistory(saved)
+			if len(saved) > 0 {
+				a.draftSeq++
+			}
 			for _, id := range saved {
 				delete(a.drafts, id)
 				a.dirty.Delete(id)
@@ -143,7 +162,7 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 	b := j.previous
 	if b.Started == 0 {
 		var err error
-		b, err = a.db.PrepareBatch(ctx, j.targets.n, j.targets.ids, j.options())
+		b, err = a.db.PrepareBatch(ctx, j.targets.n, j.targets.ids, j.encodeOptions())
 		if err != nil {
 			if ctx.Err() != nil {
 				return jobReport{}
@@ -207,7 +226,7 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 		committed = time.Now()
 	}
 	for c := range results {
-		if c.wrote && j.drafts {
+		if c.wrote && j.output == "" {
 			saved(c.result.ID)
 		}
 		if j.retry {

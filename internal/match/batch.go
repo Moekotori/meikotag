@@ -9,6 +9,19 @@ import (
 	"meikotag/internal/media"
 )
 
+type preferencesKey struct{}
+
+func WithOptions(ctx context.Context, opt Options) context.Context {
+	return context.WithValue(ctx, preferencesKey{}, opt)
+}
+func batchOptions(ctx context.Context) Options {
+	opt, _ := ctx.Value(preferencesKey{}).(Options)
+	return opt
+}
+func (c *Client) search(ctx context.Context, q Query, providers map[string]provider, update func(Result)) Result {
+	return c.searchProviders(ctx, q, providers, batchOptions(ctx), nil, update)
+}
+
 // SearchBatch starts with sources that carry the requested data. A perfect,
 // corroborated recording need not queue behind the slowest catalog. Ambiguous
 // or weaker matches still get the full set before any automatic write.
@@ -16,9 +29,16 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title+q.Artist) > 512 {
 		return c.Search(ctx, q, scope, nil)
 	}
+	opt := batchOptions(ctx)
+	if opt.Routes != (Routes{}) {
+		return c.SearchWith(ctx, q, scope, opt, nil, nil)
+	}
 	wantsLyrics := scope == All || scope == OnlyLyrics
 	full := q.Artist != "" && q.Album != "" && q.Millis > 0 && q.ISRC == "" && !q.FromName
 	providers := map[string]provider{NetEase: c.netease}
+	if opt.QQ {
+		providers[QQ] = c.qq
+	}
 	if wantsLyrics && !full {
 		providers[LRCLib] = c.lrclib
 	}
@@ -37,7 +57,7 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 			if !verified && best.Album != "" && q.Album == "" {
 				// No local album. Require the same release from two catalogs.
 				for _, other := range r.List {
-					if other.Source != best.Source && other.Score.Total == 100 && canonical(other.Album) == canonical(best.Album) && sameRecording(best, other, threshold) {
+					if other.Source != best.Source && other.Score.Total == 100 && canonical(other.Album) == canonical(best.Album) && fallbackRecording(best, other, threshold) {
 						verified = true
 						break
 					}
@@ -58,7 +78,7 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 	if providers[MusicBrainz] == nil && scope != OnlyLyrics {
 		extra[MusicBrainz] = c.brainz
 	}
-	if scope == All || scope == OnlyTags {
+	if scope == All || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
 		extra[ITunes] = c.itunes
 	}
 	if len(extra) > 0 {
@@ -67,12 +87,13 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 		r.Problems = append(r.Problems, more.Problems...)
 		r.Finished += more.Finished
 		r.Total += more.Total
+		r.Reports = append(r.Reports, more.Reports...)
 		Rank(q, r.List)
 	}
 	return r
 }
 
-func sameRecording(a, b Candidate, threshold int) bool {
+func fallbackRecording(a, b Candidate, threshold int) bool {
 	if b.Score.Warning != "" || b.Score.Total < max(90, threshold) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
 		return false
 	}
@@ -107,7 +128,7 @@ func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope strin
 	}
 	if scope == All && w.Source == LRCLib {
 		for _, alt := range list {
-			if alt.Source != LRCLib && sameRecording(w, alt, threshold) && alt.Score.Total == w.Score.Total {
+			if alt.Source != LRCLib && fallbackRecording(w, alt, threshold) && alt.Score.Total == w.Score.Total {
 				w = alt
 				break
 			}
@@ -124,6 +145,7 @@ func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope strin
 			extra[LRCLib] = c.lrclib
 		}
 		if art {
+			extra[ITunes] = c.itunes
 			extra[MusicBrainz] = c.brainz
 		}
 		if len(extra) > 0 {
@@ -132,7 +154,7 @@ func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope strin
 			d.Problems = append(d.Problems, fallback.Problems...)
 		}
 	}
-	return d, ""
+	return c.augment(ctx, d, scope, batchOptions(ctx)), ""
 }
 
 func (d Resolved) NeedsFallback(scope string, local media.Record, emptyOnly bool) (lyrics, cover bool) {
@@ -151,10 +173,10 @@ func (c *Client) Complete(ctx context.Context, d Resolved, list []Candidate, sco
 		if ctx.Err() != nil || attempts >= 3 || (!needsLyric && !needsCover) {
 			break
 		}
-		if (alt.Source == original.Source && alt.ID == original.ID) || !sameRecording(original, alt, threshold) {
+		if (alt.Source == original.Source && alt.ID == original.ID) || !fallbackRecording(original, alt, threshold) {
 			continue
 		}
-		if needsLyric && (alt.Lyrics != "" || alt.Source == NetEase) {
+		if needsLyric && (alt.Lyrics != "" || alt.Source == NetEase || alt.Source == QQ) {
 			attempts++
 			other := c.Resolve(ctx, alt, OnlyLyrics)
 			v := other.Candidate
@@ -169,7 +191,7 @@ func (c *Client) Complete(ctx context.Context, d Resolved, list []Candidate, sco
 				needsLyric = false
 			}
 		}
-		if needsCover && (alt.ArtURL != "" || alt.Source == NetEase) {
+		if needsCover && (alt.ArtURL != "" || alt.Source == NetEase || alt.Source == QQ) {
 			attempts++
 			other := c.Resolve(ctx, alt, OnlyCover)
 			if len(other.Cover) > 0 {

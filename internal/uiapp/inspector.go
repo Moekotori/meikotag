@@ -15,12 +15,12 @@ import (
 	"meikotag/internal/media"
 )
 
-func (a *App) inspector() {
+func (a *App) inspector(shown *ui.Signal[*editor]) {
 	ui.Column().Style(s.NoShrink(true), s.Width(func() s.Length {
 		w := a.c.Size().Get().Width
 		return s.Px(max(399, min(680, w*.357)))
-	}), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), s.Background(paper)).Children(func() {
-		ui.DynamicOn(a.current.Get, func(e *editor) {
+	}), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line), a.wallFill(wallSidebar, paper), a.wallBorder()).Children(func() {
+		ui.DynamicOn(shown.Get, func(e *editor) {
 			if e == nil {
 				ui.Column().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Gap(15), s.Padding(26)).Children(func() {
 					ui.Show(func() bool { return a.failure.Get() != "" }, func() {
@@ -39,14 +39,21 @@ func (a *App) inspector() {
 				})
 				return
 			}
-			ui.Column().Style(grow).IgnoreInput(a.writing).Children(func() {
+			stale := func() bool { return a.current.Get() != e }
+			ui.Column().Style(grow).AccessHidden(stale).IgnoreInput(func() bool { return stale() || a.writing.Get() }).Children(func() {
 				a.trackHero(e)
 				a.tabs(e)
+				previous := tabIndex(a.tab.Peek())
 				ui.DynamicOn(func() string { return a.tab.Get() + "#" + strconv.Itoa(e.version.Get()) }, func(_ string) {
-					ui.Column().Style(grow, panelIn).Children(func() {
+					next := tabIndex(a.tab.Peek())
+					motion := pageMotion(previous, next)
+					previous = next
+					ui.Column().Style(grow, motion).Children(func() {
 						switch a.tab.Peek() {
 						case "lyrics":
 							a.lyricEditor(e)
+						case "preview":
+							a.previewLyrics(e)
 						case "file":
 							a.fileInfo(e)
 						case "extra":
@@ -71,86 +78,105 @@ func (a *App) inspector() {
 }
 func (a *App) trackHero(e *editor) {
 	r := e.record
-	small := func() bool { return a.c.Size().Get().Height < 790 }
-	ui.Column().Style(s.NoShrink(true), s.Padding(11, 21, 9, 21), s.Gap(13), s.When(small, s.Padding(6, 17, 4, 17), s.Gap(7))).Children(func() {
-		ui.Row().Style(s.Gap(2)).Children(func() {
-			ui.Text("编辑标签").Style(subhead, s.FontSize(16))
-			ui.Spacer()
-			tool("image", "选择封面", func() { a.pickCover(e) })
-			tool("refresh-cw", "重新读取  ·  F5", a.reload)
-			vline(15).Style(s.Margin(0, 4))
-			ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(gentle, s.Padding(0, 9), s.Gap(6), s.TextColor(blue), s.FontSize(13), s.Height(32)).Children(func() {
-				icon("cloud-download", 17)
-				ui.Text(func() string {
-					switch a.tab.Get() {
-					case "lyrics":
-						return "补全歌词"
-					case "cover":
-						return "补全封面"
-					}
-					return "联网补全"
-				}).Style(s.NoWrap(true))
-			})
-			tool("chevron-down", "选择补全范围", nil).Style(s.Width(24), s.TextColor(blue)).Menu(func(m *ui.Menu) {
-				for _, opt := range scopes {
-					m.Item(opt.name).OnClick(func() { a.startMatch(opt.id) })
+	short := func() bool { return a.c.Size().Get().Height < 750 }
+	small := func() bool { return short() || a.c.Size().Get().Width < 1280 }
+	ui.Row().Style(s.NoShrink(true), s.Padding(19, 21, 11, 21), s.Gap(19), s.When(small, s.Padding(11, 15, 6, 15), s.Gap(13))).Children(func() {
+		ui.DynamicOn(small, func(compact bool) {
+			side := float32(111)
+			if compact {
+				side = 89
+			}
+			a.jacket(e, side)
+		})
+		ui.Column().Style(grow, s.Gap(5), s.When(small, s.Gap(3))).Children(func() {
+			ui.Text(func() string {
+				e.fields.Get()
+				name := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
+				if len(e.echo) != 0 {
+					name = first(e.echo[0].Tags.First("TITLE"), name)
 				}
-			})
-			tool("ellipsis", "文件操作", nil).Style(s.AlignSelf(s.Start)).Menu(func(m *ui.Menu) {
-				m.Item("在文件夹中显示").OnClick(a.reveal)
-				m.Item("重新读取文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
-				m.Item("恢复上次保存前的文件").Disabled(e.receipt.Backup == "" || !e.patch.Empty()).OnClick(func() {
-					a.ask("恢复备份？", "将恢复上一次保存前的完整音频文件。", "恢复", func() { a.undo(r.ID, e.receipt) })
+				return first(firstValue(e.values("TITLE")), name)
+			}).Style(title, s.FontSize(23), s.LetterSpacing(-.3), s.When(small, s.FontSize(19))).Tooltip(r.Path)
+			artist := func() string {
+				e.fields.Get()
+				return byline(strings.Join(e.values("ARTIST"), " / "), firstValue(e.values("ALBUM")))
+			}
+			ui.Text(artist).Style(label, s.FontSize(14), s.When(small, s.FontSize(13))).Tooltip(artist)
+			info := []string{r.Format}
+			if v := quality(r.Summary); v != "" {
+				info = append(info, v)
+			} else if r.Kbps > 0 {
+				info = append(info, fmt.Sprintf("%d kbps", r.Kbps))
+			}
+			if r.Millis > 0 {
+				info = append(info, timeCode(r.Millis))
+			}
+			info = append(info, bytesLabel(r.Size))
+			ui.Text(strings.Join(info, "  ·  ")).Style(caption, figures, s.FontSize(12), s.Cursor(s.CursorPointer)).
+				Tooltip("查看文件信息").OnClick(func() { a.tab.Set("file") })
+			ui.Row().Style(s.Gap(3), s.Margin(3, 0, 0, 0), s.When(small, s.Margin(1, 0, 0, 0))).Children(func() {
+				ui.Row().Style(s.Radius(5), s.Background(tint), s.NoShrink(true)).Children(func() {
+					ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.TextColor(blue), s.Height(30), s.Hover(s.Background(navTint))).Children(func() {
+						icon("cloud-download", 16)
+						ui.Text(func() string {
+							switch a.tab.Get() {
+							case "lyrics", "preview":
+								return "补全歌词"
+							case "cover":
+								return "补全封面"
+							}
+							return "联网补全"
+						}).Style(s.NoWrap(true))
+					})
+					vline(15).Style(s.Background(blue.Alpha(.2)))
+					tool("chevron-down", "选择补全范围", nil).Style(s.Width(26), s.Height(30), s.TextColor(blue), s.Hover(s.Background(navTint))).Menu(func(m *ui.Menu) {
+						for _, opt := range scopes {
+							m.Item(opt.name).OnClick(func() { a.startMatch(opt.id) })
+						}
+					})
 				})
-				m.Separator()
-				m.Item("查看技术信息").OnClick(func() { a.tab.Set("file") })
-				m.Item("从曲库移除").Danger().OnClick(func() { a.remove([]int64{r.ID}) })
+				ui.Spacer()
+				tool("image", "选择封面", func() { a.pickCover(e) })
+				tool("refresh-cw", "重新读取  ·  F5", a.reload)
+				tool("ellipsis", "文件操作", nil).Menu(func(m *ui.Menu) {
+					m.Item("在文件夹中显示").OnClick(a.reveal)
+					m.Item("重新读取文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
+					m.Item("恢复上次保存前的文件").Disabled(e.receipt.Backup == "" || !e.patch.Empty()).OnClick(func() {
+						a.ask("恢复备份？", "将恢复上一次保存前的完整音频文件。", "恢复", func() { a.undo(r.ID, e.receipt) })
+					})
+					m.Separator()
+					m.Item("查看技术信息").OnClick(func() { a.tab.Set("file") })
+					m.Item("从曲库移除").Danger().OnClick(func() { a.remove([]int64{r.ID}) })
+				})
 			})
 		})
-		ui.Row().Style(s.Gap(16), panelIn).Children(func() {
-			ui.Dynamic(func() {
-				b, size := e.cover.Get(), float32(82)
-				if small() {
-					size = 62
-				}
-				albumImage(b, size, 5).Style(s.Cursor(s.CursorPointer), s.Hover(s.Scale(1.035)), move, appear).OnClick(func() { a.tab.Set("cover") }).Tooltip("查看或更换封面")
-			})
-			ui.Column().Style(grow, s.Gap(4)).Children(func() {
-				ui.Text(func() string {
-					e.fields.Get()
-					name := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
-					if len(e.echo) != 0 {
-						name = first(e.echo[0].Tags.First("TITLE"), name)
-					}
-					return first(firstValue(e.values("TITLE")), name)
-				}).Style(title, s.FontSize(21), s.LetterSpacing(-.25), s.When(small, s.FontSize(18))).Tooltip(r.Path)
-				ui.Text(func() string {
-					e.fields.Get()
-					return byline(strings.Join(e.values("ARTIST"), " / "), firstValue(e.values("ALBUM")))
-				}).Style(label, s.FontSize(13.5), s.TextColor(muted))
-				info := []string{r.Format}
-				if v := quality(r.Summary); v != "" {
-					info = append(info, v)
-				}
-				if r.Kbps != 0 {
-					info = append(info, fmt.Sprintf("%d kbps", r.Kbps))
-				}
-				if r.Millis > 0 {
-					info = append(info, timeCode(r.Millis))
-				}
-				info = append(info, bytesLabel(r.Size))
-				ui.Text(strings.Join(info, "  ·  ")).Style(caption, figures, s.FontSize(11.5), s.TextColor(muted)).Tooltip(strings.Join(info, " · "))
-			})
+	})
+	if r.ExternalTags() {
+		ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue), s.Padding(0, 20)).Tooltip(media.TagPath(r.Path))
+	}
+	if e.stale {
+		ui.Row().Style(s.Gap(8), s.Padding(0, 20), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Text("文件已在外部更改").Style(caption, s.TextColor(danger))
+			action("", "核对草稿", gentle, func() { a.conflict.Set(e) }).Style(smallStyle)
 		})
-		if r.ExternalTags() {
-			ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue)).Tooltip(media.TagPath(r.Path))
-		}
-		if e.stale {
-			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Text("文件已在外部更改").Style(caption, s.TextColor(danger))
-				action("", "核对草稿", gentle, func() { a.conflict.Set(e) }).Style(smallStyle)
-			})
-		}
+	}
+}
+
+// The same record as on the opening screen slides a little way out of
+// the sleeve. Keep the drawing still while editing and during playback.
+func (a *App) jacket(e *editor, side float32) {
+	over := ui.NewSignal(false)
+	frame := ui.Box().Style(s.Width(side*1.16), s.Height(side), s.Cursor(s.CursorPointer), s.NoShrink(true)).
+		Role(ui.RoleButton).Focusable().Label("查看封面").Tooltip("查看或更换封面").
+		OnHover(over.Set).OnClick(func() { a.tab.Set("cover") })
+	hot := func() bool { return over.Get() || frame.Focused() }
+	frame.Children(func() {
+		ui.Show(func() bool { return e.cover.Get() != nil }, func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Top(side*.03), s.Left(side*.20), s.Width(side*.94), s.Height(side*.94), s.When(hot, s.X(side*.10)), glide).Draw(drawRecord)
+		})
+		ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) {
+			albumImage(b, side, 5).Style(s.Shadow(s.BoxShadow{Y: 3, Blur: 10, Color: s.Hex("#10274722")}), s.When(hot, s.X(-2)), glide)
+		})
 	})
 }
 func firstValue(v []string) string {
@@ -159,14 +185,32 @@ func firstValue(v []string) string {
 	}
 	return v[0]
 }
-func (a *App) tabs(e *editor) {
-	items := []scopeChoice{{"tags", "标签"}, {"extra", "扩展"}, {"lyrics", "歌词"}, {"cover", "封面"}, {"file", "文件"}}
-	if len(e.echo) > 0 {
-		items = append(items, scopeChoice{"echo", "ECHO"})
+
+var editorTabs = []scopeChoice{{"tags", "标签"}, {"extra", "扩展"}, {"lyrics", "歌词"}, {"cover", "封面"}, {"file", "文件"}, {"echo", "ECHO"}}
+
+func tabIndex(id string) int {
+	if id == "preview" {
+		id = "lyrics"
 	}
-	ui.Row().Style(rowline, s.Padding(0, 8), s.NoShrink(true)).Children(func() {
+	for i, tab := range editorTabs {
+		if id == tab.id {
+			return i
+		}
+	}
+	return 0
+}
+
+func (a *App) tabs(e *editor) {
+	items := editorTabs
+	if len(e.echo) == 0 {
+		items = items[:len(items)-1]
+	}
+	ui.Row().Style(rowline, s.Padding(0, 9), s.NoShrink(true)).Children(func() {
 		tabStrip(items, func() string {
 			v := a.tab.Get()
+			if v == "preview" {
+				return "lyrics"
+			}
 			if v == "echo" && len(e.echo) == 0 {
 				return "tags"
 			}
@@ -175,29 +219,53 @@ func (a *App) tabs(e *editor) {
 	})
 }
 func (a *App) editorActions(e *editor) {
-	ui.Row().Style(before, s.Height(66), s.Padding(0, 19), s.NoShrink(true), s.Gap(10)).Children(func() {
-		ui.Column().Style(grow, s.Gap(3)).Children(func() {
-			ui.Text(func() string {
-				e.fields.Get()
-				n := len(e.patch.Tags)
-				if e.patch.ChangeCover {
-					n++
-				}
-				if n == 0 {
-					return "没有未保存的修改"
-				}
-				return fmt.Sprintf("已修改 %d 项", n)
-			}).Style(caption, s.TextColor(body), s.When(func() bool { return a.dirty.Has(e.record.ID) }, s.TextColor(blue)))
-			ui.Text(func() string {
-				if a.backup.Get() {
-					return "保留上一版备份"
-				}
-				return "备份已关闭"
-			}).Style(caption, s.FontSize(11.5))
+	dirty := func() bool { return a.dirty.Has(e.record.ID) }
+	review := ui.NewSignal(false)
+	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel, soft), a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8)).Children(func() {
+		ui.Show(dirty, func() {
+			ui.Column().Style(s.Gap(1)).Children(func() {
+				ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(func() { review.Set(true) }).Children(func() {
+					dot(amber, 6)
+					ui.Text(func() string {
+						e.fields.Get()
+						n := len(e.patch.Tags)
+						if e.patch.ChangeCover {
+							n++
+						}
+						return fmt.Sprintf("已修改 %d 项", n)
+					}).Style(figures)
+					icon("chevron-right", 15)
+				})
+				ui.Show(func() bool { return !a.backup.Get() }, func() {
+					ui.Text("备份已关闭").Style(caption, s.TextColor(amber), s.Padding(0, 6))
+				})
+			})
+		}, func() {
+			ui.Row().Style(s.Gap(7), appear).Children(func() {
+				icon("history", 15).Style(s.TextColor(muted))
+				ui.Text(func() string {
+					if a.backup.Get() {
+						return "保存时保留备份"
+					}
+					return "备份已关闭"
+				}).Style(caption, s.When(func() bool { return !a.backup.Get() }, s.TextColor(amber)))
+			})
 		})
-		action("", "撤销", ghost, a.reload).Disabled(func() bool { return !a.dirty.Has(e.record.ID) })
-		action("save", "保存标签", primary, a.save).Style(s.Height(36), s.Padding(0, 15), s.FontSize(13)).Disabled(func() bool { return !a.dirty.Has(e.record.ID) || e.stale || a.scanning.Get() }).Tooltip("写入音频文件  ·  Ctrl+S")
+		ui.Spacer()
+		ui.Show(dirty, func() {
+			action("rotate-ccw", "放弃修改", ghost, a.reload).Style(smallStyle, s.Height(34)).Tooltip("放弃当前歌曲的草稿并重新读取")
+		})
+		action("save", "保存标签", primary, a.save).Style(s.Height(37), s.Padding(0, 15)).Disabled(func() bool { return !dirty() || e.stale || a.scanning.Get() || a.writing.Get() }).Tooltip(func() string {
+			if e.stale {
+				return "文件已更改，请先重新读取"
+			}
+			if !a.backup.Get() {
+				return "直接写入文件，不保留备份  ·  Ctrl+S"
+			}
+			return "写入文件并保留上一版备份  ·  Ctrl+S"
+		})
 	})
+	ui.Dialog(review, func(panel ui.Element) { a.reviewDraft(e, panel, func() { review.Set(false) }) })
 }
 func (a *App) field(e *editor, k string, paired bool) {
 	text := ui.NewSignal(fieldText(k, e.values(k)))
@@ -212,25 +280,25 @@ func (a *App) field(e *editor, k string, paired bool) {
 
 	// The value and its label stay aligned when the restore button appears.
 	multiline := k == "COMMENT" || strings.Contains(text.Peek(), "\n")
-	w := float32(86)
-	if paired {
-		w = 52
-	}
+	w := float32(78)
 	if !slices.Contains(mainFields, k) {
-		w = 124
+		w = 117
 	}
-	rowStyle := s.Of(grow, rowline, s.Height(48), s.Gap(3), s.Padding(0, 0, 0, 2),
-		s.Hover(s.BorderColor(edge)), s.When(edited, s.BorderColor(blue.Alpha(.48))),
-		s.FocusWithin(s.BorderColor(blue)), wash)
+	short := func() bool { return a.c.Size().Get().Height < 745 }
+	rowStyle := s.Of(grow, s.Height(47), s.Gap(6), s.When(short, s.Height(42)))
 	if multiline {
-		rowStyle = s.Of(rowStyle, s.Height(76), s.Align(s.Start))
+		rowStyle = s.Of(rowStyle, s.Height(82), s.Align(s.Start), s.When(short, s.Height(68)))
 	}
 	ui.Row().Style(rowStyle).Children(func() {
-		nameStyle := s.Of(caption, s.Width(w), s.NoShrink(true), s.FontSize(13), s.When(edited, s.TextColor(blue)), wash)
-		if multiline {
-			nameStyle = s.Of(nameStyle, s.Margin(13, 0, 0, 0))
+		var input ui.Element
+		nameStyle := s.Of(caption, s.Width(w), s.NoShrink(true), s.FontSize(13), s.Cursor(s.CursorText), s.When(edited, s.TextColor(blue), s.FontWeight(s.Medium)), wash)
+		if paired {
+			nameStyle = s.Of(nameStyle, s.When(func() bool { return a.c.Size().Get().Width < 1360 }, s.Width(54)))
 		}
-		ui.Text(fieldName(k)).Style(nameStyle).Tooltip(k)
+		if multiline {
+			nameStyle = s.Of(nameStyle, s.Margin(14, 0, 0, 0))
+		}
+		ui.Text(fieldName(k)).Style(nameStyle).Tooltip(k).OnClick(func() { input.Focus() })
 		placeholder := ""
 		if k == "TRACKNUMBER" || k == "DISCNUMBER" {
 			placeholder = "例如 1/12"
@@ -246,22 +314,26 @@ func (a *App) field(e *editor, k string, paired bool) {
 		if placeholder == "" {
 			placeholder = "—"
 		}
-		inputStyle := s.Of(grow, s.Padding(7, 6), s.Height(34), s.FontSize(14.5), s.TextColor(ink), s.FontWeight(s.Regular),
-			s.BorderWidth(0), s.Radius(5), s.Background(s.Transparent), s.Hover(s.Background(soft)),
-			s.Focused(s.Background(soft), s.BorderWidth(0)), wash)
+		inputStyle := s.Of(grow, s.Padding(7, 9), s.Height(35), s.FontSize(14.5), s.TextColor(ink), s.FontWeight(s.Regular),
+			s.BorderWidth(1), s.Radius(5), s.BorderColor(s.Transparent), a.wallFill(wallPanel, soft),
+			a.rowFill(edited, tint, cobalt.Alpha(.16)), s.When(edited, s.BorderColor(blue.Alpha(.25)), s.Padding(7, 31, 7, 9)),
+			s.Hover(s.BorderColor(edge)), s.Focused(s.Background(paper), s.BorderColor(blue)), wash)
 		if multiline {
-			ui.TextArea(text).OnChange(change).Placeholder(placeholder).Label("编辑"+fieldName(k)).Style(inputStyle, s.Height(62), s.Margin(5, 0, 0, 0))
+			ui.TextArea(text).OnChange(change).Placeholder(placeholder).Label("编辑"+fieldName(k)).Style(inputStyle, s.Height(68), s.Margin(6, 0, 0, 0), s.When(short, s.Height(56))).Ref(&input)
 		} else {
-			input := ui.TextInput(text).OnChange(change).Placeholder(placeholder).Label("编辑" + fieldName(k)).Style(inputStyle)
+			ui.TextInput(text).OnChange(change).Placeholder(placeholder).Label("编辑" + fieldName(k)).Style(inputStyle).Ref(&input)
 			if many(k) {
 				input.Tooltip("多个值用中文分号「；」分隔，反斜线可转义")
 			}
 		}
 		ui.Show(edited, func() {
-			tool("rotate-ccw", "恢复 "+fieldName(k), func() {
+			reset := tool("rotate-ccw", "恢复 "+fieldName(k), func() {
 				text.Set(fieldText(k, e.record.Tags[k]))
 				a.set(e, k, e.record.Tags[k])
-			}).Style(s.Width(22), s.Height(24), s.NoShrink(true), s.TextColor(blue), feedback)
+				a.afterRestore(e.record.ID)
+				input.Focus()
+			}).Style(s.Position(s.Absolute), s.Right(3), s.Top(10), s.Width(26), s.Height(27), s.TextColor(blue), s.When(short, s.Top(8)), feedback)
+			reset.Tooltip("还原为 " + first(previewLine(fieldText(k, e.record.Tags[k])), "空白"))
 		})
 	})
 }
@@ -273,11 +345,12 @@ func (a *App) fieldRow(e *editor, keys ...string) {
 	})
 }
 func (a *App) basic(e *editor) {
-	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(4, 22, 18, 22), s.When(func() bool { return a.c.Size().Get().Width < 1280 }, s.Padding(4, 16, 18, 16))).Children(func() {
+	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(13, 22, 18, 22), s.When(func() bool { return a.c.Size().Get().Width < 1280 }, s.Padding(8, 16, 18, 16))).Children(func() {
 		a.fieldRow(e, "TITLE")
 		a.fieldRow(e, "ARTIST")
 		a.fieldRow(e, "ALBUM")
 		a.fieldRow(e, "ALBUMARTIST")
+		ui.Box().Style(rule, s.Margin(9, 0))
 		a.fieldRow(e, "TRACKNUMBER", "DISCNUMBER")
 		a.fieldRow(e, "DATE", "GENRE")
 		a.fieldRow(e, "COMPOSER", "LYRICIST")
@@ -362,6 +435,10 @@ func (a *App) artEditor(e *editor) {
 			if b != nil {
 				data := e.art()
 				text = "内嵌封面  ·  " + bytesLabel(int64(len(data)))
+				if e.externalArt() {
+					data = e.external.Data
+					text = "目录预览  ·  " + filepath.Base(e.external.Path) + "  ·  未内嵌"
+				}
 				ctx, cancel := context.WithCancel(a.ctx)
 				ui.OnCleanup(cancel)
 				go func() {
@@ -382,8 +459,12 @@ func (a *App) artEditor(e *editor) {
 		})
 		ui.Row().Style(s.Gap(9)).Children(func() {
 			action("image", "选择图片", gentle, func() { a.pickCover(e) })
-			action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
-			action("trash-2", "移除", ghost, func() { a.apply(e, media.Patch{ChangeCover: true}) }).Style(s.TextColor(danger)).Disabled(func() bool { return e.cover.Get() == nil })
+			ui.Show(func() bool { e.cover.Get(); return e.externalArt() }, func() {
+				action("image", "嵌入目录封面", primary, func() { a.apply(e, media.Patch{ChangeCover: true, Cover: e.external.Data}) }).Tooltip(e.external.Path)
+			}, func() {
+				action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
+				action("trash-2", "移除", ghost, func() { a.apply(e, media.Patch{ChangeCover: true}) }).Style(s.TextColor(danger)).Disabled(func() bool { return e.cover.Get() == nil })
+			})
 		})
 		ui.Text("JPG、PNG、WebP、GIF  ·  最大 20 MiB").Style(caption)
 	})

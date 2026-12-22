@@ -13,6 +13,45 @@ import (
 	"time"
 )
 
+// Optional independent decoding checks for the extra formats.
+func TestMoreAudioFormats(t *testing.T) {
+	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
+		t.Skip("set MEIKOTAG_INTEROP=1 with ffmpeg available")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, tc := range []struct{ ext, codec, mux string }{
+		{"caf", "pcm_s16le", "caf"}, {"alac", "alac", "ipod"}, {"m4r", "aac", "ipod"}, {"mp4a", "aac", "mp4"},
+		{"mpa", "mp2", "mp2"}, {"mpga", "libmp3lame", "mp3"}, {"adts", "aac", "adts"}, {"vorbis", "libvorbis", "ogg"},
+	} {
+		t.Run(tc.ext, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "demo."+tc.ext)
+			ff := func(args ...string) []byte {
+				t.Helper()
+				b, err := exec.CommandContext(ctx, "ffmpeg", append([]string{"-loglevel", "error", "-nostdin"}, args...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v %s", err, b)
+				}
+				return b
+			}
+			ff("-f", "lavfi", "-i", "sine=duration=0.15", "-c:a", tc.codec, "-f", tc.mux, path)
+			decode := func() []byte { return ff("-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-") }
+			before := decode()
+			r, err := Read(path)
+			if err != nil || r.Rate != 44100 {
+				t.Fatal(err, r.Summary)
+			}
+			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"春风"}, "LYRICS": {"[00:00.01]雨"}, "LYRICS:TRANSLATION": {"rain"}}}, false)
+			if err != nil || !r.HasLyrics || r.Title != "春风" {
+				t.Fatal(err, r.Summary)
+			}
+			if len(before) == 0 || !bytes.Equal(before, decode()) {
+				t.Fatal("audio changed")
+			}
+		})
+	}
+}
+
 // Optional interoperability smoke with the same executable as the fallback player.
 func TestExternalAudioRoundTrip(t *testing.T) {
 	if os.Getenv("MEIKOTAG_INTEROP") != "1" {

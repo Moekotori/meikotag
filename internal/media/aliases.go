@@ -8,7 +8,7 @@ import (
 
 func isMP4(format string) bool {
 	switch format {
-	case "MP4", "M4A", "M4B", "M4P":
+	case "MP4", "M4A", "M4B", "M4P", "ALAC", "MP4A", "M4R":
 		return true
 	}
 	return false

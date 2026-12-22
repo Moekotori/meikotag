@@ -2,7 +2,6 @@ package lyrics
 
 import (
 	"cmp"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"html"
@@ -23,6 +22,7 @@ var (
 	word       = regexp.MustCompile(`\((\d{1,10}),(\d{1,8})(?:,\d+)?\)`)
 	kTag       = regexp.MustCompile(`<\d+,\d+,\d+>`)
 	clock      = regexp.MustCompile(`(?:\d{1,3}:)?\d{1,3}:\d{2}[\.,]\d{1,3}`)
+	ttmlRoot   = regexp.MustCompile(`<(?:[[:alnum:]_.-]+:)?tt(?:\s|>)`)
 	ttmlTime   = regexp.MustCompile(`(?i)\b(?:begin|end)\s*=\s*["']([^"']+)["']`)
 	xmlTag     = regexp.MustCompile(`<[^>]*>`)
 	assTag     = regexp.MustCompile(`\{[^}]*\}`)
@@ -75,7 +75,7 @@ func Detect(text string) string {
 		return "空白"
 	case strings.HasPrefix(strings.TrimSpace(text), "{") && strings.Contains(text, `"echo.lyrics"`):
 		return EchoJSON
-	case strings.Contains(text, "<tt ") || strings.Contains(text, "<tt>") || strings.Contains(text, "<tt:tt"):
+	case strings.Contains(text, "<") && ttmlRoot.MatchString(text):
 		return "TTML"
 	case strings.Contains(text, "LyricContent="):
 		return "QRC"
@@ -115,13 +115,11 @@ func parseDetected(text, kind string) []Line {
 		return echoPreview(text)
 	case "TTML":
 		return parseTTML(text)
-	case "VTT", "SRT":
-		return parseSRT(text)
 	case "QRC":
 		if m := qrcXML.FindStringSubmatch(text); m != nil {
 			text = html.UnescapeString(m[1])
 		}
-	case "KSC", "TRC", "LYL", "LYS", "LQE", "SPL", "MPL2", "SAMI", "SBV", "YTT", "Lyrics YAML", "Lyrics JSON", "BCC", "JSON3":
+	case "SRT", "VTT", "ASS", "SUB", "MicroDVD", "LAB", "KSC", "TRC", "LYL", "LYS", "LQE", "SPL", "MPL2", "SAMI", "SBV", "YTT", "Lyrics YAML", "Lyrics JSON", "BCC", "JSON3":
 		var result []Line
 		for _, l := range structured(kind, text) {
 			v := Line{Start: l.at(), Text: l.Text}
@@ -140,16 +138,6 @@ func parseDetected(text, kind string) []Line {
 	for _, raw := range strings.Split(text, "\n") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" || lrcMeta.MatchString(raw) {
-			continue
-		}
-		if kind == "ASS" {
-			if strings.HasPrefix(raw, "Dialogue:") {
-				f := strings.SplitN(raw, ",", 10)
-				if len(f) != 10 {
-					continue
-				}
-				lines = append(lines, Line{parseClock(f[1]), parseClock(f[2]), strings.ReplaceAll(assTag.ReplaceAllString(f[9], ""), `\N`, "\n")})
-			}
 			continue
 		}
 		if p := wordHead.FindStringSubmatch(raw); p != nil {
@@ -176,66 +164,19 @@ func parseDetected(text, kind string) []Line {
 	return lines
 }
 func parseTTML(text string) []Line {
-	var out []Line
-	d := xml.NewDecoder(strings.NewReader(text))
-	d.Strict = false
-	var line *Line
-	var b strings.Builder
-	for {
-		tok, e := d.Token()
-		if e != nil {
-			break
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			if t.Name.Local == "p" {
-				line = &Line{Start: -1}
-				b.Reset()
-			}
-			if line == nil {
-				continue
-			}
-			if t.Name.Local == "br" {
-				b.WriteByte('\n')
-			}
-			for _, a := range t.Attr {
-				if a.Name.Local == "begin" && (t.Name.Local == "p" || line.Start < 0) {
-					line.Start = parseClock(a.Value)
-				}
-				if a.Name.Local == "end" {
-					line.End = max(line.End, parseClock(a.Value))
-				}
-			}
-		case xml.CharData:
-			if line != nil {
-				b.Write(t)
-			}
-		case xml.EndElement:
-			if t.Name.Local == "p" && line != nil {
-				line.Text = strings.TrimSpace(b.String())
-				out = append(out, *line)
-				line = nil
-			}
-		}
+	cues, err := ttmlCues(text)
+	if err != nil {
+		return nil
 	}
-	return out
-}
-func parseSRT(text string) []Line {
-	var lines []Line
-	rows := strings.Split(text, "\n")
-	for i := 0; i < len(rows); i++ {
-		if !strings.Contains(rows[i], "-->") {
-			continue
+	lines := make([]Line, len(cues))
+	for i, c := range cues {
+		body := c.Text
+		for _, v := range []string{c.Translation, c.Roman} {
+			if v != "" {
+				body += "\n" + v
+			}
 		}
-		times := clock.FindAllString(rows[i], 2)
-		if len(times) != 2 {
-			continue
-		}
-		var content []string
-		for i++; i < len(rows) && strings.TrimSpace(rows[i]) != ""; i++ {
-			content = append(content, rows[i])
-		}
-		lines = append(lines, Line{parseClock(times[0]), parseClock(times[1]), html.UnescapeString(xmlTag.ReplaceAllString(strings.Join(content, "\n"), ""))})
+		lines[i] = Line{Start: c.Start, End: c.End, Text: body}
 	}
 	return lines
 }
@@ -264,10 +205,12 @@ func Shift(text string, delta int64) (string, error) {
 			})
 		}
 		return v, nil
-	case "VTT", "SRT", "ASS":
+	case "VTT", "SRT":
+		return shiftSubtitles(text, kind, delta)
+	case "ASS":
 		rows := strings.Split(text, "\n")
 		for i, s := range rows {
-			if !strings.Contains(s, "-->") && !strings.HasPrefix(s, "Dialogue:") {
+			if !strings.HasPrefix(strings.TrimSpace(s), "Dialogue:") {
 				continue
 			}
 			n := 0
@@ -276,29 +219,12 @@ func Shift(text string, delta int64) (string, error) {
 				if n > 2 {
 					return old
 				}
-				v := SubtitleTime(shift(parseClock(old)), kind != "SRT")
-				if kind == "ASS" {
-					return strings.TrimPrefix(v[:len(v)-1], "0")
-				}
-				return v
+				return strings.TrimPrefix(centisecondTime(shift(parseClock(old))), "0")
 			})
 		}
 		return strings.Join(rows, "\n"), nil
 	case "TTML":
-		valid := true
-		out := ttmlTime.ReplaceAllStringFunc(text, func(s string) string {
-			v := ttmlTime.FindStringSubmatch(s)[1]
-			ms := parseClock(v)
-			if ms < 0 {
-				valid = false
-				return s
-			}
-			return strings.Replace(s, v, SubtitleTime(shift(ms), true), 1)
-		})
-		if !valid {
-			return text, errors.New("时间格式不支持整体偏移，已保留原文")
-		}
-		return out, nil
+		return shiftTTML(text, delta)
 	}
 	return shiftStructured(kind, text, delta)
 }
@@ -307,46 +233,60 @@ func Convert(text, target string) (string, error) {
 	if target == "" || target == "原文" {
 		return text, nil
 	}
-	lines := Parse(text)
-	if len(lines) == 0 {
+	// Use the editable sheet rather than the line-only preview. Otherwise
+	// converting one rich format to another silently flattens every word.
+	rows, headers, err := readRows(text)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
 		return "", errors.New("未识别到歌词行，请使用原文导出")
 	}
-	var b strings.Builder
-	if target == "VTT" {
-		b.WriteString("WEBVTT\n\n")
+	if target != "TXT" && target != EchoJSON {
+		for _, c := range rows {
+			if c.Start < 0 && strings.TrimSpace(c.Text) != "" {
+				return "", errors.New("请先为纯文本添加时间戳")
+			}
+		}
 	}
-	if target == "TTML" {
-		b.WriteString(`<tt xmlns="http://www.w3.org/ns/ttml"><body><div>` + "\n")
+	if target != "TXT" {
+		rows = slices.DeleteFunc(rows, func(c Cue) bool { return c.Start < 0 && c.Text == "" })
 	}
-	for i, l := range lines {
-		if target != "TXT" && l.Start < 0 {
+	if target == EchoJSON {
+		return ExportEcho(map[string][]string{Main: {text}}, 0)
+	}
+	return (&Sheet{Cues: rows, headers: map[string][]string{Main: headers}}).Render(target)
+}
+
+// ExportTrack includes matching sidecar timing and translations when the
+// selected output can carry them. Source exports always keep the selected
+// field intact and conversions of a secondary lane remain independent.
+func ExportTrack(tags map[string][]string, duration int64, key, target string) (string, error) {
+	if target == EchoJSON {
+		return ExportEcho(tags, duration)
+	}
+	raw := tagValue(tags, key)
+	if key != Main || target == "原文" || target == "" || target == "TXT" || target == "LRC" {
+		return Convert(raw, target)
+	}
+	book, err := OpenSheet(tags, duration, Main)
+	if err != nil {
+		return "", err
+	}
+	switch target {
+	case "TTML", "LQE":
+		if book.Blocked(Trans) || book.Blocked(Roman) || target == "TTML" && book.Blocked(Kana) {
+			return "", errors.New("附加轨未对齐，请先在详细编辑中校正")
+		}
+	}
+	if book.Blocked(Word) {
+		return "", errors.New("逐字轨未对齐，请先在详细编辑中校正")
+	}
+	book.Cues = slices.DeleteFunc(book.Cues, func(c Cue) bool { return c.Start < 0 && c.Text == "" })
+	for _, c := range book.Cues {
+		if c.Start < 0 {
 			return "", errors.New("请先为纯文本添加时间戳")
 		}
-		end := l.End
-		if end <= l.Start {
-			end = l.Start + 4000
-			if i+1 < len(lines) && lines[i+1].Start > l.Start {
-				end = lines[i+1].Start
-			}
-		}
-		switch target {
-		case "TXT":
-			b.WriteString(l.Text + "\n")
-		case "LRC":
-			fmt.Fprintf(&b, "[%s]%s\n", Time(l.Start), strings.ReplaceAll(l.Text, "\n", " / "))
-		case "SRT", "VTT":
-			if target == "SRT" {
-				fmt.Fprintf(&b, "%d\n", i+1)
-			}
-			fmt.Fprintf(&b, "%s --> %s\n%s\n\n", SubtitleTime(l.Start, target == "VTT"), SubtitleTime(end, target == "VTT"), l.Text)
-		case "TTML":
-			fmt.Fprintf(&b, `<p begin="%s" end="%s">%s</p>`+"\n", SubtitleTime(l.Start, true), SubtitleTime(end, true), strings.ReplaceAll(html.EscapeString(l.Text), "\n", "<br/>"))
-		default:
-			return "", errors.New("未知目标格式")
-		}
 	}
-	if target == "TTML" {
-		b.WriteString("</div></body></tt>")
-	}
-	return strings.TrimSuffix(b.String(), "\n"), nil
+	return book.Render(target)
 }

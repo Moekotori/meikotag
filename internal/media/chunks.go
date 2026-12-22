@@ -35,6 +35,7 @@ type layout struct {
 	bext, endPad             int64
 	order                    byteOrder
 	kind                     string
+	pcm                      *PCMDecoder
 }
 
 func inspectChunks(r *Record, full bool) error {
@@ -374,6 +375,12 @@ func (l *layout) wave(h []byte) error {
 					r.Bits = int(bits)
 				}
 			}
+			if l.pcm != nil {
+				if l.pcm.block != 0 {
+					return errLayout
+				}
+				l.pcm.codec, l.pcm.block, l.pcm.bits = codec, int(block), int(l.order.Uint16(b[14:]))
+			}
 			switch codec {
 			case 1:
 				r.Codec = "PCM"
@@ -387,10 +394,13 @@ func (l *layout) wave(h []byte) error {
 				r.Codec = fmt.Sprintf("WAVE 0x%04X", codec)
 			}
 		case "data":
+			if l.pcm != nil && n > 0 {
+				l.pcm.add(pos, n)
+			}
 			data += n
 			gotData = true
 		case "ID3 ", "id3 ", "ID32":
-			if n > 0 {
+			if n > 0 && l.pcm == nil {
 				if err = l.id3(pos, n, off, next); err != nil {
 					return err
 				}

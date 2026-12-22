@@ -62,13 +62,13 @@ func TestEchoCompanionTimelines(t *testing.T) {
 }
 func TestSidecarLookup(t *testing.T) {
 	stem := filepath.Join(t.TempDir(), "[演奏] 01.夏")
-	for _, suffix := range []string{"lrc", "echo-lyrics.json", "tlrc", "rlrc", "lyricsfile.yaml", "yaml", "png", "json", "xx.tmp"} {
+	for _, suffix := range []string{"lrc", "echo-lyrics.json", "tlrc", "rlrc", "lyricsfile.yaml", "yaml", "png", "json", "xx.tmp", "sub", "lab"} {
 		if err := os.WriteFile(stem+"."+suffix, []byte("source"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	files := FindSidecars(t.Context(), stem+".flac")
-	if len(files) != 5 || Companion(files[3]) != "LYRICS:TRANSLATION" || Companion(files[4]) != "LYRICS:ROMANIZATION" {
+	if len(files) != 7 || Companion(files[3]) != "LYRICS:TRANSLATION" || Companion(files[4]) != "LYRICS:ROMANIZATION" || !strings.HasSuffix(files[5], ".sub") || !strings.HasSuffix(files[6], ".lab") {
 		t.Fatal(files)
 	}
 }

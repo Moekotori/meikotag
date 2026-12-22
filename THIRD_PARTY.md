@@ -8,6 +8,7 @@ Windows x64 包随附的许可文本位于 `licenses/`。依赖版本和检查�
 | [go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55) | [SQLite](https://sqlite.org/) 本地存储、FTS5、只读 ECHO 连接 |
 | [go-taglib v0.15.1](https://github.com/sentriz/go-taglib/tree/v0.15.1) | 通用音频标签读写，内含 [TagLib 2.1.1](https://github.com/taglib/taglib/tree/v2.1.1) 的 Wasm 模块 |
 | [wazero](https://github.com/tetratelabs/wazero) | 在 Go 进程内按需运行标签模块 |
+| [Pion Opus v0.2.0](https://github.com/pion/opus/tree/v0.2.0) | Opus 试听解码，许可及变换表声明见 `licenses/github.com-pion-opus-LICENSE.txt` |
 | [Go](https://go.dev/)、[x/image](https://pkg.go.dev/golang.org/x/image)、[x/net](https://pkg.go.dev/golang.org/x/net)、[x/sys](https://pkg.go.dev/golang.org/x/sys)、[x/text](https://pkg.go.dev/golang.org/x/text) | 运行时、图片、字符集、网络、系统接口 |
 | [purego](https://github.com/ebitengine/purego)、[go-text/typesetting](https://github.com/go-text/typesetting) | 平台调用与排版 |
 | [bitio](https://github.com/icza/bitio)、[oggvorbis](https://github.com/jfreymuth/oggvorbis)、[flac](https://github.com/mewkiz/flac)、[pkg](https://github.com/mewkiz/pkg)、[term](https://github.com/mewpkg/term)、[go-mp3](https://github.com/tphakala/go-mp3)、[simd](https://github.com/tphakala/simd) | 试听与依赖的辅助组件 |

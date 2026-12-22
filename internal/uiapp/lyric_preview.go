@@ -1,0 +1,187 @@
+package uiapp
+
+import (
+	"cmp"
+	"context"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/lyrics"
+)
+
+type previewSource struct{ key, path string }
+
+func (src previewSource) label() string {
+	if src.path != "" {
+		return filepath.Base(src.path)
+	}
+	if src.key != "" {
+		return lyricName(src.key)
+	}
+	return "选择歌词"
+}
+
+// File choices are local to this view. Previewing a sidecar must never
+// stage a tag edit or change the track targeted by the editor.
+func (a *App) previewLyrics(e *editor) {
+	tags := e.allTags()
+	keys := slices.DeleteFunc(tags.LyricsKeys(), func(k string) bool { return tags.First(k) == "" })
+	choice := ui.NewSignal(previewSource{})
+	source := ui.NewMemo(func() previewSource {
+		if src := choice.Get(); src != (previewSource{}) {
+			return src
+		}
+		if k := e.lyricKey.Get(); tags.First(k) != "" {
+			return previewSource{key: k}
+		}
+		if len(keys) > 0 {
+			return previewSource{key: keys[0]}
+		}
+		return previewSource{path: firstValue(e.sidecars.Get())}
+	})
+	choose := func() {
+		if path := a.chooseFile("预览歌词文件", lyrics.Extensions); path != "" {
+			choice.Set(previewSource{path: path})
+		}
+	}
+	ui.Column().Style(grow, s.Padding(12, 16), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
+			ui.Button("").Label("预览来源").Style(button, grow, s.Height(32)).Children(func() {
+				icon("captions", 16).Style(s.TextColor(blue))
+				ui.Text(func() string { return source.Get().label() }).Style(label, grow, s.FontSize(13))
+				icon("chevron-down", 14)
+			}).Menu(func(m *ui.Menu) {
+				for _, key := range keys {
+					src := previewSource{key: key}
+					m.Item(src.label()).Radio(source.Peek() == src).OnClick(func() { choice.Set(src) })
+				}
+				for _, path := range e.sidecars.Peek() {
+					src := previewSource{path: path}
+					m.Item(src.label()).Radio(source.Peek() == src).OnClick(func() { choice.Set(src) })
+				}
+				m.Item("选择其他歌词文件…").OnClick(choose)
+			})
+			tool("folder-open", "预览本地歌词文件", choose)
+			action("", "返回编辑", ghost, func() { a.tab.Set("lyrics") }).Style(smallStyle, s.TextColor(blue))
+		})
+		ui.DynamicOn(source.Get, func(src previewSource) {
+			if src == (previewSource{}) {
+				previewMessage("暂无歌词，可选择本地歌词文件试听")
+				return
+			}
+			result := ui.NewAsync(nil, func(ctx context.Context, _ struct{}) (*lyricPreview, error) {
+				raw := tags.First(src.key)
+				if src.path != "" {
+					doc, err := lyrics.Open(src.path, "")
+					if err != nil {
+						return nil, err
+					}
+					raw = doc.Text
+				}
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				return newLyricPreview(lyrics.Parse(raw)), nil
+			})
+			ui.Errored(func(err error, _ func()) { previewMessage(err.Error()) }, func() {
+				ui.Loading(func() { previewMessage("正在读取歌词…") }, func() {
+					ui.DynamicOn(result.Get, a.previewRows)
+				})
+			})
+		})
+	})
+}
+
+func previewMessage(message string) {
+	ui.Column().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Padding(12)).Children(func() {
+		ui.Text(message).Style(s.TextColor(muted), s.TextAlign(s.Center))
+	})
+}
+
+type lyricPreview struct {
+	lines []lyrics.Line
+	edges []int64
+}
+
+// Resolve missing line ends once. Equal starts share the next distinct
+// start, while explicit subtitle ends can overlap or leave a silent gap.
+func newLyricPreview(lines []lyrics.Line) *lyricPreview {
+	p := &lyricPreview{}
+	slices.SortStableFunc(lines, func(a, b lyrics.Line) int { return cmp.Compare(a.Start, b.Start) })
+	var next int64
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := &lines[i]
+		if l.Start < 0 {
+			break
+		}
+		if i+1 < len(lines) && lines[i+1].Start > l.Start {
+			next = lines[i+1].Start
+		}
+		if l.End <= l.Start {
+			l.End = next
+		}
+	}
+	p.lines = slices.DeleteFunc(lines, func(l lyrics.Line) bool { return strings.TrimSpace(l.Text) == "" })
+	for _, l := range p.lines {
+		if l.Start >= 0 {
+			p.edges = append(p.edges, l.Start)
+			if l.End > 0 {
+				p.edges = append(p.edges, l.End)
+			}
+		}
+	}
+	slices.Sort(p.edges)
+	p.edges = slices.Compact(p.edges)
+	return p
+}
+
+func (p *lyricPreview) at(ms int64) int64 {
+	i := sort.Search(len(p.edges), func(i int) bool { return p.edges[i] > ms })
+	if i == 0 {
+		return -1
+	}
+	return p.edges[i-1]
+}
+
+func (a *App) previewRows(p *lyricPreview) {
+	if len(p.lines) == 0 {
+		previewMessage("没有可预览的歌词行")
+		return
+	}
+	ids := make([]int, len(p.lines))
+	for i := range ids {
+		ids[i] = i
+	}
+	clock := ui.NewMemo(func() int64 { return p.at(a.player.ms.Get()) })
+	list := ui.List(ids, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+		l := p.lines[i]
+		now := func() bool {
+			at := clock.Get()
+			return l.Start >= 0 && at >= l.Start && (l.End == 0 || at < l.End)
+		}
+		row := ui.Column().Style(s.Padding(12, 16), s.Radius(7), s.When(now, s.Background(tint)), wash)
+		if l.Start >= 0 {
+			row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(hover))).
+				Tooltip("跳到 " + lyrics.Time(l.Start)).OnClick(func() { a.player.seek(l.Start) })
+		}
+		row.Children(func() {
+			selectionMark(now, 10)
+			ui.Text(l.Text).Style(s.FontSize(17), s.FontWeight(s.Medium), s.LineHeight(1.5),
+				s.TextColor(body), s.When(now, s.TextColor(blue)), wash)
+		})
+	}).EstimatedRowHeight(50).Overscan(2)
+	list.Style(grow).Label("歌词预览")
+	if len(p.edges) == 0 {
+		ui.Text("没有时间戳，可手动滚动查看").Style(caption)
+		return
+	}
+	ui.Watch(func() int {
+		at := clock.Get()
+		i := sort.Search(len(p.lines), func(i int) bool { return p.lines[i].Start > at })
+		return max(0, i-1)
+	}, func(i, _ int) { revealCue(list, i) })
+}

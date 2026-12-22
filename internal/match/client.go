@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"meikotag/internal/media"
 )
@@ -55,10 +54,12 @@ func NewClient() *Client {
 }
 func allowed(host string) bool {
 	switch host {
+	case "c.y.qq.com", "y.gtimg.cn", "raw.githubusercontent.com":
+		return true
 	case "music.163.com", "lrclib.net", "musicbrainz.org", "itunes.apple.com", "coverartarchive.org", "archive.org":
 		return true
 	}
-	return strings.HasSuffix(host, ".archive.org") || strings.HasSuffix(host, ".music.126.net")
+	return strings.HasSuffix(host, ".archive.org") || strings.HasSuffix(host, ".music.126.net") || strings.HasSuffix(host, ".mzstatic.com")
 }
 func (c *Client) wait(ctx context.Context, host string) error {
 	var wait time.Duration
@@ -115,7 +116,7 @@ func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reser
 	if e != nil {
 		return nil, e
 	}
-	if req.URL.Scheme != "https" || !allowed(req.URL.Hostname()) {
+	if req.URL.Scheme != "https" || !allowed(req.URL.Hostname()) || req.URL.Hostname() == "raw.githubusercontent.com" && !strings.HasPrefix(req.URL.Path, "/amll-dev/amll-ttml-db/refs/heads/main/") {
 		return nil, errors.New("无效的数据地址")
 	}
 	if req.URL.Hostname() != reservedHost {
@@ -126,6 +127,9 @@ func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reser
 	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
 	if req.URL.Host == "music.163.com" {
 		req.Header.Set("Referer", "https://music.163.com/")
+	}
+	if req.URL.Host == "c.y.qq.com" {
+		req.Header.Set("Referer", "https://y.qq.com/")
 	}
 	res, e := c.http.Do(req)
 	if e != nil {
@@ -172,6 +176,7 @@ func (c *Client) json(ctx context.Context, path string, out any) error {
 }
 
 type Result struct {
+	Reports         []SourceReport
 	List            []Candidate
 	Problems        []string
 	Finished, Total int
@@ -202,51 +207,7 @@ func (c *Client) lookup(ctx context.Context, name string, q Query, fn provider) 
 	return list, err
 }
 func (c *Client) Search(ctx context.Context, q Query, scope string, update func(Result)) Result {
-	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title+q.Artist) > 512 {
-		return Result{Problems: []string{"请输入有效的曲名和艺术家"}}
-	}
-	providers := map[string]provider{NetEase: c.netease}
-	if scope == OnlyLyrics || scope == All {
-		providers[LRCLib] = c.lrclib
-	}
-	if scope != OnlyLyrics {
-		providers[MusicBrainz] = c.brainz
-	}
-	if scope == All || scope == OnlyTags {
-		providers[ITunes] = c.itunes
-	}
-	return c.search(ctx, q, providers, update)
-}
-func (c *Client) search(ctx context.Context, q Query, providers map[string]provider, update func(Result)) Result {
-	type part struct {
-		name string
-		list []Candidate
-		err  error
-	}
-	jobs := make(chan part, len(providers))
-	for name, fn := range providers {
-		go func() { items, e := c.lookup(ctx, name, q, fn); jobs <- part{name, items, e} }()
-	}
-	out := Result{Total: len(providers)}
-	for range providers {
-		select {
-		case <-ctx.Done():
-			return out
-		case p := <-jobs:
-			out.Finished++
-			if p.err != nil {
-				out.Problems = append(out.Problems, p.name+" · "+p.err.Error())
-			}
-			out.List = append(out.List, p.list...)
-			if update != nil || out.Finished == out.Total {
-				Rank(q, out.List)
-			}
-			if update != nil {
-				update(Result{slices.Clone(out.List), slices.Clone(out.Problems), out.Finished, out.Total})
-			}
-		}
-	}
-	return out
+	return c.SearchWith(ctx, q, scope, Options{}, nil, update)
 }
 
 func set(t media.Tags, k, v string) {
@@ -301,9 +262,9 @@ func (c *Client) lrclib(ctx context.Context, q Query) ([]Candidate, error) {
 func (c *Client) itunes(ctx context.Context, q Query) ([]Candidate, error) {
 	var data struct {
 		Results []struct {
-			TrackID, TrackTimeMillis                                                                   int64
-			TrackNumber, DiscNumber                                                                    int
-			TrackName, ArtistName, CollectionName, ReleaseDate, PrimaryGenreName, CollectionArtistName string
+			TrackID, TrackTimeMillis                                                                                  int64
+			TrackNumber, DiscNumber                                                                                   int
+			TrackName, ArtistName, CollectionName, ReleaseDate, PrimaryGenreName, CollectionArtistName, ArtworkURL100 string
 		}
 	}
 	region := "US"
@@ -323,6 +284,7 @@ func (c *Client) itunes(ctx context.Context, q Query) ([]Candidate, error) {
 	var out []Candidate
 	for _, s := range data.Results {
 		item := newCandidate(ITunes, strconv.FormatInt(s.TrackID, 10), s.TrackName, s.ArtistName, s.CollectionName, s.TrackTimeMillis)
+		item.ArtURL = strings.Replace(s.ArtworkURL100, "100x100bb", "1200x1200bb", 1)
 		set(item.Tags, "DATE", strings.Split(s.ReleaseDate, "T")[0])
 		set(item.Tags, "GENRE", s.PrimaryGenreName)
 		set(item.Tags, "ALBUMARTIST", s.CollectionArtistName)

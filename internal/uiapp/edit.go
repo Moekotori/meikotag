@@ -17,6 +17,7 @@ import (
 )
 
 var fields = map[string]string{
+	"ORIGINALTITLE": "原曲", "MIXER": "混音",
 	"BWF_DESCRIPTION": "广播描述", "BWF_ORIGINATOR": "制作机构", "BWF_DATE": "录音日期",
 	"TITLE": "曲名", "ARTIST": "艺术家", "ALBUM": "专辑", "ALBUMARTIST": "专辑艺术家", "TRACKNUMBER": "音轨号", "DISCNUMBER": "碟号", "DATE": "发行日期", "GENRE": "流派", "COMPOSER": "作曲", "BPM": "BPM", "COMMENT": "备注", "LYRICIST": "作词", "LABEL": "发行厂牌", "ISRC": "ISRC", "COPYRIGHT": "版权", "RELEASEDATE": "发布日", "TITLESORT": "曲名排序", "ARTISTSORT": "艺术家排序", "ALBUMSORT": "专辑排序", "ALBUMARTISTSORT": "专辑艺术家排序", "LYRICS": "歌词", "LANGUAGE": "语言", "CONDUCTOR": "指挥", "ARRANGER": "编曲", "MOOD": "情绪", "INITIALKEY": "调性", "GROUPING": "分组", "CATALOGNUMBER": "目录编号", "BARCODE": "条形码", "TRACKTOTAL": "总音轨数", "DISCTOTAL": "总碟数", "ENCODEDBY": "编码者", "SUBTITLE": "副标题", "ENCODING": "编码工具", "RELEASECOUNTRY": "发行地", "MUSICBRAINZ_TRACKID": "MusicBrainz 录音 ID", "MUSICBRAINZ_ALBUMID": "MusicBrainz 专辑 ID", "MUSICBRAINZ_ARTISTID": "艺人 ID", "MUSICBRAINZ_ALBUMARTISTID": "专辑艺人 ID", "MUSICBRAINZ_RELEASEGROUPID": "发行组 ID", "COMPILATION": "合辑", "PERFORMER": "演奏者",
 }
@@ -52,36 +53,12 @@ func fieldValues(k, text string) []string {
 }
 func inc(n int) int { return n + 1 }
 
-func (a *App) changed(e *editor) {
-	id := e.record.ID
-	if e.patch.Empty() {
-		delete(a.drafts, id)
-		a.dirty.Delete(id)
-	} else {
-		stamp, revision := e.record.Stamp, e.record.Revision
-		if e.stale {
-			stamp, revision = a.drafts[id].stamp, a.drafts[id].revision
-		}
-		a.drafts[id] = draft{stamp: stamp, revision: revision, patch: e.patch}
-		a.dirty.Add(id)
-	}
-	a.rememberDraft(id)
-	e.fields.Update(inc)
-}
-func (a *App) set(e *editor, k string, values []string) {
-	if slices.Equal(e.record.Tags[k], values) {
-		delete(e.patch.Tags, k)
-	} else {
-		e.patch.Tags[k] = values
-	}
-	a.changed(e)
-}
 func (a *App) apply(e *editor, p media.Patch) {
 	if a.current.Peek() != e || a.writing.Peek() {
 		return
 	}
 	for k, v := range p.Tags {
-		a.set(e, k, v)
+		e.changeField(k, v)
 	}
 	if p.ChangeCover {
 		e.patch.ChangeCover = !bytes.Equal(p.Cover, e.record.Cover) || len(p.Cover) == 0 && e.record.HasCover
@@ -90,8 +67,8 @@ func (a *App) apply(e *editor, p media.Patch) {
 			e.patch.Cover = nil
 		}
 		a.thumbs.showActive(e)
-		a.changed(e)
 	}
+	a.changed(e)
 	e.version.Update(inc)
 }
 func (a *App) readArt(e *editor, path string) {
@@ -143,14 +120,30 @@ func (a *App) exportCover(e *editor) {
 	}
 }
 
+// Remove a completed draft from the filtered list only after an explicit
+// restore. Requerying on every keystroke can unmount an active text field.
+func (a *App) afterRestore(id int64) {
+	if a.filter.Peek() == "dirty" && !a.dirty.PeekHas(id) {
+		a.clearChecks()
+		a.refresh(0, false)
+	}
+}
+
 func (a *App) reload() {
 	id := a.active.Peek()
 	if id == 0 || a.writing.Peek() {
 		return
 	}
-	fn := func() { delete(a.drafts, id); a.dirty.Delete(id); a.rememberDraft(id); a.load(id) }
+	fn := func() {
+		a.forgetHistory([]int64{id})
+		delete(a.drafts, id)
+		a.dirty.Delete(id)
+		a.rememberDraft(id)
+		a.load(id)
+		a.afterRestore(id)
+	}
 	if a.dirty.PeekHas(id) {
-		a.ask("丢弃当前草稿？", "其他曲目的修改仍会保留。", "重新读取", fn)
+		a.ask("放弃当前歌曲的修改？", "将从文件重新读取标签，其他曲目的草稿会保留。", "放弃修改并重读", fn)
 	} else {
 		fn()
 	}
@@ -209,6 +202,7 @@ func (a *App) save() {
 				}
 				return
 			}
+			a.forgetHistory([]int64{id})
 			delete(a.drafts, id)
 			a.dirty.Delete(id)
 			a.draftSeq++

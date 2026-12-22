@@ -89,6 +89,7 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
+	WordSource                                string
 	Candidate                                 Candidate
 	Cover                                     []byte
 	Problems                                  []string
@@ -109,6 +110,11 @@ func (c *Client) resolve(ctx context.Context, cand Candidate, scope string, have
 		err  error
 	}
 	var lyrics chan lyricReply
+	if cand.Source == QQ && (scope == OnlyLyrics || scope == All) {
+		if e := c.qqLyrics(ctx, &cand); e != nil {
+			r.Problems = append(r.Problems, e.Error())
+		}
+	}
 	if cand.Source == NetEase {
 		if !haveLyrics && (scope == OnlyLyrics || scope == All) {
 			lyrics = make(chan lyricReply, 1)

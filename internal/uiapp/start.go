@@ -20,8 +20,8 @@ func drawRecord(p *ui.Painter, b ui.Rect) {
 	for _, f := range []float32{.93, .913, .895, .818, .799, .745, .72, .695, .63, .614, .54, .52, .50, .48} {
 		p.Border(circle(f), s.Hex("#303544"), .85, d/2)
 	}
-	p.Fill(circle(.39), s.Hex("#8293ef"), d/2)
-	p.Border(circle(.33), s.Hex("#c9d3ff"), 1, d/2)
+	p.Fill(circle(.39), cobalt, d/2)
+	p.Border(circle(.33), onAccent.Alpha(.65), 1, d/2)
 	p.Fill(circle(.04), paper, d/2)
 }
 
@@ -34,10 +34,12 @@ func (a *App) startPanel() {
 				size = 201
 			}
 			over := ui.NewSignal(false)
-			ui.Box().Style(s.Width(size*1.39), s.Height(size), s.NoShrink(true), s.Cursor(s.CursorPointer)).
-				Label("打开音乐文件").OnHover(over.Set).OnClick(func() { a.pick(false) }).Children(func() {
+			sleeve := ui.Box().Style(s.Width(size*1.39), s.Height(size), s.NoShrink(true), s.Cursor(s.CursorPointer)).
+				Label("打开音乐文件").Role(ui.RoleButton).Focusable().OnHover(over.Set).OnClick(func() { a.pick(false) })
+			hot := func() bool { return over.Get() || sleeve.Focused() }
+			sleeve.Children(func() {
 				ui.Box().Style(s.Position(s.Absolute), s.Top(size*.028), s.Left(size*.43), s.Width(size*.944), s.Height(size*.944),
-					s.Enter(s.X(-size*.38)), s.When(over, s.X(19)),
+					s.Enter(s.X(-size*.38)), s.When(hot, s.X(19)),
 					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 350 * time.Millisecond, Ease: ui.EaseOut}, Pose: true})).
 					Draw(drawRecord)
 				// The jacket only belongs to the empty view. Size it for the
@@ -46,26 +48,32 @@ func (a *App) startPanel() {
 					data, _ := assets.ReadFile("assets/sleeve.webp")
 					bitmap := decode(data, min(640, max(1, int(size*scale+.5))))
 					albumImage(bitmap, size, 3).Style(s.Shadow(s.BoxShadow{Y: 7, Blur: 20, Color: s.Hex("#161c3826")}),
-						s.When(over, s.X(-3)), glide)
+						s.When(hot, s.X(-3)), glide)
 				})
 			})
 		})
 		ui.Column().Style(grow, s.Gap(6)).Children(func() {
 			ui.Text("打开音乐").Style(title, s.FontSize(32), s.LetterSpacing(-.7), s.When(small, s.FontSize(27)))
-			ui.Text("把音频文件、文件夹或歌词拖到这里").Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
+			ui.Text("拖入音乐、文件夹或歌词文件").Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
 			for _, item := range []struct {
 				icon, title, key string
 				run              func()
 			}{
 				{"folder-plus", "添加文件夹", "Ctrl + Shift + O", func() { a.pick(true) }},
-				{"file-plus-2", "选择文件", "Ctrl + O", func() { a.pick(false) }},
+				{"file-plus-2", "添加文件", "Ctrl + O", func() { a.pick(false) }},
 				{"captions", "打开歌词", "Ctrl + Shift + L", a.pickLyrics},
 			} {
-				ui.Button("").Label(item.title).OnClick(item.run).Style(ghost, s.Height(41), s.Padding(0, 8), s.Gap(13), s.Justify(s.Start), s.When(small, s.Height(36))).Children(func() {
-					icon(item.icon, 19).Style(s.TextColor(blue))
+				look := ghost
+				keyColor := muted
+				if item.icon == "folder-plus" {
+					look = primary
+					keyColor = onAccent
+				}
+				ui.Button("").Label(item.title).OnClick(item.run).Style(look, s.Height(42), s.Padding(0, 13), s.Gap(12), s.Justify(s.Start), s.When(small, s.Height(36))).Children(func() {
+					icon(item.icon, 18)
 					ui.Text(item.title).Style(s.FontSize(15), s.FontWeight(s.Medium))
 					ui.Spacer()
-					ui.Text(item.key).Style(caption, figures, s.FontSize(12))
+					ui.Text(item.key).Style(caption, figures, s.FontSize(12), s.TextColor(keyColor))
 				})
 			}
 		})

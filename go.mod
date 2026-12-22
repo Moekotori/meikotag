@@ -8,6 +8,7 @@ require (
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/go-text/typesetting v0.3.5
 	github.com/mattn/go-sqlite3 v1.14.55
+	github.com/pion/opus v0.2.0
 	go.senan.xyz/taglib v0.15.1
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.50.0

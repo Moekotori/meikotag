@@ -119,6 +119,7 @@ func (a *App) importTable(p *library.TablePreview) {
 				a.drafts[id] = draft{onDisk: true}
 				a.dirty.Add(id)
 			}
+			a.forgetHistory(ids)
 			a.clearChecks()
 			a.search.Set("")
 			a.filter.Set("dirty")

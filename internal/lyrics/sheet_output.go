@@ -3,6 +3,7 @@ package lyrics
 import (
 	"errors"
 	"fmt"
+	"html"
 	"slices"
 	"strings"
 )
@@ -21,7 +22,7 @@ func (s *Sheet) Validate(mode string) (int, error) {
 	if len(s.Cues) == 0 {
 		return 0, errors.New("请至少保留一行歌词")
 	}
-	requireTime := mode == "SRT" || mode == "VTT" || mode == "YRC" || mode == "KRC" || mode == "QRC" || strings.HasPrefix(s.Key, "SYLT:")
+	requireTime := extraFormat(mode) || mode == "SRT" || mode == "VTT" || mode == "YRC" || mode == "KRC" || mode == "QRC" || strings.HasPrefix(s.Key, "SYLT:")
 	for i, c := range s.Cues {
 		fail := func(note string) (int, error) { return i, fmt.Errorf("第 %d 行 · %s", i+1, note) }
 		if requireTime && c.Start < 0 {
@@ -109,6 +110,9 @@ func (s *Sheet) Render(mode string) (string, error) {
 	if _, e := s.Validate(mode); e != nil {
 		return "", e
 	}
+	if extraFormat(mode) {
+		return s.renderExtra(mode)
+	}
 	if mode == Separated && strings.HasPrefix(s.Key, "SYLT:") {
 		// ID3 stores an event for each start. Emit each timed word as an
 		// event instead of treating enhanced LRC markup as literal text.
@@ -153,7 +157,15 @@ func (s *Sheet) Render(mode string) (string, error) {
 			if mode == "SRT" {
 				fmt.Fprintf(&b, "%d\n", i+1)
 			}
-			fmt.Fprintf(&b, "%s --> %s\n%s\n\n", SubtitleTime(c.Start, mode == "VTT"), SubtitleTime(end, mode == "VTT"), c.Text)
+			payload := html.EscapeString(c.Text)
+			if mode == "VTT" && len(c.Words) > 0 {
+				var err error
+				payload, err = vttWords(c, end)
+				if err != nil {
+					return "", fmt.Errorf("第 %d 行 · %w", i+1, err)
+				}
+			}
+			fmt.Fprintf(&b, "%s --> %s\n%s\n\n", SubtitleTime(c.Start, mode == "VTT"), SubtitleTime(end, mode == "VTT"), payload)
 		default:
 			fmt.Fprintf(&b, "[%d,%d]", c.Start, end-c.Start)
 			if len(c.Words) == 0 && c.Text != "" {

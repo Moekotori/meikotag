@@ -16,6 +16,8 @@ func dialogTitle(ico, text string, dismiss func()) {
 	})
 }
 func (a *App) dialogs() {
+	ui.DialogFor(a.organizer, a.organizeDialog)
+	ui.DialogFor(a.plan, a.planDialog)
 	ui.Dialog(a.openEcho, a.echoPicker)
 	ui.DialogFor(a.popMatch, a.matching)
 	ui.DialogFor(a.batch, a.batchDialog)
@@ -42,10 +44,18 @@ func (a *App) dialogs() {
 		ui.AlertButton{Label: "继续编辑"})
 }
 func (a *App) savePrefs() {
+	v := a.appearance
+	if v.pending != nil {
+		v.pending()
+		v.pending = nil
+	}
 	seq := a.prefSeq.Add(1)
 	settings := map[string]string{
+		"guideDone": strconv.FormatBool(!a.guide.Peek()),
+		"qq":        strconv.FormatBool(a.qq.Peek()), "amll": strconv.FormatBool(a.amll.Peek()), "smart": strconv.FormatBool(a.smart.Peek()),
 		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
-		"parallel": strconv.Itoa(a.parallel.Peek()), "emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": a.theme.Peek(),
+		"parallel": strconv.Itoa(a.parallel.Peek()), "emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": v.mode.Peek(),
+		"themePreset": v.preset.Peek().id, "themeAccent": hexColor(v.accent.Peek()), "wallpaper": v.wall.encode(),
 		"preferPinyin": strconv.FormatBool(a.pinyin.Peek()), "reduceMotion": strconv.FormatBool(a.reduceMotion.Peek()),
 	}
 	a.prefWrites.Add(1)
@@ -62,63 +72,69 @@ func (a *App) savePrefs() {
 	}()
 }
 func (a *App) settingsDialog(panel ui.Element) {
-	panel.Style(s.Width(528), s.Height(690), s.MaxHeight(s.Percent(91)), s.Gap(15), s.Padding(21, 21, 18, 21), s.Radius(13), enter)
-	dialogTitle("settings", "偏好设置", func() { a.settings.Set(false) })
-	ui.ScrollView().Style(grow, s.Gap(13), s.Padding(0, 10, 8, 1), s.When(func() bool { return a.c.Size().Get().Height < 740 }, s.Gap(8))).Children(func() {
-		ui.Row().Style(s.Gap(6)).Children(func() {
-			ui.Text("外观").Style(subhead)
-			ui.Spacer()
-			for _, opt := range [][3]string{{"light", "明亮", "sun"}, {"dark", "深色", "moon"}, {"system", "跟随系统", "monitor"}} {
-				action(opt[2], opt[1], ghost, func() {
-					a.theme.Set(opt[0])
-					setupTheme(a.c, opt[0])
-					a.savePrefs()
-				}).Style(smallStyle, s.When(func() bool { return a.theme.Get() == opt[0] }, s.TextColor(blue), s.Background(tint)))
-			}
-		})
-		ui.Box().Style(rule)
-		ui.Checkbox(a.reduceMotion, "减少动态效果").OnChange(func() { a.syncMotion(); a.savePrefs() }).Tooltip("关闭时跟随系统动画设置")
-		if supportsPinyin {
-			ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
-			ui.Text("仅在 MeikoTag 下次启动时生效。可按 Win + 空格切换输入法。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+	compact := func() bool { return a.c.Size().Get().Height < 740 }
+	appearanceOpen := ui.NewSignal(false)
+	panel.Style(s.Width(528), s.Height(652), s.MaxWidth(s.Percent(96)), s.When(appearanceOpen, s.Width(874), s.Height(688)), s.MaxHeight(s.Percent(92)), s.Gap(14), s.Padding(21, 21, 18, 21), s.Radius(11), s.When(compact, s.Gap(8), s.Padding(15, 21)), enter)
+	ui.Show(appearanceOpen, func() { a.appearancePage(func() { appearanceOpen.Set(false) }) }, func() {
+		dialogTitle("settings", "偏好设置", func() { a.settings.Set(false) })
+		ui.ScrollView().Style(grow, s.Gap(13), s.Padding(0, 10, 8, 1), s.When(compact, s.Gap(8))).Children(func() {
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				action("image", "主题与背景", gentle, func() { appearanceOpen.Set(true) }).Style(smallStyle)
+				ui.Spacer()
+				a.modePicker()
+			})
 			ui.Box().Style(rule)
-		}
-		ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("联网补全").Style(subhead); ui.Spacer(); a.parallelPicker() })
-		ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
-		ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
-		ui.Row().Style(s.Gap(15)).Children(func() {
-			ui.Text("自动应用阈值").Style(label)
-			ui.Spacer()
-			value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
-			ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
-				OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
+			ui.Checkbox(a.reduceMotion, "减少动态效果").OnChange(func() { a.syncMotion(); a.savePrefs() }).Tooltip("关闭时跟随系统动画设置")
+			if supportsPinyin {
+				ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
+				ui.Text("重启 MeikoTag 后生效。按 Win + 空格切换输入法。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+				ui.Box().Style(rule)
+			}
+			ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("联网补全").Style(subhead); ui.Spacer(); a.parallelPicker() })
+			ui.Checkbox(a.qq, "同时查询 QQ 音乐").OnChange(a.savePrefs)
+			ui.Checkbox(a.amll, "按歌曲编号查询 AMLL 逐字歌词").OnChange(a.savePrefs)
+			ui.Checkbox(a.smart, "结果不足时用简化曲名、专辑和艺术家补搜").OnChange(a.savePrefs)
+			ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
+			ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
+			ui.Row().Style(s.Gap(15)).Children(func() {
+				ui.Text("自动应用阈值").Style(label)
+				ui.Spacer()
+				value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
+				ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
+					OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
+			})
+			ui.Text("仅在补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+			ui.Box().Style(rule)
+			ui.Text("文件写入").Style(subhead)
+			ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
+			ui.Text("备份放在同目录的 .meikotag-backups，可从「文件」页恢复。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
 		})
-		ui.Text("匹配度依据曲名、艺术家、专辑、时长与版本信息计算。仅发起补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
-		ui.Box().Style(rule)
-		ui.Text("文件写入").Style(subhead)
-		ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
-		ui.Text("备份存于歌曲目录的 .meikotag-backups，可在歌曲详情右上角恢复。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
 	})
 	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {
-		ui.Text(Name + "  " + Version).Style(caption)
+		ui.Show(appearanceOpen, func() {
+			dot(cobalt, 10)
+			ui.Text(func() string { return "当前主题 · " + a.appearance.preset.Get().name }).Style(caption)
+		}, func() { ui.Text(Name + "  " + Version).Style(caption) })
 		ui.Spacer()
 		action("", "完成", primary, func() { a.settings.Set(false) })
 	})
 }
 func (a *App) shortcuts(panel ui.Element) {
-	panel.Style(s.Width(440), s.Padding(23), s.Gap(11), s.Radius(16), enter)
-	dialogTitle("keyboard", "快捷键", func() { a.help.Set(false) })
 	keys := [][2]string{
 		{"添加音乐", "Ctrl + O"}, {"添加文件夹", "Ctrl + Shift + O"}, {"搜索曲库", "Ctrl + F"},
-		{"勾选全部结果", "Ctrl + A"}, {"连续勾选", "Shift + 点击复选框"},
+		{"进入搜索结果", "Enter / ↓"}, {"勾选全部结果", "Ctrl + A"}, {"增选或连选曲目", "Ctrl / Shift + 点击"},
+		{"勾选列表当前曲目", "Ctrl + Space"}, {"退出多选或清空搜索", "Esc"},
 		{"保存当前文件", "Ctrl + S"}, {"保存全部草稿", "Ctrl + Shift + S"},
+		{"撤销或重做草稿", "Ctrl + Z / Y"}, {"粘贴曲目表", "Ctrl + I"}, {"整专匹配", "Ctrl + Shift + M"},
 		{"联网补全", "Ctrl + M"}, {"详细编辑歌词", "Ctrl + L"}, {"独立打开歌词", "Ctrl + Shift + L"},
-		{"试听或暂停", "Space"}, {"重新读取当前文件", "F5"},
+		{"试听或暂停", "Space"}, {"上一首或下一首", "Alt + ↑ / ↓"}, {"重新读取当前文件", "F5"},
 	}
 	if d := a.studio.Peek(); d != nil {
 		keys = [][2]string{
 			{"导入原文", "Ctrl + O"}, {"查找歌词", "Ctrl + F"}, {"替换歌词", "Ctrl + H"},
+			{"下一个或上一个匹配行", "F3 / Shift + F3"},
 			{"上一行或下一行", "Ctrl + ↑ / ↓"}, {"逐行或逐字打轴并前进", "Ctrl + T"},
+			{"当前行或字首微调 10 ms", "Alt + ← / →"}, {"时间轴上微调 100 ms", "Shift + ← / →"},
 			{"标记本行结束", "Ctrl + Shift + T"}, {"试听或暂停", "Space"},
 			{"撤销或重做", "Ctrl + Z / Y"},
 		}
@@ -130,11 +146,15 @@ func (a *App) shortcuts(panel ui.Element) {
 			}
 			keys = append(keys, [2]string{"应用到歌曲草稿", "Ctrl + Enter"}, [2]string{"保存当前歌曲", "Ctrl + S"})
 		}
-		keys = append(keys, [2]string{"返回曲库", "Esc"})
+		keys = append(keys, [2]string{"取消拖动、清除查找或返回", "Esc"})
 	}
-	for _, pair := range keys {
-		ui.Row().Style(s.Height(23)).Children(func() { ui.Text(pair[0]).Style(label); ui.Spacer(); tag(pair[1], body, hover) })
-	}
+	panel.Style(s.Width(460), s.Height(93+len(keys)*32), s.MaxHeight(s.Percent(92)), s.Padding(21), s.Gap(13), s.Radius(11), enter)
+	dialogTitle("keyboard", "快捷键", func() { a.help.Set(false) })
+	ui.ScrollView().Style(grow, s.Padding(0, 9, 0, 1)).Children(func() {
+		for _, pair := range keys {
+			ui.Row().Style(s.Height(32), s.NoShrink(true)).Children(func() { ui.Text(pair[0]).Style(label); ui.Spacer(); tag(pair[1], body, soft) })
+		}
+	})
 }
 func (a *App) parallelPicker() {
 	ui.Text("并发").Style(caption)

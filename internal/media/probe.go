@@ -162,6 +162,28 @@ func quickMP3(r *Record) error {
 	for len(b) > 4 {
 		h := be.Uint32(b)
 		ver, layer, br, sr := (h>>19)&3, (h>>17)&3, (h>>12)&15, (h>>10)&3
+		if r.Format != "MP3" && layer == 3 && h&0xffe00000 == 0xffe00000 && ver != 1 && br > 0 && br < 15 && sr < 3 {
+			// MPEG Layer I uses four-byte slots and 384 samples per frame.
+			rate := []int{44100, 48000, 32000}[sr]
+			speed := int(br) * 32
+			if ver != 3 {
+				rate /= 2
+				if ver == 0 {
+					rate /= 2
+				}
+				speed = []int{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256}[br]
+			}
+			next := 4 * (12000*speed/rate + int(h>>9&1))
+			if next+4 > len(b) || (be.Uint32(b[next:])^h)&0xfffe0c00 != 0 {
+				return errLayout
+			}
+			r.Rate, r.Kbps, r.Channels = rate, speed, 2
+			if h>>6&3 == 3 {
+				r.Channels = 1
+			}
+			r.Millis = (end - start) * 8 / int64(speed)
+			return nil
+		}
 		if h&0xffe00000 == 0xffe00000 && ver != 1 && layer == 1 && br > 0 && br < 15 && sr < 3 {
 			rate := []int{44100, 48000, 32000}[sr]
 			speed := []int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}[br]
@@ -200,6 +222,11 @@ func quickMP3(r *Record) error {
 				r.Kbps = 0
 			}
 			return nil
+		}
+		// MPA/MPGA also carry Layer I and II. Searching inside a valid
+		// Layer II frame can mistake compressed data for a Layer III header.
+		if r.Format != "MP3" {
+			return errLayout
 		}
 		start++
 		b = b[1:]

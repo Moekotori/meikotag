@@ -13,7 +13,9 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/encoding/unicode"
@@ -21,7 +23,13 @@ import (
 
 const MaxBytes = 4 << 20
 
-var Extensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc")
+var TextExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc sub lab")
+var Extensions = append(slices.Clone(TextExtensions), "mid", "midi", "kar")
+var Charsets = []string{"UTF-8", "UTF-16 LE", "UTF-16 BE", "GB18030", "Big5", "Shift JIS", "EUC-JP", "EUC-KR", "Windows-1252", "Windows-1251"}
+
+func Writable(path string) bool {
+	return slices.Contains(TextExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+}
 
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
@@ -29,21 +37,27 @@ func Supported(path string) bool {
 
 // Multi-part extensions are deliberately exact. Avoid importing a same-name
 // settings .json, unrelated .xml or .yaml as a song lyric.
-var sidecarExtensions = strings.Fields("lrc ttml vtt yrc qrc krc srt ass ssa trc lrcx snc txt echo-lyrics.json spl lys lyl lqe ksc awlrc elrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt lyrics.json lyrics.xml lyricsfile.yaml lyricsfile.yml lyrics lyric lyr tlrc rlrc ja.lrc zh.lrc en.lrc romaji.lrc trans.lrc")
+var sidecarExtensions = strings.Fields("lrc ttml vtt yrc qrc krc srt ass ssa trc lrcx snc txt echo-lyrics.json spl lys lyl lqe ksc awlrc elrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt lyrics.json lyrics.xml lyricsfile.yaml lyricsfile.yml lyrics lyric lyr tlrc rlrc ja.lrc zh.lrc en.lrc romaji.lrc trans.lrc sub lab")
 
-func Companion(path string) string {
-	base := strings.ToLower(filepath.Base(path))
-	for _, ext := range []string{".tlrc", ".trans.lrc"} {
-		if strings.HasSuffix(base, ext) {
-			return "LYRICS:TRANSLATION"
-		}
+// Extension is shared by single-track, detailed and batch exports.
+func Extension(kind string) string {
+	switch kind {
+	case EchoJSON:
+		return "echo-lyrics.json"
+	case "增强 LRC", "LRC":
+		return "lrc"
+	case "Lyrics JSON":
+		return "lyrics.json"
+	case "Lyrics YAML":
+		return "lyricsfile.yml"
+	case "MicroDVD":
+		return "sub"
 	}
-	for _, ext := range []string{".rlrc", ".romaji.lrc"} {
-		if strings.HasSuffix(base, ext) {
-			return "LYRICS:ROMANIZATION"
-		}
+	ext := strings.ToLower(kind)
+	if slices.Contains(TextExtensions, ext) {
+		return ext
 	}
-	return "LYRICS"
+	return "txt"
 }
 
 type Document struct{ Text, Encoding string }
@@ -60,6 +74,9 @@ func Open(path, charset string) (Document, error) {
 	}
 	if len(data) > MaxBytes {
 		return Document{}, errors.New("歌词文件超过 4 MiB")
+	}
+	if Supported(path) && !Writable(path) {
+		return importMIDI(data, charset)
 	}
 	return Decode(data, charset)
 }
@@ -88,6 +105,14 @@ func Decode(b []byte, charset string) (Document, error) {
 		codec = traditionalchinese.Big5
 	case "Shift JIS":
 		codec = japanese.ShiftJIS
+	case "EUC-JP":
+		codec = japanese.EUCJP
+	case "EUC-KR":
+		codec = korean.EUCKR
+	case "Windows-1252":
+		codec = charmap.Windows1252
+	case "Windows-1251":
+		codec = charmap.Windows1251
 	case "UTF-16 LE":
 		codec = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM)
 	case "UTF-16 BE":
@@ -111,7 +136,7 @@ func Decode(b []byte, charset string) (Document, error) {
 	return Document{text, charset}, nil
 }
 func Export(path, text string) error {
-	if !Supported(path) {
+	if !Writable(path) {
 		return errors.New("请选择歌词文件扩展名，避免覆盖其他类型文件")
 	}
 	if !utf8.ValidString(text) || len(text) > MaxBytes {

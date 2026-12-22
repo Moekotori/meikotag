@@ -20,6 +20,7 @@ type ruler struct {
 	hover        *ui.Signal[bool]
 	strength     *ui.Animated
 	near         int64
+	probe        int64
 	grab         *edgeDrag
 }
 type edgeDrag struct {
@@ -53,6 +54,20 @@ func (d *lyricDesk) axis(w float32) timeAxis {
 	start, end := d.bounds()
 	pad := max(100, (end-start)/14)
 	return timeAxis{max(0, start-pad), end + pad, w}
+}
+
+// The ruler ticks are continuous. The word lane snaps both the preview
+// and the click to the same word onset.
+func (x timeAxis) target(c lyrics.Cue, end int64, px, py float32) (int64, int) {
+	ms := x.position(px)
+	if py >= 21 {
+		for j, w := range c.Words {
+			if ms >= w.Start && ms <= c.WordEnd(j, end) {
+				return w.Start, j
+			}
+		}
+	}
+	return ms, -1
 }
 func closestEdge(c lyrics.Cue, end int64, x timeAxis, px float32) (boundary, bool) {
 	dist := float32(6.5)
@@ -132,7 +147,7 @@ func (d *lyricDesk) timeline() {
 		i := d.current.Get()
 		return d.cue(i).Start >= 0 && d.book.EndAt(i) > d.cue(i).Start
 	}, func() {
-		r := &ruler{d: d, hover: ui.NewSignal(false)}
+		r := &ruler{d: d, hover: ui.NewSignal(false), near: -1, probe: -1}
 		r.strength = ui.AnimateTo(func() float32 {
 			if r.hover.Get() {
 				return 1
@@ -142,21 +157,57 @@ func (d *lyricDesk) timeline() {
 		short := func() bool { return d.a.c.Size().Get().Height < 710 }
 		ui.Column().Style(before, s.NoShrink(true), s.Gap(5), s.Padding(9, 0, 12, 0), s.When(short, s.Padding(6, 0, 7, 0)), s.Enter(s.Y(5)), glide).Children(func() {
 			ui.Show(func() bool { return !short() }, func() {
-				ui.Row().Style(s.Gap(8), s.Height(21)).Children(func() {
-					ui.Text("当前行").Style(caption, s.TextColor(body), s.FontWeight(s.Medium))
+				ui.Row().Style(s.Gap(8), s.Height(28)).Children(func() {
+					ui.Text(func() string { return fmt.Sprintf("第 %d 行", d.current.Get()+1) }).Style(caption, s.TextColor(body), s.FontWeight(s.Medium))
 					ui.Text(func() string {
 						d.tick.Get()
 						i := d.current.Get()
 						return lyrics.Time(d.cue(i).Start) + "   –   " + lyrics.Time(d.book.EndAt(i))
 					}).Style(caption, figures)
 					ui.Spacer()
-					ui.Text("点击定位，拖动分界线调整时间").Style(caption, s.FontSize(12))
+					ui.Show(func() bool { return d.a.c.Size().Get().Width >= 1250 }, func() {
+						ui.Text("拖动分界线调整时间").Style(caption, s.FontSize(12))
+						vline(14)
+					})
+					ui.Text(func() string {
+						d.tick.Get()
+						if d.mode.Get() == "word" && len(d.cue(d.current.Get()).Words) > 0 {
+							return fmt.Sprintf("第 %d 字", d.word.Get()+1)
+						}
+						return "整行"
+					}).Style(caption)
+					action("", "−10 ms", ghost, func() { d.nudge(-10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip("提前 10 毫秒  ·  Alt+←")
+					action("", "+10 ms", ghost, func() { d.nudge(10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip("推迟 10 毫秒  ·  Alt+→")
 				})
 			})
-			r.area = ui.Box().Label("逐字时间轴").Style(s.Width(s.Fill), s.Height(67), s.Overflow(s.Clip), s.Cursor(s.CursorPointer), s.When(r.hover, s.Cursor(s.CursorResizeEW)), s.When(short, s.Height(53)))
+			r.area = ui.Box().Label("逐字时间轴").Focusable().Style(s.Width(s.Fill), s.Height(74), s.Overflow(s.Clip), s.Cursor(s.CursorPointer), s.When(r.hover, s.Cursor(s.CursorResizeEW)), s.When(short, s.Height(53)))
+			r.area.OnKey(func(k ui.KeyEvent) bool {
+				if k.Key == ui.KeyEscape && k.Mods == 0 && r.grab != nil {
+					r.grab = nil
+					r.hover.Set(false)
+					r.near, r.probe = -1, -1
+					r.area.Repaint()
+					r.cursor.Repaint()
+					return true
+				}
+				if (k.Key == ui.KeyLeft || k.Key == ui.KeyRight) && (k.Mods == 0 || k.Mods == ui.Shift) && r.grab == nil {
+					delta := int64(10)
+					if k.Mods == ui.Shift {
+						delta = 100
+					}
+					if k.Key == ui.KeyLeft {
+						delta = -delta
+					}
+					d.nudge(delta, true)
+					return true
+				}
+				return false
+			})
 			r.area.Draw(r.draw).OnPointer(r.pointer).OnHover(func(in bool) {
 				if !in && r.grab == nil {
 					r.hover.Set(false)
+					r.probe = -1
+					r.cursor.Repaint()
 				}
 			})
 			// Keep text shaping and the time grid out of playback frames.
@@ -174,6 +225,7 @@ func (d *lyricDesk) timeline() {
 				r.hover.Set(false)
 				r.grab = nil
 				r.near = -1
+				r.probe = -1
 			})
 		})
 	})
@@ -196,21 +248,16 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 	}
 	switch ev.Kind {
 	case ui.PointerPress:
+		r.probe = -1
+		d.follow.Set(false)
 		if hit {
-			d.follow.Set(false)
 			r.grab = &edgeDrag{row: row, revision: d.revision, cue: c, end: end, axis: axis, handle: h, startX: ev.X, at: h.at}
 			r.hover.Set(true)
 		} else {
-			pos := axis.position(ev.X)
-			if ev.Y >= 21 {
-				for j, w := range c.Words {
-					if pos >= w.Start && pos <= c.WordEnd(j, end) {
-						d.mode.Set("word")
-						d.selectWord(j, false)
-						pos = w.Start
-						break
-					}
-				}
+			pos, j := axis.target(c, end, ev.X, ev.Y)
+			if j >= 0 {
+				d.mode.Set("word")
+				d.selectWord(j, false)
 			}
 			d.a.player.seek(pos)
 		}
@@ -229,9 +276,14 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 			}
 		} else {
 			r.hover.Set(hit)
+			r.probe = -1
+			if !hit {
+				r.probe, _ = axis.target(c, end, ev.X, ev.Y)
+			}
 		}
 	case ui.PointerCancel:
 		r.grab = nil
+		r.probe = -1
 		r.hover.Set(false)
 	case ui.PointerRelease:
 		g := r.grab
@@ -245,7 +297,7 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 			r.hover.Set(ev.Y >= 21 && math.Abs(float64(g.axis.left(g.at)-ev.X)) <= 6.5)
 			d.remember(row, "")
 			d.book.Cues[row] = g.cue
-			d.mark(true, true)
+			d.mark(true, false)
 		}
 		if g.handle.index >= 0 {
 			d.selectWord(g.handle.index, false)
@@ -325,7 +377,7 @@ func (r *ruler) draw(p *ui.Painter, b ui.Rect) {
 		}
 		color, fg := tint, blue
 		if j >= 0 && d.word.Peek() == j && d.mode.Peek() == "word" {
-			color, fg = cobalt, white
+			color, fg = cobalt, onAccent
 		}
 		box := ui.Rect{X: b.X + left + 1, Y: top, W: max(1, width-2), H: h}
 		p.Fill(box, color, 4)
@@ -377,6 +429,15 @@ func (r *ruler) drawCursor(p *ui.Painter, b ui.Rect) {
 		p.Line(pos, top-3, pos, b.Y+b.H, 1.5, danger)
 		p.Fill(ui.Rect{X: pos - 3, Y: top - 5, W: 6, H: 6}, danger, 3)
 	}
+	if r.grab == nil && r.probe >= x.from && r.probe <= x.to {
+		pos := b.X + x.left(r.probe)
+		label := p.ShapeText(lyrics.Time(r.probe), axisLabel, 0)
+		left := max(b.X, min(pos-label.Width/2-5, b.X+b.W-label.Width-10))
+		p.Fill(ui.Rect{X: left, Y: b.Y, W: label.Width + 10, H: 18}, ink, 4)
+		p.Text(label, left+5, b.Y+1, paper)
+		p.Line(pos, top-4, pos, b.Y+b.H, 1.5, blue.Alpha(.75))
+		return
+	}
 	// Keep the exact grab point visible even at a shared word boundary.
 	near, hot := r.near, r.strength.Peek()
 	if r.grab != nil {
@@ -388,11 +449,11 @@ func (r *ruler) drawCursor(p *ui.Painter, b ui.Rect) {
 	pos := b.X + x.left(near)
 	hw := 1 + 3*hot
 	p.Fill(ui.Rect{X: pos - hw, Y: top - 1, W: 2 * hw, H: h + 2}, cobalt.Alpha(hot), hw)
-	p.Fill(ui.Rect{X: pos - .75, Y: top + h*.31, W: 1.5, H: h * .38}, white.Alpha(hot), .75)
+	p.Fill(ui.Rect{X: pos - .75, Y: top + h*.31, W: 1.5, H: h * .38}, onAccent.Alpha(hot), .75)
 	if r.grab == nil || !r.grab.moved {
 		label := p.ShapeText(lyrics.Time(near), axisLabel, 0)
 		left := max(b.X, min(pos-label.Width/2-5, b.X+b.W-label.Width-10))
 		p.Fill(ui.Rect{X: left, Y: b.Y, W: label.Width + 10, H: 18}, cobalt.Alpha(hot), 4)
-		p.Text(label, left+5, b.Y+1, white.Alpha(hot))
+		p.Text(label, left+5, b.Y+1, onAccent.Alpha(hot))
 	}
 }

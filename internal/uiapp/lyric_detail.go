@@ -16,6 +16,7 @@ func (d *lyricDesk) side() {
 		if d.main() {
 			tabs = append(tabs, scopeChoice{"voice", "演唱信息"})
 		}
+		tabs = append(tabs, scopeChoice{"preview", "预览"})
 		tabStrip(tabs, d.mode.Get, func(id string) { d.mode.Set(id); clear(d.invalid); d.group = "" }, 73)
 		ui.Spacer()
 		tool("chevron-up", "上一行", func() { d.selectRow(d.current.Peek()-1, true, true) }).Disabled(func() bool { return d.current.Get() == 0 })
@@ -38,8 +39,29 @@ func (d *lyricDesk) side() {
 	})
 	// Switch modes with a single entrance. A word nudge or playback
 	// advancing a line should never move the fields under the pointer.
+	modes := []string{"line", "word", "voice", "preview"}
+	previous := slices.Index(modes, d.mode.Peek())
 	ui.DynamicOn(d.mode.Get, func(mode string) {
-		ui.Column().Style(grow, panelIn).Children(func() {
+		next := slices.Index(modes, mode)
+		motion := pageMotion(previous, next)
+		previous = next
+		ui.Column().Style(grow, motion).Children(func() {
+			if mode == "preview" {
+				ui.DynamicOn(d.tick.Get, func(_ int) {
+					lines := make([]lyrics.Line, len(d.book.Cues))
+					for i, c := range d.book.Cues {
+						text := c.Text
+						if c.Translation != "" {
+							text += "\n" + c.Translation
+						}
+						lines[i] = lyrics.Line{Start: c.Start, End: c.End, Text: text}
+					}
+					ui.Column().Style(grow, s.Padding(8, 16)).Children(func() {
+						d.a.previewRows(newLyricPreview(lines))
+					})
+				})
+				return
+			}
 			ui.DynamicOn(func() [2]int { return [2]int{d.current.Get(), d.redraw.Get()} }, func(v [2]int) {
 				switch mode {
 				case "word":
@@ -295,7 +317,7 @@ func (d *lyricDesk) segment(i int, letters bool) {
 func (d *lyricDesk) words(i int) {
 	c := d.cue(i)
 	ui.Column().Style(grow, s.Padding(6, 21, 14, 21), s.Gap(11)).Children(func() {
-		ui.Text(func() string { d.tick.Get(); return first(d.cue(i).Text, "请先填写原文") }).Style(subhead, s.FontSize(17)).Tooltip(c.Text)
+		ui.Text(func() string { d.tick.Get(); return first(d.cue(i).Text, "请先填写原文") }).Style(subhead, s.FontSize(17)).Tooltip(func() string { d.tick.Get(); return d.cue(i).Text })
 		ui.Row().Style(s.Gap(7), s.NoShrink(true)).Children(func() {
 			action("", "按字划分", gentle, func() { d.segment(i, true) }).Style(smallStyle)
 			action("", "按词划分", ghost, func() { d.segment(i, false) }).Style(smallStyle)
@@ -370,6 +392,7 @@ func (d *lyricDesk) words(i int) {
 				return j < len(cue.Words) && ms >= cue.Words[j].Start && ms < cue.WordEnd(j, d.book.EndAt(i))
 			}
 			ui.Row().Style(s.Height(36), s.Padding(0, 9), s.Gap(10), s.Radius(4), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(sung, s.Background(soft)), s.When(active, s.Background(tint)), wash).Label(fmt.Sprintf("第%d字", j+1)).OnClick(func() { d.selectWord(j, true) }).Children(func() {
+				selectionMark(active, 8)
 				ui.Text(func() string { return get().Text }).Style(label, grow, wash, s.When(active, s.TextColor(blue)), s.When(sung, s.TextColor(green), s.FontWeight(s.Bold)))
 				ui.Text(func() string { return prettyTime(get().Start) }).Style(caption, figures, s.Width(86))
 				ui.Text(func() string {

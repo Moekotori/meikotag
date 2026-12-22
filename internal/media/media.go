@@ -29,10 +29,23 @@ const (
 	maxBlock = 48 << 20
 )
 
-var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak")
+var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba")
 
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+}
+
+func fileFormat(path string) string {
+	format := strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	switch format {
+	case "ADTS":
+		return "AAC"
+	case "BWF":
+		return "WAV"
+	case "FLA":
+		return "FLAC"
+	}
+	return format
 }
 
 type Tags map[string][]string
@@ -228,17 +241,20 @@ func Read(path string) (Record, error) { return read(path, true) }
 // ReadCover is the list path. The generic backend has independent entry
 // points for tags, properties and pictures. Skip tag parsing for thumbnails.
 func ReadCover(path string) ([]byte, error) {
-	format := strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	format := fileFormat(path)
 	if MayHaveCompanion(path) {
 		r, err := Read(path)
 		return r.Cover, err
+	}
+	if format == "CAF" {
+		return nil, nil
 	}
 	if isChunked(format) || format == "MP3" || format == "FLAC" {
 		if data, err := listPicture(path, format); err == nil {
 			return data, nil
 		}
 	}
-	if isChunked(format) || format == "TAK" || format == "FLAC" || format == "MP3" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
+	if isChunked(format) || matroska(format) || format == "TAK" || format == "FLAC" || format == "MP3" || format == "MP1" || format == "MPA" || format == "MPGA" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
 		r, err := Read(path)
 		return r.Cover, err
 	}
@@ -267,7 +283,7 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		return r, err
 	}
 	r.fullRead = full
-	r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(original), "."))
+	r.Format = fileFormat(original)
 	r.Tags = make(Tags)
 	if !Supported(original) || r.Size < 10 {
 		return r, errors.New("不支持或已截断的音频文件")
@@ -277,13 +293,17 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		err = inspectChunks(&r, full)
 	case "TAK":
 		err = readTAK(&r, full)
+	case "CAF":
+		err = readCAF(&r, full)
+	case "MKA", "WEBM", "WEBA":
+		err = readMatroska(&r, full)
 	case "OGA", "OGG":
 		if detectOggFLAC(r.Path) {
 			err = readOggFLAC(&r, full)
 		} else {
 			err = genericRead(&r, full)
 		}
-	case "MP3":
+	case "MP3", "MP1", "MPA", "MPGA":
 		err = quickMP3(&r)
 		if err == nil && full {
 			err = fullMP3(&r)
@@ -296,6 +316,9 @@ func readAs(path, original string, full bool) (r Record, err error) {
 	case "FLAC":
 		err = readFLAC(&r, full)
 		if err != nil {
+			if strings.EqualFold(filepath.Ext(path), ".fla") {
+				return r, err
+			}
 			err = genericRead(&r, full)
 		} else {
 			r.flac = true
@@ -346,6 +369,22 @@ func genericRead(r *Record, full bool) error {
 	prop, err := taglib.ReadProperties(r.Path)
 	if err != nil {
 		return err
+	}
+	// FileRef can fall back to a different container by content. Do not
+	// apply MP4 field aliases or MPEG edits to unrelated renamed files.
+	switch r.Format {
+	case "ALAC", "M4R", "MP4A":
+		if prop.Format != "mp4" || prop.SampleRate == 0 {
+			return errLayout
+		}
+	case "MP1", "MPA", "MPGA":
+		if prop.Format != "mpeg" || prop.SampleRate == 0 {
+			return errLayout
+		}
+	case "VORBIS":
+		if prop.InnerCodec != "vorbis" || prop.SampleRate == 0 {
+			return errLayout
+		}
 	}
 	r.Millis = prop.Length.Milliseconds()
 	r.Rate, r.Bits, r.Channels, r.Kbps = int(prop.SampleRate), int(prop.BitDepth), int(prop.Channels), int(prop.BitRate)

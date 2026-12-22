@@ -42,7 +42,7 @@ func TestEditionOnAlbumAndMissingFirst(t *testing.T) {
 		t.Fatal(block, d, patch)
 	}
 	list[1].Millis += 3000
-	if sameRecording(list[0], list[1], 96) {
+	if fallbackRecording(list[0], list[1], 96) {
 		t.Fatal("fallback crossed version boundary")
 	}
 	list[1].Millis -= 3000

@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	trackHeight = 64
-	trackCover  = 46
+	trackHeight = 60
+	trackCover  = 42
 )
 
 // The header and every virtualized row use the same widths. A small window
@@ -25,18 +25,13 @@ var (
 	lyricCol = s.Of(s.Width(34), s.NoShrink(true), s.TextAlign(s.Center))
 )
 
-func (a *App) albumColumn() bool  { return a.c.Size().Get().Width >= 1330 }
-func (a *App) numberColumn() bool { return a.c.Size().Get().Width >= 1490 }
-func (a *App) tightList() bool    { return a.c.Size().Get().Width < 1060 }
+func (a *App) albumColumn() bool { return a.c.Size().Get().Width >= 1330 }
+func (a *App) tightList() bool   { return a.c.Size().Get().Width < 1110 }
 func (a *App) numberWidth() s.Length {
-	if a.choosing() {
-		return s.Px(23)
-	}
-	return s.Px(max(24, min(60, float32(len(strconv.Itoa(a.ids.Get().Len())))*8)))
+	return s.Px(max(25, min(58, float32(len(strconv.Itoa(a.ids.Get().Len())))*8)))
 }
-
 func (a *App) trackHeadings() {
-	ui.Row().Style(columns, rowline, s.Height(31), s.Margin(0, 0, 4, 0), s.NoShrink(true)).Children(func() {
+	ui.Row().Style(columns, rowline, s.Height(36), s.Margin(0, 0, 4, 0), s.NoShrink(true)).Children(func() {
 		heading := func(key, name string, width s.Attr, alignEnd bool) {
 			on := func() bool { return a.sort.Get() == key }
 			ui.Button("").Label("按"+name+"排序").Tooltip("按"+name+"排序，再次点击切换方向").
@@ -66,9 +61,7 @@ func (a *App) trackHeadings() {
 				}
 			})
 		}
-		ui.Show(func() bool { return a.numberColumn() || a.choosing() }, func() {
-			ui.Text("#").Style(caption, s.Width(a.numberWidth), s.TextAlign(s.Center), s.NoShrink(true))
-		})
+		ui.Text("#").Style(caption, s.Width(a.numberWidth), s.TextAlign(s.Center), s.NoShrink(true))
 		heading("title", "曲名", grow, false)
 		ui.Show(a.albumColumn, func() { heading("album", "专辑", albumCol, false) })
 		heading("format", "格式", s.Of(soundCol, s.When(a.tightList, s.Width(78))), false)
@@ -77,49 +70,79 @@ func (a *App) trackHeadings() {
 	})
 }
 
-func (a *App) song(t media.Summary, row ui.ListRow) {
+func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) {
 	id := t.ID
 	dirty := func() bool { return a.dirty.Has(id) }
 	selected := func() bool { return a.selectAll.Get() != a.checked.Has(id) }
-	ui.Row().Style(columns, s.Height(trackHeight)).Children(func() {
-		ui.Show(a.choosing, func() {
-			ui.Button("").Label("勾选 "+t.DisplayTitle()).Style(ghost, s.Padding(0), s.Height(31), s.Width(a.numberWidth), feedback).
-				OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) }).Children(func() {
+	// Read only the three displayed fields. Building e.track() on each
+	// keystroke would copy every tag, including multi-track lyrics.
+	field := func(k, fallback string) string {
+		if !dirty() {
+			return fallback
+		}
+		if row.Selected() {
+			if e := a.current.Get(); e != nil && e.record.ID == id {
+				e.fields.Get()
+			}
+		}
+		if v, ok := a.drafts[id].patch.Tags[k]; ok {
+			if k == "ARTIST" {
+				return strings.Join(v, " / ")
+			}
+			return firstValue(v)
+		}
+		return fallback
+	}
+	titleText := func() string { v := t; v.Title = field("TITLE", t.Title); return v.DisplayTitle() }
+	album := func() string { return field("ALBUM", t.Album) }
+	artist := func() string { return field("ARTIST", t.Artist) }
+	subtitle := func() string { return byline(artist(), album()) }
+	playing := func() bool { return row.Selected() && a.player.playing.Get() }
+	ui.Row().Style(columns, s.Height(trackHeight), s.Radius(5), a.rowFill(func() bool { return selected() || row.Selected() }, tint, cobalt.Alpha(.16)), wash).Children(func() {
+		selectionMark(row.Selected, 15)
+		hovering := ui.NewSignal(false)
+		ui.Box().Style(s.Width(a.numberWidth), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Height(34), s.Cursor(s.CursorPointer)).
+			OnHover(hovering.Set).OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) }).
+			Label("勾选 " + t.DisplayTitle()).Role(ui.RoleCheckBox).Checked(selected).Tooltip("勾选曲目  ·  Shift 连选").Children(func() {
+			ui.Show(func() bool { return a.choosing() || hovering.Get() }, func() {
 				ui.DynamicOn(selected, func(on bool) {
 					if on {
-						icon("square-check", 17).Style(s.TextColor(blue), appear)
+						icon("square-check", 18).Style(s.TextColor(blue), appear)
 					} else {
-						icon("square", 17).Style(s.TextColor(muted))
+						icon("square", 18).Style(s.TextColor(muted))
 					}
 				})
-			})
-		}, func() {
-			ui.Show(a.numberColumn, func() {
-				ui.Text(func() string { return strconv.Itoa(row.Index() + 1) }).Style(caption, figures, s.Width(a.numberWidth),
-					s.TextAlign(s.Center), s.When(row.Selected, s.TextColor(blue)), wash)
+			}, func() {
+				ui.Show(playing, func() { icon("audio-lines", 17).Style(s.TextColor(blue), appear) }, func() {
+					ui.Text(func() string { return strconv.Itoa(row.Index() + 1) }).Style(caption, figures, s.TextAlign(s.Center), s.When(row.Selected, s.TextColor(blue)), wash)
+				})
 			})
 		})
-		ui.Row().Style(grow, s.Gap(12)).Children(func() {
+		ui.Row().Style(grow, s.Gap(11)).Children(func() {
 			a.thumbs.thumbnail(t, trackCover)
 			ui.Column().Style(grow, s.Gap(3)).Children(func() {
 				ui.Row().Style(s.Gap(6)).Children(func() {
 					ui.Show(dirty, func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(amber), feedback).Tooltip("有未保存的修改")
+						ui.Box().Style(s.Width(6), s.Height(6), s.NoShrink(true), s.Radius(3), s.Background(amber), feedback).Tooltip("有未保存的修改")
 					})
-					ui.Text(t.DisplayTitle()).Style(subhead, s.FontSize(15), s.When(row.Selected, s.TextColor(blue)), wash).Tooltip(t.Path)
+					a.cellView(id, "TITLE", hits, grow, func() ui.Element {
+						return ui.Text(titleText).Style(label, grow, s.FontSize(14.5), s.FontWeight(s.Medium), s.TextColor(ink), s.When(row.Selected, s.FontWeight(s.Semibold), s.TextColor(blue)), wash).Tooltip(t.Path)
+					})
 				})
-				by := byline(t.Artist, t.Album)
-				ui.Text(func() string {
-					if a.albumColumn() {
-						return first(t.Artist, "未知艺术家")
-					}
-					return by
-				}).
-					Style(caption, s.FontSize(13)).Tooltip(by)
+				a.cellView(id, "ARTIST", hits, s.Width(s.Fill), func() ui.Element {
+					return ui.Text(func() string {
+						if a.albumColumn() {
+							return first(artist(), "未知艺术家")
+						}
+						return subtitle()
+					}).Style(caption, s.FontSize(12.5)).Tooltip(subtitle)
+				})
 			})
 		})
 		ui.Show(a.albumColumn, func() {
-			ui.Text(first(t.Album, "—")).Style(label, albumCol, s.FontSize(13), s.TextColor(body)).Tooltip(t.Album)
+			a.cellView(id, "ALBUM", hits, albumCol, func() ui.Element {
+				return ui.Text(func() string { return first(album(), "—") }).Style(label, albumCol, s.FontSize(13), s.TextColor(body)).Tooltip(album)
+			})
 		})
 		q := quality(t)
 		rate := ""
@@ -138,14 +161,38 @@ func (a *App) song(t media.Summary, row ui.ListRow) {
 				}).Style(caption, figures, s.FontSize(11.5))
 			}
 		})
-		tip, col := "添加歌词", muted.Alpha(.43)
-		if t.HasLyrics {
-			tip, col = "编辑歌词", blue
+		hasLyrics := func() bool {
+			if dirty() {
+				if row.Selected() {
+					if e := a.current.Get(); e != nil && e.record.ID == id {
+						e.fields.Get()
+					}
+				}
+				d := a.drafts[id]
+				if d.lyricsKnown {
+					return d.hasLyrics
+				}
+				// Imported table drafts may not have been opened yet.
+				for k, v := range d.patch.Tags {
+					if media.IsLyrics(k) && len(v) > 0 {
+						return true
+					}
+				}
+			}
+			return t.HasLyrics
 		}
-		if t.Modified < 0 {
-			tip = "ECHO 歌词状态，打开后核对文件"
+		tip := func() string {
+			if t.Modified < 0 {
+				return "ECHO 歌词状态，打开后核对文件"
+			}
+			if hasLyrics() {
+				return "编辑歌词"
+			}
+			return "添加歌词"
 		}
-		tool("captions", tip, func() { a.active.Set(id); a.tab.Set("lyrics") }).Style(lyricCol, s.TextColor(col))
+		tool("captions", "歌词轨道", func() { a.active.Set(id); a.tab.Set("lyrics") }).
+			Style(lyricCol, s.TextColor(muted.Alpha(.6)), s.When(hasLyrics, s.TextColor(blue))).
+			Label(tip).Tooltip(tip)
 		duration := timeCode(t.Millis)
 		if t.Millis <= 0 {
 			duration = "—"
