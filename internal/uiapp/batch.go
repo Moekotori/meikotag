@@ -237,59 +237,16 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 		return strings.Join(names, "、"), len(names) > 0, err
 	}
-	_, ok := j.pending[t.ID]
-	if !ok && j.item.HasDraft {
-
-		ok = true
-	}
-	if !j.drafts && ok {
-		return "已有未保存的草稿", false, nil
-	}
-	if j.drafts && !ok {
-		return "没有草稿", false, nil
-	}
-	if j.item.Revision != "" && j.item.Size == t.Size && j.item.Modified == t.Modified && media.SameToken(t.Path, j.item.Token) {
-		return "已补全 · 文件未变", false, nil
-	}
-	if j.reads != nil {
-		select {
-		case j.reads <- struct{}{}:
-		case <-ctx.Done():
-			return "", false, ctx.Err()
-		}
-	}
-	r, err := media.Read(t.Path)
-	if j.reads != nil {
-		<-j.reads
-	}
-	if err != nil {
-		return "", false, err
-	}
-	r.ID = t.ID
-	if j.item.Revision != "" && j.item.Revision == r.Revision && j.item.Size == r.Size && j.item.Modified == r.Modified {
-		return "已补全 · 文件未变", false, nil
-	}
-	if err := ctx.Err(); err != nil {
-		return "", false, err
-	}
-	r.CompactArtwork()
-	if t.Modified >= 0 && r.Stamp != t.Stamp && !ok {
-		return "", false, media.ErrChanged
-	}
-	if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
-		var release func()
-		ctx, release = match.WithArtLimit(ctx, j.art)
-		defer release()
+	r, skipped, err := j.readFile(ctx, t)
+	if err != nil || skipped != "" {
+		return skipped, false, err
 	}
 	choice, err := a.propose(ctx, r, j)
 	if err != nil {
 		return choice.note, false, err
 	}
 	patch, note, partial := choice.patch, choice.note, choice.partial
-	profile := ""
-	if choice.matched && partial == "" {
-		profile = j.profile()
-	}
+	profile := choice.profile(j)
 	if patch.Empty() && !choice.matched && partial == "" {
 		return note, false, nil
 	}
@@ -316,9 +273,19 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 }
 
 type proposal struct {
-	patch         media.Patch
-	note, partial string
-	matched       bool
+	patch                          media.Patch
+	note, partial, approvedProfile string
+	matched                        bool
+}
+
+func (p proposal) profile(j job) string {
+	if j.drafts {
+		return p.approvedProfile
+	}
+	if p.matched && p.partial == "" {
+		return j.profile()
+	}
+	return ""
 }
 
 func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
@@ -329,6 +296,11 @@ func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patc
 	return choice.patch, choice.note, e
 }
 func (a *App) propose(ctx context.Context, r media.Record, j job) (proposal, error) {
+	if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
+		var release func()
+		ctx, release = match.WithArtLimit(ctx, j.art)
+		defer release()
+	}
 	var err error
 	var patch media.Patch
 	note, partial := "", ""
@@ -344,7 +316,7 @@ func (a *App) propose(ctx context.Context, r media.Record, j job) (proposal, err
 		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
 			return proposal{}, media.ErrChanged
 		}
-		patch = pending.patch
+		return proposal{patch: pending.patch, matched: true, approvedProfile: pending.filled}, nil
 	case j.source == fileSource || j.source == echoSource:
 		patch, note, err = a.offlinePatch(ctx, r, j)
 		if err != nil {
@@ -409,4 +381,49 @@ func (a *App) propose(ctx context.Context, r media.Record, j job) (proposal, err
 		}
 	}
 	return proposal{patch: patch, note: note, partial: partial, matched: true}, nil
+}
+
+// Shared by preview and direct application. Do all cheap skips before reading
+// any audio or talking to a provider. Recheck the metadata on a token miss.
+func (j job) readFile(ctx context.Context, t media.Summary) (r media.Record, note string, err error) {
+	if t.ID == 0 {
+		return r, "已移出曲库", nil
+	}
+	_, present := j.pending[t.ID]
+	present = present || j.item.HasDraft
+	if !j.drafts && present {
+		return r, "已有未保存的草稿", nil
+	}
+	if j.drafts && !present {
+		return r, "没有草稿", nil
+	}
+	const unchanged = "已补全 · 文件未变"
+	w := j.item
+	if w.Revision != "" && w.Size == t.Size && w.Modified == t.Modified && media.SameToken(t.Path, w.Token) {
+		return r, unchanged, nil
+	}
+	if j.reads != nil {
+		select {
+		case j.reads <- struct{}{}:
+			defer func() { <-j.reads }()
+		case <-ctx.Done():
+			return r, "", ctx.Err()
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return r, "", err
+	}
+	r, err = media.Read(t.Path)
+	if err != nil {
+		return media.Record{}, "", err
+	}
+	r.ID = t.ID
+	if w.Revision != "" && w.Revision == r.Revision && w.Size == r.Size && w.Modified == r.Modified {
+		return media.Record{}, unchanged, nil
+	}
+	if t.Modified >= 0 && r.Stamp != t.Stamp && !present {
+		return media.Record{}, "", media.ErrChanged
+	}
+	r.CompactArtwork()
+	return r, "", ctx.Err()
 }

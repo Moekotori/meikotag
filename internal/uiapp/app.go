@@ -26,6 +26,7 @@ import (
 )
 
 type draft struct {
+	filled                 string
 	onDisk                 bool
 	stamp                  media.Stamp
 	revision               string
@@ -492,6 +493,21 @@ func (a *App) load(id int64) {
 	}
 	a.loadSeq++
 	seq := a.loadSeq
+	// Retain list labels but release large recovered text and cover buffers
+	// as soon as their editor goes away. Re-open from the durable journal.
+	if previous := a.current.Peek(); previous != nil {
+		key := previous.record.ID
+		if old := a.drafts[key]; old.onDisk {
+			small := media.Tags{}
+			for _, k := range []string{"TITLE", "ARTIST", "ALBUM"} {
+				if v, ok := old.patch.Tags[k]; ok {
+					small[k] = v
+				}
+			}
+			old.patch = media.Patch{Tags: small}
+			a.drafts[key] = old
+		}
+	}
 	a.current.Set(nil)
 	a.failure.Set("")
 	if id == 0 {
@@ -587,6 +603,9 @@ func (a *App) load(id int64) {
 			if err != nil {
 				a.player.auditionID = 0
 				a.failure.Set(err.Error())
+				if a.recovering != nil && a.recovering.TrackID == id {
+					a.openRecovered(a.recovering, nil)
+				}
 				return
 			}
 			if header, ok := a.drafts[id]; ok && header.onDisk {

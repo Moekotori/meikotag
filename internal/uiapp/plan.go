@@ -44,11 +44,11 @@ type planFile struct {
 	original media.Record
 	before   draft
 	// proposal is retained separately so a skipped field can be re-enabled.
-	proposal      media.Patch
-	omitted       map[string]bool
-	note, problem string
-	rename        library.RenamePlan
-	selected      bool
+	proposal              media.Patch
+	omitted               map[string]bool
+	note, problem, filled string
+	rename                library.RenamePlan
+	selected              bool
 }
 type reviewPlan struct {
 	editing      *ui.Signal[int]
@@ -143,7 +143,7 @@ func (a *App) preparePlan(o planOptions) {
 		if err == nil {
 			plan, err = a.makePlan(ctx, o)
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && plan == nil {
 			err = ctx.Err()
 		}
 		a.c.Post(func() {
@@ -178,6 +178,9 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		return nil, errors.New("请分组预览，整专配对每次至多 2,000 首，其他预览至多 10,000 首")
 	}
 	p := &reviewPlan{opt: o, rows: make([]planFile, len(o.ids))}
+	if o.batch != nil && o.batch.source == webSource && o.batch.scope != "" && !o.batch.drafts {
+		return a.onlinePlan(ctx, p)
+	}
 	files := make([]media.Record, len(o.ids))
 	art := make(map[string]organize.Artwork)
 	dests := map[string]int{}
@@ -233,7 +236,7 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
 		}
 		row.original = r
-		row.original.Cover = nil
+		row.original.CompactArtwork()
 		local := row.local()
 		files[i] = local
 		if o.mode == saveMode {
@@ -373,6 +376,7 @@ func (a *App) acceptPlan(p *reviewPlan) {
 				a.notice(fmt.Errorf("%s · %w", r.DisplayTitle(), err))
 				return
 			}
+			d.filled = row.approvedProfile()
 			next[r.ID] = d
 		}
 	}
@@ -390,6 +394,14 @@ func (a *App) acceptPlan(p *reviewPlan) {
 		work.drafts = true
 		a.runJob(work)
 	default:
+		// History must capture the full pre-edit patch, not a lazy list header.
+		for i := range p.rows {
+			row := &p.rows[i]
+			id := row.original.ID
+			if _, ok := next[id]; ok && a.drafts[id].onDisk {
+				a.drafts[id] = row.before
+			}
+		}
 		a.publish(next, "")
 		a.refreshDrafts(next)
 		a.c.Toast(fmt.Sprintf("已暂存 %d 首歌曲，Ctrl+Z 可撤销", len(next)))

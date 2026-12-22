@@ -58,7 +58,7 @@ func (j *draftJournal) queue(id int64, d draft) {
 	// UI mutations replace a field's slice or the entire cover; only the
 	// top-level map is mutable. No JSON or image work runs on the UI thread.
 	p.Tags = maps.Clone(p.Tags)
-	j.pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Patch: p}
+	j.pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Profile: d.filled, Patch: p}
 	delay := 250 * time.Millisecond
 	if len(j.pending) >= 128 {
 		delay = 0
@@ -144,7 +144,7 @@ func (a *App) rememberDraft(id int64) {
 }
 func (a *App) readDraft(ctx context.Context, id int64) (draft, error) {
 	c, e := a.db.ReadDraft(ctx, id)
-	return draft{stamp: c.Stamp, revision: c.Revision, patch: c.Patch}, e
+	return draft{stamp: c.Stamp, revision: c.Revision, filled: c.Profile, patch: c.Patch}, e
 }
 func (a *App) finishEdits(discard bool) {
 	if d := a.studio.Peek(); d != nil {

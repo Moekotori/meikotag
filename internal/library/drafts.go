@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS drafts(
  track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
  size INTEGER NOT NULL, modified INTEGER NOT NULL, revision TEXT NOT NULL,
  fields BLOB NOT NULL,has_art INTEGER NOT NULL, art BLOB);
+CREATE TABLE IF NOT EXISTS draft_profiles(
+ track_id INTEGER PRIMARY KEY REFERENCES drafts(track_id) ON DELETE CASCADE,profile TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyric_recovery(
  single INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL);
 `
@@ -51,7 +53,7 @@ func (s *Store) readDraft(ctx context.Context, id int64, art bool) (TableChange,
 		columns = "0,NULL"
 	}
 	var raw []byte
-	e := s.db.QueryRowContext(ctx, "SELECT size,modified,revision,fields,"+columns+" FROM drafts WHERE track_id=?", id).Scan(&d.Stamp.Size, &d.Stamp.Modified, &d.Revision, &raw, &d.Patch.ChangeCover, &d.Patch.Cover)
+	e := s.db.QueryRowContext(ctx, "SELECT size,modified,revision,fields,"+columns+",coalesce(p.profile,'') FROM drafts d LEFT JOIN draft_profiles p USING(track_id) WHERE d.track_id=?", id).Scan(&d.Stamp.Size, &d.Stamp.Modified, &d.Revision, &raw, &d.Patch.ChangeCover, &d.Patch.Cover, &d.Profile)
 	if e == nil {
 		e = json.Unmarshal(raw, &d.Patch.Tags)
 	}
@@ -106,6 +108,11 @@ func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error
 			}
 			if _, e = put.Exec(d.Stamp.Size, d.Stamp.Modified, d.Revision, raw, d.Patch.ChangeCover, d.Patch.Cover, id); e != nil {
 				return e
+			}
+			if d.Profile != "" {
+				if _, e = tx.Exec("INSERT OR REPLACE INTO draft_profiles SELECT track_id,? FROM drafts WHERE track_id=?", d.Profile, id); e != nil {
+					return e
+				}
 			}
 		}
 	}

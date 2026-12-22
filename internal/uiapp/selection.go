@@ -129,3 +129,12 @@ func (a *App) currentSet() trackSet {
 	o := a.ids.Peek()
 	return trackSet{o.Len(), o.Range(0, o.Len())}
 }
+func (c *selection) recordID(id int64) {
+	page := id >> 12
+	b := c.blocks[page]
+	if b == nil {
+		b = &selectionBlock{}
+		c.blocks[page] = b
+	}
+	b[(id>>6)&63] |= uint64(1) << (id & 63)
+}

@@ -337,7 +337,11 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 		a.c.Toast("歌词已载入时间轴 · " + source)
 		return
 	}
-	a.apply(p.editor, values)
+	profile := ""
+	if auto && !p.manual && p.editor.patch.Empty() && !p.editor.stale && d.Missing(p.scope.Peek(), p.track(), a.emptyOnly.Peek()) == "" {
+		profile = (job{source: webSource, options: p.options, emptyOnly: a.emptyOnly.Peek(), batchPanel: batchPanel{scope: p.scope.Peek()}}).profile()
+	}
+	a.applyProfile(p.editor, values, profile)
 	if p.scope.Peek() == match.OnlyLyrics {
 		if ks := values.Tags.LyricsKeys(); len(ks) > 0 {
 			p.editor.lyricKey.Set(ks[0])

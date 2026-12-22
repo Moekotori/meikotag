@@ -3,6 +3,7 @@ package uiapp
 import (
 	"context"
 	"fmt"
+	"github.com/egoist/mygo/ui"
 	"meikotag/internal/library"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
@@ -185,5 +186,70 @@ func TestConcurrentFillThroughput(t *testing.T) {
 		if r.Done != 8 || r.Failed != 0 || c.peak.Load() > int32(n) || n > 1 && c.peak.Load() < 2 {
 			t.Fatal(r, c.peak.Load())
 		}
+	}
+}
+func TestConcurrentPreviewDraftAndRestart(t *testing.T) {
+	path, j := sampleJob(t, 6)
+	db, err := library.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(db, nil)
+	c := &simulatedCatalog{Client: match.NewClient(), delay: 12 * time.Millisecond}
+	a.online = c
+	tt := ui.NewTester(a.View, 1490, 948)
+	eventually(t, tt, func() bool { return !a.querying.Peek() && a.current.Peek() != nil })
+	a.c.Post(func() { a.previewBatch(j) })
+	eventually(t, tt, func() bool { return a.plan.Peek() != nil })
+	p := a.plan.Peek()
+	if len(p.rows) != 6 || c.peak.Load() != 3 {
+		t.Fatal("preview workers", len(p.rows), c.peak.Load())
+	}
+	for i, r := range p.rows {
+		if !r.selected || r.filled == "" || r.original.ID != int64(i+1) {
+			t.Fatalf("%d %s %s", i, r.note, r.problem)
+		}
+	}
+	p.rows[0].omitted = map[string]bool{"LYRICS": true}
+	if p.rows[0].approvedProfile() != "" {
+		t.Fatal("partial marked complete")
+	}
+	p.rows[0].omitted = nil
+	a.c.Post(func() { a.acceptPlan(p) })
+	eventually(t, tt, func() bool { return a.dirty.PeekLen() == 6 })
+	if err := a.journal.flush(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.ReadDraft(t.Context(), 1)
+	if err != nil || d.Profile != j.profile() {
+		t.Fatal(d.Profile, err)
+	}
+	tt.Close()
+	db.Close()
+	r := runIsolated(t, path, job{batchPanel: batchPanel{targets: j.targets, drafts: true}}, c, false)
+	if r.Written != 6 || r.Failed != 0 {
+		t.Fatal(r)
+	}
+	db, err = library.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c = &simulatedCatalog{Client: match.NewClient()}
+	a = &App{ctx: t.Context(), db: db, online: c}
+	p, err = a.makePlan(t.Context(), planOptions{ids: slices.Collect(j.targets.ids), batch: &j})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.seen) > 0 {
+		t.Fatal("duplicate requests", c.seen)
+	}
+	for _, row := range p.rows {
+		if row.selected || row.note != "已补全 · 文件未变" {
+			t.Fatal(row.note, row.problem)
+		}
+	}
+	if saved, e := db.LastBatch(t.Context()); e != nil || saved != r.BatchStats {
+		t.Fatal("preview erased prior report", e)
 	}
 }

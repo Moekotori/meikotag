@@ -208,3 +208,31 @@ func (s *Store) MarkFilled(ctx context.Context, r media.Record, profile string) 
 	}
 	return tx.Commit()
 }
+
+// CompletedItems uses the same completion stamps as the write queue without
+// replacing it. Previewing a new selection must never discard a paused job.
+func (s *Store) CompletedItems(ctx context.Context, ids []int64, profile string) (map[int64]WorkItem, error) {
+	if len(ids) == 0 || profile == "" {
+		return nil, nil
+	}
+	if len(ids) > 1024 {
+		return nil, errors.New("一次最多查询 1024 条补全记录")
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT track_id,revision,token,size,modified FROM completions WHERE profile=? AND track_id IN "+idSet(ids), profile)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out map[int64]WorkItem
+	for rows.Next() {
+		var w WorkItem
+		if err := rows.Scan(&w.ID, &w.Revision, &w.Token, &w.Size, &w.Modified); err != nil {
+			return nil, err
+		}
+		if out == nil {
+			out = make(map[int64]WorkItem)
+		}
+		out[w.ID] = w
+	}
+	return out, rows.Err()
+}

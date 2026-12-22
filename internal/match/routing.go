@@ -110,11 +110,14 @@ func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Resu
 	}
 	var notes []string
 	for _, kind := range opt.Routes.categories(scope) {
-		x, ok := picks[kind]
-		if !ok {
+		if emptyOnly && Covered(kind, r) {
 			continue
 		}
-		if emptyOnly && Covered(kind, r) {
+		x, ok := picks[kind]
+		if !ok {
+			if m := (Resolved{}).Missing(kind, r, emptyOnly); m != "" {
+				missing = append(missing, m)
+			}
 			continue
 		}
 		d := c.ResolveWith(ctx, x, kind, opt)

@@ -174,7 +174,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 				}
 				// Imported table drafts may not have been opened yet.
 				for k, v := range d.patch.Tags {
-					if media.IsLyrics(k) && len(v) > 0 {
+					if media.IsOriginal(k) && len(v) > 0 {
 						return true
 					}
 				}

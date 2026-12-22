@@ -112,22 +112,28 @@ func (a *App) runJob(work job) {
 	// belonging to the current page from SQLite, never clone the library.
 	go func() {
 		defer cancel()
-		var saved []int64
+		// Store a sparse bitmap of successful files, not a growing list of
+		// every ID. Only drafts and undo entries need to be visited on the UI thread.
+		saved := selection{blocks: make(map[int64]*selectionBlock)}
 		if err := a.journal.flush(); err != nil {
 			a.c.Post(func() { a.writing.Set(false); a.status.Set(""); a.notice(err) })
 			return
 		}
-		report := a.execute(ctx, work, func(status string) { a.c.Post(func() { a.status.Set(status) }) }, func(id int64) { saved = append(saved, id) })
+		report := a.execute(ctx, work, func(status string) { a.c.Post(func() { a.status.Set(status) }) }, saved.recordID)
 		a.c.Post(func() {
 			a.writing.Set(false)
 			a.status.Set("")
-			a.forgetHistory(saved)
-			if len(saved) > 0 {
-				a.draftSeq++
-			}
-			for _, id := range saved {
-				delete(a.drafts, id)
-				a.dirty.Delete(id)
+			if len(saved.blocks) > 0 {
+				a.pruneSaved(&saved)
+				if work.drafts {
+					a.draftSeq++
+					for id := range a.drafts {
+						if saved.PeekHas(id) {
+							delete(a.drafts, id)
+							a.dirty.Delete(id)
+						}
+					}
+				}
 			}
 			if report.Started == 0 {
 				if report.Issue != "" {

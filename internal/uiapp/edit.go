@@ -53,7 +53,8 @@ func fieldValues(k, text string) []string {
 }
 func inc(n int) int { return n + 1 }
 
-func (a *App) apply(e *editor, p media.Patch) {
+func (a *App) apply(e *editor, p media.Patch) { a.applyProfile(e, p, "") }
+func (a *App) applyProfile(e *editor, p media.Patch, profile string) {
 	if a.current.Peek() != e || a.writing.Peek() {
 		return
 	}
@@ -68,7 +69,7 @@ func (a *App) apply(e *editor, p media.Patch) {
 		}
 		a.thumbs.showActive(e)
 	}
-	a.changed(e)
+	a.publishProfile(e, "", profile)
 	e.version.Update(inc)
 }
 func (a *App) readArt(e *editor, path string) {
@@ -172,6 +173,7 @@ func (a *App) save() {
 	p := e.patch
 	p.Tags = p.Tags.Copy()
 	backup := a.backup.Peek()
+	filled := a.drafts[e.record.ID].filled
 	go func() {
 		defer cancel()
 		ctx, closeSession := library.EchoSession(ctx)
@@ -188,7 +190,7 @@ func (a *App) save() {
 		}
 		var ix error
 		if err == nil {
-			ix = a.db.RecordSave(after.Summary, rec)
+			ix = a.db.RecordFill(after, rec, filled)
 		}
 		a.c.Post(func() {
 			a.writing.Set(false)

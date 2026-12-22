@@ -15,6 +15,7 @@ type TableChange struct {
 	ID       int64
 	Stamp    media.Stamp
 	Revision string
+	Profile  string
 	Patch    media.Patch
 }
 type Target struct {

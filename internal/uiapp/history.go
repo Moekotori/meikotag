@@ -23,7 +23,7 @@ func sameDraft(x, y draft) bool {
 	if x.onDisk && y.onDisk {
 		return true
 	}
-	return x.revision == y.revision && x.onDisk == y.onDisk && x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
+	return x.filled == y.filled && x.revision == y.revision && x.onDisk == y.onDisk && x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
 }
 func (a *App) setDrafts(next changeset) {
 	for id, d := range next {
@@ -31,6 +31,7 @@ func (a *App) setDrafts(next changeset) {
 			delete(a.drafts, id)
 			a.dirty.Delete(id)
 		} else {
+			d.onDisk = false
 			a.drafts[id] = d
 			a.dirty.Add(id)
 		}
@@ -124,8 +125,9 @@ func (a *App) refreshDrafts(changes changeset) {
 		a.epoch.Update(inc)
 	}
 }
-func (a *App) changed(e *editor) { a.publishEditor(e, "") }
-func (a *App) publishEditor(e *editor, key string) {
+func (a *App) changed(e *editor)                   { a.publishEditor(e, "") }
+func (a *App) publishEditor(e *editor, key string) { a.publishProfile(e, key, "") }
+func (a *App) publishProfile(e *editor, key, profile string) {
 	id := e.record.ID
 	stamp, revision := e.record.Stamp, e.record.Revision
 	if e.stale {
@@ -133,7 +135,7 @@ func (a *App) publishEditor(e *editor, key string) {
 	}
 	p := e.patch
 	p.Tags = p.Tags.Copy()
-	a.publish(changeset{id: {stamp: stamp, revision: revision, patch: p, hasLyrics: e.hasLyrics(), lyricsKnown: true}}, key)
+	a.publish(changeset{id: {stamp: stamp, revision: revision, filled: profile, patch: p, hasLyrics: e.hasLyrics(), lyricsKnown: true}}, key)
 	e.fields.Update(inc)
 }
 func (e *editor) changeField(k string, values []string) {
@@ -154,11 +156,26 @@ func patchOn(r media.Record, existing, add media.Patch) draft {
 		e.changeField(k, v)
 	}
 	if add.ChangeCover {
-		e.patch.ChangeCover = !bytes.Equal(add.Cover, r.Cover) || len(add.Cover) == 0 && r.HasCover
+		e.patch.ChangeCover = !r.SameCover(add.Cover) || len(add.Cover) == 0 && r.HasCover
 		e.patch.Cover = nil
 		if e.patch.ChangeCover {
 			e.patch.Cover = add.Cover
 		}
 	}
 	return draft{stamp: r.Stamp, revision: r.Revision, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}
+}
+func (a *App) pruneSaved(ids *selection) {
+	prune := func(steps []draftStep) []draftStep {
+		return slices.DeleteFunc(steps, func(x draftStep) bool {
+			for id := range x.before {
+				if ids.PeekHas(id) {
+					delete(x.before, id)
+					delete(x.after, id)
+				}
+			}
+			return len(x.before) == 0
+		})
+	}
+	a.past = prune(a.past)
+	a.future = prune(a.future)
 }
