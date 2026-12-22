@@ -1,0 +1,368 @@
+package media
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+)
+
+var le, be = binary.LittleEndian, binary.BigEndian
+var errLayout = errors.New("无法安全识别文件区块，已保留原文件")
+
+func readAt(f io.ReaderAt, off, n int64) ([]byte, error) {
+	if off < 0 || n < 0 || n > maxBlock {
+		return nil, errLayout
+	}
+	b := make([]byte, n)
+	_, err := f.ReadAt(b, off)
+	return b, err
+}
+func legacy(b []byte) string {
+	b = bytes.TrimRight(b, "\x00")
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	if d, e := simplifiedchinese.GB18030.NewDecoder().Bytes(b); e == nil && !bytes.Contains(d, []byte("�")) {
+		return string(d)
+	}
+	return latin(b)
+}
+func latin(b []byte) string {
+	v := make([]rune, len(b))
+	for i, c := range b {
+		v[i] = rune(c)
+	}
+	return string(v)
+}
+
+var id3Keys = map[string]string{
+	"TIT2": "TITLE", "TPE1": "ARTIST", "TALB": "ALBUM", "TPE2": "ALBUMARTIST", "TRCK": "TRACKNUMBER",
+	"TPOS": "DISCNUMBER", "TDRC": "DATE", "TYER": "DATE", "TCOM": "COMPOSER", "TCON": "GENRE",
+	"TEXT": "LYRICIST", "TBPM": "BPM", "TCOP": "COPYRIGHT", "TPUB": "LABEL", "TSRC": "ISRC",
+	"TIT1": "GROUPING", "TIT3": "SUBTITLE", "TPE3": "CONDUCTOR", "TPE4": "REMIXER",
+	"TSOT": "TITLESORT", "TSOP": "ARTISTSORT", "TSOA": "ALBUMSORT", "TSO2": "ALBUMARTISTSORT",
+	"TLAN": "LANGUAGE", "TMOO": "MOOD", "TKEY": "INITIALKEY", "TENC": "ENCODEDBY",
+	"TSSE": "ENCODING", "TDOR": "ORIGINALDATE", "TDRL": "RELEASEDATE", "TOAL": "ORIGINALALBUM",
+	"TOPE": "ORIGINALARTIST", "TSOC": "COMPOSERSORT", "TMED": "MEDIA", "USLT": "LYRICS", "COMM": "COMMENT",
+}
+
+func syncSize(b []byte) int64 {
+	if len(b) < 4 || (b[0]|b[1]|b[2]|b[3])&128 != 0 {
+		return -1
+	}
+	return int64(b[0])<<21 | int64(b[1])<<14 | int64(b[2])<<7 | int64(b[3])
+}
+func syncBytes(n int) []byte {
+	return []byte{byte(n>>21) & 127, byte(n>>14) & 127, byte(n>>7) & 127, byte(n) & 127}
+}
+func decodeText(enc byte, b []byte) string {
+	switch enc {
+	case 0:
+		if utf8.Valid(b) {
+			return strings.TrimRight(string(b), "\x00")
+		}
+		return strings.TrimRight(latin(b), "\x00")
+	case 3:
+		return strings.TrimRight(strings.ToValidUTF8(string(b), "�"), "\x00")
+	case 1, 2:
+		var order binary.ByteOrder = be
+		if enc == 1 {
+			order = le
+		}
+		if len(b) >= 2 {
+			switch be.Uint16(b) {
+			case 0xfeff:
+				order = be
+				b = b[2:]
+			case 0xfffe:
+				order = le
+				b = b[2:]
+			}
+		}
+		u := make([]uint16, len(b)/2)
+		for i := range u {
+			u[i] = order.Uint16(b[i*2:])
+		}
+		return strings.TrimRight(string(utf16.Decode(u)), "\x00")
+	}
+	return ""
+}
+func splitText(enc byte, b []byte) (string, []byte) {
+	if enc == 0 || enc == 3 {
+		raw, rest, _ := bytes.Cut(b, []byte{0})
+		return decodeText(enc, raw), rest
+	}
+	for i := 0; i+1 < len(b); i += 2 {
+		if b[i] == 0 && b[i+1] == 0 {
+			return decodeText(enc, b[:i]), b[i+2:]
+		}
+	}
+	return decodeText(enc, b), nil
+}
+func encodeText(enc byte, v string, stop bool) []byte {
+	var b []byte
+	if enc == 1 {
+		b = []byte{255, 254}
+		for _, u := range utf16.Encode([]rune(v)) {
+			b = le.AppendUint16(b, u)
+		}
+		if stop {
+			b = append(b, 0, 0)
+		}
+	} else {
+		b = []byte(v)
+		if stop {
+			b = append(b, 0)
+		}
+	}
+	return b
+}
+
+type idFrame struct {
+	key string
+	raw []byte
+}
+type idTag struct {
+	version   byte
+	frames    []idFrame
+	unsafe    bool
+	coverKind byte
+}
+
+func parseID3(data []byte, r *Record, full bool) (idTag, error) {
+	var t idTag
+	if len(data) < 10 || string(data[:3]) != "ID3" {
+		return t, errLayout
+	}
+	t.version = data[3]
+	n := syncSize(data[6:10])
+	if n < 0 || n > int64(len(data)-10) || t.version < 3 || t.version > 4 {
+		return t, errLayout
+	}
+	body := data[10 : 10+n]
+	if data[5] != 0 {
+		t.unsafe = true // tag-level unsynchronisation, CRCs and footers need their own encoder
+		if data[5]&0x40 != 0 && len(body) >= 4 {
+			skip := int64(be.Uint32(body)) + 4
+			if t.version == 4 {
+				skip = syncSize(body)
+			}
+			if skip < 4 || skip > int64(len(body)) {
+				return t, errLayout
+			}
+			body = body[skip:]
+		}
+	}
+	for len(body) >= 10 && body[0] != 0 {
+		id := string(body[:4])
+		size := int64(be.Uint32(body[4:]))
+		if t.version == 4 {
+			size = syncSize(body[4:])
+		}
+		if size < 0 || size > int64(len(body)-10) {
+			return t, errLayout
+		}
+		frame := body[:10+size]
+		b := frame[10:]
+		body = body[10+size:]
+		key := id3Keys[id]
+		if len(b) > 0 && frame[9] == 0 {
+			enc := b[0]
+			switch {
+			case id == "USLT" || id == "COMM":
+				if len(b) >= 4 {
+					desc, rest := splitText(enc, b[4:])
+					if desc != "" {
+						key += ":" + desc
+					}
+					if len(r.Tags[key]) > 0 {
+						key += ":" + string(b[1:4])
+					}
+					if full || key == "LYRICS" {
+						r.Tags[key] = append(r.Tags[key], decodeText(enc, rest))
+					}
+				}
+			case id == "APIC":
+				_, rest, _ := bytes.Cut(b[1:], []byte{0})
+				if len(rest) > 0 && (!r.HasCover || rest[0] == 3 && t.coverKind != 3) {
+					r.HasCover = true
+					if full {
+						_, art := splitText(enc, rest[1:])
+						t.coverKind = rest[0]
+						if len(art) <= MaxCover {
+							r.Cover = art
+						}
+						for i := range t.frames {
+							if t.frames[i].key == "$PIC" {
+								t.frames[i].key = ""
+							}
+						}
+						key = "$PIC"
+					}
+				}
+			case id == "TXXX":
+				desc, rest := splitText(enc, b[1:])
+				key = strings.ToUpper(desc)
+				if key != "" {
+					r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, rest), "\x00")...)
+				}
+			case strings.HasPrefix(id, "T") && key != "":
+				r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, b[1:]), "\x00")...)
+			case id == "SYLT":
+				if len(b) > 6 && b[4] == 2 {
+					desc, rest := splitText(enc, b[6:])
+					key = "SYLT:" + string(b[1:4]) + ":" + desc
+					var text strings.Builder
+					for len(rest) > 4 {
+						var line string
+						line, rest = splitText(enc, rest)
+						if len(rest) < 4 {
+							break
+						}
+						ms := be.Uint32(rest)
+						rest = rest[4:]
+						fmt.Fprintf(&text, "[%02d:%02d.%03d]%s\n", ms/60000, ms/1000%60, ms%1000, strings.ReplaceAll(line, "\n", " "))
+					}
+					if text.Len() > 0 {
+						r.Tags[key] = []string{strings.TrimSuffix(text.String(), "\n")}
+					}
+				}
+			}
+		} else if frame[9] != 0 {
+			t.unsafe = true
+		}
+		if full {
+			t.frames = append(t.frames, idFrame{key, frame})
+		}
+	}
+	if len(bytes.Trim(body, "\x00")) != 0 {
+		t.unsafe = true
+	}
+	return t, nil
+}
+
+func (t idTag) apply(p Patch) ([]byte, error) {
+	if t.unsafe {
+		return nil, errors.New("此 ID3 含压缩、扩展或无同步标记，已停止改写")
+	}
+	if t.version == 0 {
+		t.version = 4
+	}
+	enc := byte(3)
+	if t.version == 3 {
+		enc = 1
+	}
+	var out []byte
+	push := func(id string, b []byte) {
+		out = append(out, id...)
+		if t.version == 4 {
+			out = append(out, syncBytes(len(b))...)
+		} else {
+			out = be.AppendUint32(out, uint32(len(b)))
+		}
+		out = append(out, 0, 0)
+		out = append(out, b...)
+	}
+	// A descriptor can occur once per language. Replace in place so the
+	// first (default) lyric and its language do not switch on a round trip.
+	replaced := make(map[string]bool)
+	for _, f := range t.frames {
+		vs, change := p.Tags[f.key]
+		if !change {
+			if !p.ChangeCover || f.key != "$PIC" {
+				out = append(out, f.raw...)
+			}
+			continue
+		}
+		if replaced[f.key] || len(vs) == 0 || len(f.raw) < 14 {
+			continue
+		}
+		id := string(f.raw[:4])
+		switch id {
+		case "USLT", "COMM":
+			desc, _ := splitText(f.raw[10], f.raw[14:])
+			for _, v := range vs {
+				b := append([]byte{enc}, f.raw[11:14]...)
+				b = append(b, encodeText(enc, desc, true)...)
+				push(id, append(b, encodeText(enc, v, false)...))
+			}
+			replaced[f.key] = true
+		case "SYLT":
+			if len(f.raw) < 16 {
+				return nil, errLayout
+			}
+			b, err := syltPayload(enc, strings.TrimPrefix(f.key, "SYLT:"), vs[0])
+			if err != nil {
+				return nil, err
+			}
+			b[5] = f.raw[15]
+			push(id, b)
+			replaced[f.key] = true
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.Tags)) {
+		vs := p.Tags[key]
+		if replaced[key] || len(vs) == 0 {
+			continue
+		}
+		id := "TXXX"
+		for frame, field := range id3Keys {
+			if field == key && frame != "TYER" {
+				id = frame
+				break
+			}
+		}
+		if key == "DATE" && t.version == 3 && len(vs[0]) == 4 {
+			id = "TYER"
+		}
+		kind, desc, _ := strings.Cut(key, ":")
+		if kind == "SYLT" {
+			b, err := syltPayload(enc, desc, vs[0])
+			if err != nil {
+				return nil, err
+			}
+			push("SYLT", b)
+			continue
+		}
+		if kind == "LYRICS" || kind == "COMMENT" {
+			id = "USLT"
+			if kind == "COMMENT" {
+				id = "COMM"
+			}
+			for _, v := range vs {
+				b := append([]byte{enc, 'u', 'n', 'd'}, encodeText(enc, desc, true)...)
+				push(id, append(b, encodeText(enc, v, false)...))
+			}
+			continue
+		}
+		b := []byte{enc}
+		if id == "TXXX" {
+			b = append(b, encodeText(enc, key, true)...)
+		}
+		b = append(b, encodeText(enc, strings.Join(vs, "\x00"), false)...)
+		push(id, b)
+	}
+	if p.ChangeCover && len(p.Cover) > 0 {
+		mime, err := CheckCover(p.Cover)
+		if err != nil {
+			return nil, err
+		}
+		b := append([]byte{0}, mime...)
+		b = append(b, 0, 3, 0)
+		push("APIC", append(b, p.Cover...))
+	}
+	if len(out) > maxBlock-10 {
+		return nil, errLayout
+	}
+	header := append([]byte{'I', 'D', '3', t.version, 0, 0}, syncBytes(len(out))...)
+	return append(header, out...), nil
+}

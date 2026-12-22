@@ -1,0 +1,329 @@
+// Package media reads cheap library summaries and edits original containers.
+// Only a selected track needs a complete set of tags and artwork.
+package media
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"go.senan.xyz/taglib"
+	_ "golang.org/x/image/webp"
+)
+
+const (
+	MaxCover = 20 << 20
+	MaxText  = 4 << 20
+	maxBlock = 48 << 20
+)
+
+var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak")
+
+func Supported(path string) bool {
+	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+}
+
+type Tags map[string][]string
+
+func (t Tags) First(k string) string {
+	if len(t[k]) == 0 {
+		return ""
+	}
+	return t[k][0]
+}
+func (t Tags) Copy() Tags {
+	c := make(Tags, len(t))
+	for k, v := range t {
+		c[k] = slices.Clone(v)
+	}
+	return c
+}
+func (t Tags) LyricsKeys() []string {
+	var keys []string
+	for k, vs := range t {
+		if IsLyrics(k) && len(vs) > 0 {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+func IsLyrics(k string) bool {
+	k = strings.ToUpper(k)
+	if strings.Contains(k, "LYRICIST") || strings.Contains(k, "LYRICS BY") {
+		return false
+	}
+	return strings.Contains(k, "LYRIC") || strings.HasPrefix(k, "USLT") || strings.HasPrefix(k, "SYLT") ||
+		slices.Contains([]string{"LRC", "KARAOKE", "TTML", "YRC", "QRC", "KRC", "TRANSLATION", "ROMANIZATION"}, k)
+}
+
+type Stamp struct{ Size, Modified int64 }
+type Summary struct {
+	ID                                 int64
+	Path, Title, Artist, Album, Format string
+	// LibraryTitle is an ECHO display name for otherwise anonymous files.
+	// It must never become a physical TITLE tag implicitly.
+	LibraryTitle string
+	Stamp
+	Millis              int64
+	HasCover, HasLyrics bool
+	Rate, Bits, Kbps    int
+}
+
+func (s Summary) DisplayTitle() string {
+	if s.Title != "" {
+		return s.Title
+	}
+	if s.LibraryTitle != "" {
+		return s.LibraryTitle
+	}
+	return strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path))
+}
+
+type Record struct {
+	Summary
+	Tags          Tags
+	Codec         string
+	Channels      int
+	Cover         []byte
+	CoverIndex    int
+	nativeMP3     bool
+	flac, oggFLAC bool
+}
+
+func (r Record) SupportsSYLT() bool { return isChunked(r.Format) || r.nativeMP3 }
+
+type Patch struct {
+	Tags        Tags
+	ChangeCover bool
+	Cover       []byte
+}
+
+func (p Patch) Empty() bool { return len(p.Tags) == 0 && !p.ChangeCover }
+func (p Patch) Validate() error {
+	size := 0
+	for k, values := range p.Tags {
+		if k == "" || strings.TrimSpace(k) != k || strings.ContainsAny(k, "=\r\n\t\v\x00") || len(k) > 256 || !utf8.ValidString(k) {
+			return fmt.Errorf("无效的标签名 %q", k)
+		}
+		size += len(k)
+		for _, v := range values {
+			if !utf8.ValidString(v) || strings.ContainsAny(v, "\x00\v") || v == "" {
+				return fmt.Errorf("%s 含空值或非法字符，请移除后再保存", k)
+			}
+			size += len(v)
+		}
+	}
+	if size > MaxText {
+		return errors.New("本次标签文字超过 4 MiB")
+	}
+	if p.ChangeCover && len(p.Cover) > 0 {
+		_, err := CheckCover(p.Cover)
+		return err
+	}
+	return nil
+}
+
+func CheckCover(data []byte) (string, error) {
+	kind, _, err := CoverInfo(data)
+	return kind, err
+}
+func CoverInfo(data []byte) (string, image.Config, error) {
+	if len(data) > MaxCover {
+		return "", image.Config{}, errors.New("封面大小超过 20 MiB")
+	}
+	c, kind, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || c.Width <= 0 || c.Height <= 0 || c.Width > 20000 || c.Height > 20000 || int64(c.Width)*int64(c.Height) > 45_000_000 {
+		return "", image.Config{}, errors.New("无法识别图片或分辨率过大，请选择 JPG、PNG、WebP 或 GIF 封面")
+	}
+	return "image/" + kind, c, nil
+}
+func LoadCover(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, MaxCover+1))
+	if err != nil {
+		return nil, err
+	}
+	_, err = CheckCover(b)
+	return b, err
+}
+func FileStamp(path string) (Stamp, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return Stamp{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return Stamp{}, errors.New("不是普通文件")
+	}
+	return Stamp{fi.Size(), fi.ModTime().UnixNano()}, nil
+}
+
+func Probe(path string) (Summary, error) {
+	r, err := read(path, false)
+	return r.Summary, err
+}
+func Read(path string) (Record, error) { return read(path, true) }
+
+// ReadCover is the list path. The generic backend has independent entry
+// points for tags, properties and pictures. Skip tag parsing for thumbnails.
+func ReadCover(path string) ([]byte, error) {
+	format := strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	if isChunked(format) || format == "MP3" || format == "FLAC" {
+		if data, err := listPicture(path, format); err == nil {
+			return data, nil
+		}
+	}
+	if isChunked(format) || format == "TAK" || format == "FLAC" || format == "MP3" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
+		r, err := Read(path)
+		return r.Cover, err
+	}
+	if !Supported(path) {
+		return nil, errLayout
+	}
+	prop, err := taglib.ReadProperties(path)
+	if err != nil || len(prop.Images) == 0 {
+		return nil, err
+	}
+	index := 0
+	for i, img := range prop.Images {
+		if strings.EqualFold(img.Type, "Front Cover") {
+			index = i
+			break
+		}
+	}
+	return taglib.ReadImageOptions(path, index)
+}
+
+func read(path string, full bool) (r Record, err error) {
+	r.Path = path
+	r.Stamp, err = FileStamp(path)
+	if err != nil {
+		return r, err
+	}
+	r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	r.Tags = make(Tags)
+	if !Supported(path) || r.Size < 10 {
+		return r, errors.New("不支持或已截断的音频文件")
+	}
+	switch r.Format {
+	case "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
+		err = inspectChunks(&r, full)
+	case "TAK":
+		err = readTAK(&r, full)
+	case "OGA", "OGG":
+		if detectOggFLAC(r.Path) {
+			err = readOggFLAC(&r, full)
+		} else {
+			err = genericRead(&r, full)
+		}
+	case "MP3":
+		err = quickMP3(&r)
+		if err == nil && full {
+			err = fullMP3(&r)
+		}
+		if err != nil {
+			r.HasLyrics = false
+			r.HasCover = false
+			err = genericRead(&r, full)
+		}
+	case "FLAC":
+		err = readFLAC(&r, full)
+		if err != nil {
+			err = genericRead(&r, full)
+		} else {
+			r.flac = true
+		}
+	default:
+		err = genericRead(&r, full)
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Title = r.Tags.First("TITLE")
+	r.Artist = strings.Join(r.Tags["ARTIST"], " / ")
+	r.Album = r.Tags.First("ALBUM")
+	if len(r.Tags.LyricsKeys()) != 0 {
+		r.HasLyrics = true
+	}
+	if r.Kbps == 0 && r.Millis > 0 {
+		r.Kbps = int(r.Size * 8 / r.Millis)
+	}
+	return r, nil
+}
+
+func genericRead(r *Record, full bool) error {
+	tags, err := taglib.ReadTags(r.Path)
+	if err != nil {
+		return fmt.Errorf("无法读取 %s 标签 · %w", r.Format, err)
+	}
+	r.Tags = Tags(tags)
+	if isMP4(r.Format) {
+		r.Tags = mp4Fields(r.Tags, false)
+	}
+	if isASF(r.Format) {
+		readASFAux(r)
+	}
+	prop, err := taglib.ReadProperties(r.Path)
+	if err != nil {
+		return err
+	}
+	r.Millis = prop.Length.Milliseconds()
+	r.Rate, r.Bits, r.Channels, r.Kbps = int(prop.SampleRate), int(prop.BitDepth), int(prop.Channels), int(prop.BitRate)
+	r.Codec = strings.ToUpper(prop.InnerCodec)
+	r.HasCover = len(prop.Images) > 0
+	if full && r.HasCover {
+		for i, p := range prop.Images {
+			if strings.EqualFold(p.Type, "Front Cover") {
+				r.CoverIndex = i
+				break
+			}
+		}
+		if b, e := taglib.ReadImageOptions(r.Path, r.CoverIndex); e == nil && len(b) <= MaxCover {
+			r.Cover = b
+		}
+	}
+	return nil
+}
+
+func genericWrite(ctx context.Context, path string, old Record, p Patch) error {
+	var extra Tags
+	if isASF(old.Format) {
+		p.Tags, extra = asfPatches(old, p.Tags)
+	}
+	if isMP4(old.Format) {
+		p.Tags = mp4Fields(p.Tags, true)
+	}
+	if len(p.Tags) > 0 || len(extra) > 0 {
+		if err := taglib.WriteTags(path, map[string][]string(p.Tags), 0); err != nil {
+			return err
+		}
+	}
+	if p.ChangeCover {
+		b := p.Cover
+		if len(b) == 0 {
+			b = nil
+		}
+		if err := taglib.WriteImageOptions(path, b, old.CoverIndex, "Front Cover", "", ""); err != nil {
+			return err
+		}
+	}
+	if isASF(old.Format) {
+		return writeASFAux(ctx, path, extra)
+	}
+	return nil
+}

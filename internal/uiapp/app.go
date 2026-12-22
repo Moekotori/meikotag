@@ -1,0 +1,614 @@
+package uiapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/artwork"
+	"meikotag/internal/echo"
+	"meikotag/internal/library"
+	"meikotag/internal/lyrics"
+	"meikotag/internal/match"
+	"meikotag/internal/media"
+)
+
+type draft struct {
+	stamp media.Stamp
+	patch media.Patch
+}
+type editor struct {
+	record   media.Record
+	patch    media.Patch
+	cover    *ui.Signal[*ui.Bitmap]
+	version  *ui.Signal[int]
+	fields   *ui.Signal[int]
+	sidecars *ui.Signal[[]string]
+	receipt  media.Receipt
+	stale    bool
+	lyricKey *ui.Signal[string]
+	echo     []echo.Detail
+}
+
+func (e *editor) values(k string) []string {
+	if v, ok := e.patch.Tags[k]; ok {
+		return v
+	}
+	return e.record.Tags[k]
+}
+func (e *editor) allTags() media.Tags {
+	t := e.record.Tags.Copy()
+	for k, v := range e.patch.Tags {
+		if len(v) > 0 {
+			t[k] = v
+		} else {
+			delete(t, k)
+		}
+	}
+	return t
+}
+func (e *editor) art() []byte {
+	if e.patch.ChangeCover {
+		return e.patch.Cover
+	}
+	return e.record.Cover
+}
+func (e *editor) track() media.Record {
+	r := e.record
+	r.Tags = e.allTags()
+	r.Title = r.Tags.First("TITLE")
+	r.Artist = strings.Join(r.Tags["ARTIST"], " / ")
+	r.Album = r.Tags.First("ALBUM")
+	r.Cover = e.art()
+	r.HasCover = len(e.art()) > 0 || !e.patch.ChangeCover && e.record.HasCover
+	r.HasLyrics = len(r.Tags.LyricsKeys()) > 0
+	return r
+}
+
+type question struct {
+	title, detail, confirm string
+	run                    func()
+}
+type App struct {
+	db         *library.Store
+	ctx        context.Context
+	close      context.CancelFunc
+	win        *mygo.Window
+	c          *ui.Context
+	args       []string
+	online     *match.Client
+	player     *playback
+	thumbs     *artCache
+	prefSeq    atomic.Uint64
+	prefLock   sync.Mutex
+	prefWrites sync.WaitGroup
+	loadSlots  chan struct{}
+
+	ids                                                  *ui.Signal[library.Order]
+	counts                                               *ui.Signal[library.Counts]
+	snapshots                                            *ui.Signal[bool]
+	filter, search, sort, tab                            *ui.Signal[string]
+	desc, scanning, loading, dragging, writing, querying *ui.Signal[bool]
+	active                                               *ui.Signal[int64]
+	current                                              *ui.Signal[*editor]
+	failure, status                                      *ui.Signal[string]
+	list                                                 *ui.ListElement[int64, int64]
+	searchField                                          ui.Element
+	queryCancel, scanCancel, loadCancel                  context.CancelFunc
+	querySeq, loadSeq                                    int
+	revealTarget                                         int64
+	opening                                              *media.Record
+	pages                                                map[int64]*page
+	epoch                                                *ui.Signal[int]
+	dirty                                                *ui.Set[int64]
+	checked                                              *selection
+	drafts                                               map[int64]draft
+	selectAll                                            *ui.Signal[bool]
+	multi                                                *ui.Signal[bool]
+	echoStart                                            echo.Source
+	selectedAnchor                                       int
+	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
+	threshold                                            *ui.Signal[int]
+	theme                                                *ui.Signal[string]
+	settings, help, quit                                 *ui.Signal[bool]
+	prompt                                               *ui.Signal[*question]
+	popMatch                                             *ui.Signal[*matchPanel]
+	batch                                                *ui.Signal[*batchPanel]
+	report                                               *ui.Signal[*jobReport]
+	jobCancel                                            context.CancelFunc
+	allowClose                                           bool
+	openEcho                                             *ui.Signal[bool]
+	timeEdit                                             *ui.Signal[*editor]
+	studio                                               *ui.Signal[*lyricDesk]
+	lastEcho                                             *ui.Signal[bool]
+}
+
+func New(db *library.Store, args []string) *App {
+	ctx, cancel := context.WithCancel(context.Background())
+	b := ui.NewSignal[bool]
+	str := ui.NewSignal[string]
+	threshold, _ := strconv.Atoi(db.Preference("threshold"))
+	if threshold < 90 || threshold > 100 {
+		threshold = 96
+	}
+	a := &App{db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
+		studio:    ui.NewSignal[*lyricDesk](nil),
+		loadSlots: make(chan struct{}, 3), multi: b(false), timeEdit: ui.NewSignal[*editor](nil),
+		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
+		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
+		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
+		pages: make(map[int64]*page), epoch: ui.NewSignal(0), checked: newSelection(), dirty: ui.NewSet[int64](), drafts: map[int64]draft{}, selectAll: b(false),
+		theme: str(first(db.Preference("theme"), "light")), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
+		pinyin:    b(db.Preference("preferPinyin") == "true"),
+		threshold: ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
+		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+	}
+	return a
+}
+func (a *App) Attach(w *mygo.Window) {
+	a.win = w
+	if a.pinyin.Peek() {
+		// TSF needs the window's text services to be initialized. Apply the
+		// preference once, so manual switches during editing always win.
+		w.OnReadyToShow(func() {
+			a.c.Post(func() {
+				if !preferPinyin() {
+					a.c.Toast("微软拼音不可用，已沿用系统输入法")
+				}
+			})
+		})
+	}
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if a.allowClose {
+			return
+		}
+		if a.writing.Peek() {
+			e.PreventDefault()
+			if a.c != nil {
+				a.c.Toast("正在写入，请在当前文件处理完成后退出")
+			}
+			return
+		}
+		desk := a.studio.Peek()
+		if len(a.drafts) > 0 || desk != nil && desk.changed() {
+			e.PreventDefault()
+			w.Update(func() { a.quit.Set(true) })
+		}
+	})
+	w.OnClosed(a.shutdown)
+}
+func (a *App) shutdown() {
+	a.close()
+	if a.player != nil {
+		a.player.close()
+	}
+	a.prefWrites.Wait()
+}
+func (a *App) notice(e error) {
+	if e != nil && !errors.Is(e, context.Canceled) {
+		a.c.AddToast(ui.Toast{Title: e.Error(), Type: "error"})
+	}
+}
+func (a *App) ask(title, detail, confirm string, fn func()) {
+	a.prompt.Set(&question{title, detail, confirm, fn})
+}
+
+func (a *App) connect() {
+	a.c = ui.Current()
+	setupTheme(a.c, a.theme.Peek())
+	a.player = newPlayback(a)
+	a.thumbs = newArtCache(a)
+	ui.Watch(a.active.Get, func(id, _ int64) { a.load(id) })
+	ui.Watch(func() library.Query {
+		return library.Query{Text: a.search.Get(), Filter: a.filter.Get(), Sort: a.sort.Get(), Desc: a.desc.Get()}
+	}, func(q, previous library.Query) {
+		// An explicit audio file will refresh and reveal its own row when
+		// indexed. Don't decode an unrelated first track while it opens.
+		if previous == (library.Query{}) && len(a.args) == 1 && media.Supported(a.args[0]) {
+			return
+		}
+		a.clearChecks()
+		delay := time.Duration(0)
+		if q.Text != "" && q.Text != previous.Text {
+			delay = 145 * time.Millisecond
+		}
+		a.refresh(delay, true)
+	})
+	ui.OnCleanup(a.shutdown)
+	if len(a.args) != 0 {
+		a.c.Post(func() { a.importSources(a.args, true) })
+	}
+}
+
+func (a *App) refresh(delay time.Duration, reset bool) {
+	a.refreshTo(delay, reset, a.revealTarget)
+}
+func (a *App) refreshTo(delay time.Duration, reset bool, target int64) {
+	a.refreshAndOpen(delay, reset, target, nil)
+}
+func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, record *media.Record) {
+	if a.queryCancel != nil {
+		a.queryCancel()
+	}
+	a.querySeq++
+	seq := a.querySeq
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.queryCancel = cancel
+	q := library.Query{Text: a.search.Peek(), Filter: a.filter.Peek(), Sort: a.sort.Peek(), Desc: a.desc.Peek()}
+	var dirty []int64
+	if q.Filter == "dirty" {
+		dirty = a.dirty.PeekKeys()
+	}
+	a.querying.Set(true)
+	go func() {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		result, err := a.db.QueryWithDrafts(ctx, q, dirty)
+		if ctx.Err() != nil {
+			return
+		}
+		row := -1
+		if target != 0 {
+			row = result.IDs.Index(target)
+		}
+		var firstPage map[int64]media.Summary
+		if result.IDs.Len() > 0 && err == nil && ctx.Err() == nil {
+			firstPage, err = a.db.Page(ctx, result.IDs.Copy(0, min(pageSize, result.IDs.Len())))
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.c.Post(func() {
+			if seq != a.querySeq {
+				return
+			}
+			a.loading.Set(false)
+			a.querying.Set(false)
+			a.revealTarget = 0
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			old := a.active.Peek()
+			for _, p := range a.pages {
+				p.release()
+			}
+			a.pages = make(map[int64]*page)
+			if len(firstPage) > 0 {
+				a.pages[result.IDs.At(0)] = &page{data: ui.NewSignalFunc(firstPage, nil), last: time.Now()}
+			}
+			a.ids.Set(result.IDs)
+			a.epoch.Update(inc)
+			a.snapshots.Set(result.HasSnapshots)
+			a.counts.Set(result.Counts)
+			if row >= 0 {
+				a.opening = record
+				if old == target {
+					a.load(target)
+				} else {
+					a.active.Set(target)
+				}
+				// The virtual list needs to see the new ID slice before scrolling.
+				a.c.Post(func() {
+					if seq == a.querySeq && a.active.Peek() == target && a.list != nil && a.list.Valid() {
+						a.list.ScrollTo(row, s.Center)
+					}
+				})
+				return
+			}
+			if reset && a.list != nil && a.list.Valid() && result.IDs.Len() > 0 {
+				a.list.ScrollTo(0, 0)
+			}
+			if result.IDs.Len() == 0 {
+				a.active.Set(0)
+			} else if old == 0 || result.IDs.Index(old) < 0 {
+				a.active.Set(result.IDs.At(0))
+			}
+		})
+	}()
+}
+
+var largeArtwork = make(chan struct{}, 1)
+
+func decode(data []byte, size int) *ui.Bitmap {
+	return decodeFor(context.Background(), data, size)
+}
+func decodeFor(ctx context.Context, data []byte, size int) *ui.Bitmap {
+	if len(data) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	kind, cfg, e := media.CoverInfo(data)
+	if e != nil {
+		return nil
+	}
+	// Some decoders allocate a full RGBA image before shrinking it.
+	if cfg.Width*cfg.Height > 4_000_000 {
+		select {
+		case largeArtwork <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
+		defer func() { <-largeArtwork }()
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+	if kind == "image/jpeg" && max(cfg.Width, cfg.Height) >= size*2 {
+		if img := artwork.JPEG(data, cfg.Width, cfg.Height, size); img != nil {
+			return ui.NewBitmap(img)
+		}
+	}
+	if max(cfg.Width, cfg.Height) > size && (kind == "image/webp" || kind == "image/gif") {
+		if img := artwork.Thumbnail(data, size); img != nil {
+			return ui.NewBitmap(img)
+		}
+		return nil
+	}
+	b, _ := ui.DecodeBitmapScaled(data, size)
+	return b
+}
+func (a *App) load(id int64) {
+	opened := a.opening
+	a.opening = nil
+	a.thumbs.cancelActive()
+	if a.loadCancel != nil {
+		a.loadCancel()
+	}
+	a.player.reset()
+	a.loadSeq++
+	seq := a.loadSeq
+	a.current.Set(nil)
+	a.failure.Set("")
+	if id == 0 {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.loadCancel = cancel
+	d, edited := a.drafts[id]
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case a.loadSlots <- struct{}{}:
+		}
+		defer func() { <-a.loadSlots }()
+		if ctx.Err() != nil {
+			return
+		}
+		t, err := a.db.Track(id)
+		var r media.Record
+		if err == nil && ctx.Err() == nil {
+			// An external editor may have saved the song between indexing
+			// and selection. Reuse the opened record only while it is fresh.
+			if opened != nil && opened.ID == id && opened.Path == t.Path && opened.Stamp == t.Stamp {
+				if stamp, e := media.FileStamp(t.Path); e == nil && stamp == opened.Stamp {
+					r = *opened
+				}
+			}
+			if r.Path == "" {
+				r, err = media.Read(t.Path)
+			}
+			r.ID = id
+			r.LibraryTitle = t.LibraryTitle
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		var receipt media.Receipt
+		var details []echo.Detail
+		var updated bool
+		var counts library.Counts
+		var provisional bool
+		var refreshed bool
+		if err == nil {
+			receipt, _ = a.db.Receipt(t.Path)
+			if receipt.After != r.Stamp {
+				receipt = media.Receipt{}
+			}
+			if ctx.Err() == nil {
+				details = a.db.EchoDetails(ctx, id)
+				if ctx.Err() == nil && t.Stamp != r.Stamp {
+					summary := r.Summary
+					updated = a.db.UpdateProbe(ctx, t, summary) == nil
+					if updated {
+						t = summary
+						var statErr error
+						counts, provisional, statErr = a.db.Statistics(ctx)
+						refreshed = statErr == nil
+					}
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.c.Post(func() {
+			if seq != a.loadSeq || a.active.Peek() != id {
+				return
+			}
+			if err != nil {
+				a.failure.Set(err.Error())
+				return
+			}
+			if d.patch.Tags == nil {
+				d.patch.Tags = media.Tags{}
+			}
+			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && d.stamp != r.Stamp}
+			key := "LYRICS"
+			if keys := e.allTags().LyricsKeys(); len(keys) > 0 && !slices.Contains(keys, key) {
+				key = keys[0]
+			}
+			e.lyricKey = ui.NewSignal(key)
+			e.echo = details
+			a.thumbs.showActive(e)
+			a.current.Set(e)
+			if updated {
+				if refreshed && counts.All == a.counts.Peek().All {
+					a.counts.Set(counts)
+					a.snapshots.Set(provisional)
+				}
+				for _, pg := range a.pages {
+					m := pg.data.Peek()
+					if _, ok := m[id]; ok {
+						m[id] = t
+						pg.data.Set(m)
+					}
+				}
+			}
+			go func() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(160 * time.Millisecond):
+				}
+				files := lyrics.FindSidecars(ctx, r.Path)
+				if len(files) > 0 && ctx.Err() == nil {
+					a.c.Post(func() {
+						if a.current.Peek() == e {
+							e.sidecars.Set(files)
+						}
+					})
+				}
+			}()
+		})
+	}()
+}
+
+func (a *App) importPaths(paths []string) {
+	a.importSources(paths, false)
+}
+
+func (a *App) importSources(paths []string, startup bool) {
+	if len(paths) == 0 {
+		return
+	}
+	if d := a.studio.Peek(); d != nil {
+		d.drop(paths)
+		return
+	}
+	if e := a.current.Peek(); e != nil && len(paths) > 1 && !slices.ContainsFunc(paths, func(path string) bool { return !lyrics.Supported(path) }) {
+		if len(paths) > len(lyrics.Extensions) {
+			a.c.Toast("请拖入一首歌曲的歌词文件")
+			return
+		}
+		a.importCompanions(e, paths)
+		return
+	}
+	if len(paths) == 1 {
+		if lyrics.Supported(paths[0]) && (a.current.Peek() == nil || a.loading.Peek()) {
+			a.openLyricFile(paths[0])
+			return
+		}
+		ext := strings.ToLower(filepath.Ext(paths[0]))
+		if ext == ".tsv" || ext == ".csv" {
+			a.tableFile(paths[0], false, false)
+			return
+		}
+		if e := a.current.Peek(); e != nil {
+			if lyrics.Supported(paths[0]) {
+				a.importLyrics(e, paths[0], "")
+				return
+			}
+			if slices.Contains([]string{".jpg", ".jpeg", ".png", ".webp", ".gif"}, ext) {
+				a.readArt(e, paths[0])
+				return
+			}
+		}
+	}
+	if a.scanning.Peek() || a.writing.Peek() {
+		a.c.Toast("请先等待当前任务完成，或在状态栏停止")
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.scanCancel = cancel
+	a.scanning.Set(true)
+	a.status.Set("正在查找音乐…")
+	a.clearChecks()
+	a.filter.Set("all")
+	a.search.Set("")
+	go func() {
+		defer cancel()
+		last := time.Time{}
+		p, opened, err := a.db.OpenForEdit(ctx, paths, func(p library.Progress) {
+			update := time.Since(last) > 1100*time.Millisecond && p.Stored > 0 && (p.Seen > 1 || len(paths) > 1 || !media.Supported(paths[0]))
+			if update {
+				last = time.Now()
+			}
+			a.c.Post(func() {
+				a.status.Set(fmt.Sprintf("扫描 %s 首  ·  已索引 %s  ·  跳过 %s", count(p.Seen), count(p.Stored), count(p.Skipped)))
+				if update && !a.querying.Peek() {
+					a.refresh(0, false)
+				}
+			})
+		})
+		a.c.Post(func() {
+			a.scanning.Set(false)
+			a.status.Set("")
+			var target int64
+			if err == nil && len(paths) == 1 && media.Supported(paths[0]) && p.Seen == 1 && p.Failed == 0 && a.filter.Peek() == "all" && a.search.Peek() == "" {
+				target = p.FirstID
+			}
+			a.refreshAndOpen(0, false, target, opened)
+			// The visible editor confirms an explicit launch. A timed toast
+			// would wake the idle renderer just to remove itself four seconds
+			// later. Keep drop, scan, cancellation and failure feedback.
+			if startup && target != 0 && opened != nil {
+				return
+			}
+			summary := fmt.Sprintf("已索引 %s 首，跳过 %s 首", count(p.Stored), count(p.Skipped))
+			if p.Seen == 0 {
+				summary = "没有找到支持的音乐文件"
+			}
+			if errors.Is(err, context.Canceled) {
+				summary = "已停止扫描 · " + summary
+			} else if err != nil {
+				a.notice(err)
+				return
+			}
+			if p.Failed > 0 {
+				a.c.AddToast(ui.Toast{Title: summary + fmt.Sprintf("，%d 个失败", p.Failed), Description: p.LastError})
+			} else {
+				a.c.Toast(summary)
+			}
+		})
+	}()
+}
+func (a *App) pick(dir bool) {
+	opts := mygo.OpenDialogOptions{Parent: a.win, Title: "添加音乐文件", Multiple: true, Directory: dir}
+	if dir {
+		opts.Title = "选择音乐文件夹"
+	} else {
+		opts.Filters = []mygo.FileFilter{{Name: "音乐文件", Extensions: media.Extensions}}
+	}
+	paths, err := mygo.Dialog.Open(opts)
+	if err != nil {
+		a.notice(err)
+		return
+	}
+	a.importPaths(paths)
+}
+func (a *App) chooseFile(title string, exts []string) string {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: title, Filters: []mygo.FileFilter{{Name: title, Extensions: exts}, {Name: "全部文件", Extensions: []string{"*"}}}})
+	if err != nil {
+		a.notice(err)
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	return paths[0]
+}

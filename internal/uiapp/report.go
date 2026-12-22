@@ -1,0 +1,120 @@
+package uiapp
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/library"
+)
+
+func (a *App) reopenReport() {
+	go func() {
+		stats, err := a.db.LastBatch(a.ctx)
+		a.c.Post(func() {
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			if stats.Done == 0 {
+				a.c.Toast("还没有批量处理记录")
+				return
+			}
+			a.report.Set(&jobReport{BatchStats: stats})
+		})
+	}()
+}
+
+func (a *App) openResult(id int64) {
+	if id == 0 {
+		return
+	}
+	a.report.Set(nil)
+	a.clearChecks()
+	if row := a.ids.Peek().Index(id); row >= 0 && !a.querying.Peek() {
+		a.active.Set(id)
+		if a.list != nil && a.list.Valid() {
+			a.list.ScrollTo(row, s.Center)
+		}
+		return
+	}
+	a.revealTarget = id
+	a.filter.Set("all")
+	a.search.Set("")
+	a.refresh(0, false)
+}
+
+func (a *App) jobDialog(r *jobReport, panel ui.Element) {
+	panel.Style(s.Width(715), s.MaxWidth(s.Percent(92)), s.Height(566), s.MaxHeight(s.Percent(86)), s.Padding(22), s.Gap(13), s.Radius(14))
+	name := "批量处理完成"
+	if r.Done != r.Total {
+		name = "批量处理已停止"
+	}
+	dialogTitle("check-check", name, func() { a.report.Set(nil) })
+	ui.Text(fmt.Sprintf("%s    已处理 %s / %s 首", time.Unix(0, r.Started).Format("2006-01-02 15:04"), count(r.Done), count(r.Total))).Style(caption)
+	if r.Issue != "" {
+		ui.Text(r.Issue).Style(s.TextColor(danger), s.FontSize(13))
+	}
+	type page struct{ state, num int }
+	sel := ui.NewSignal(page{})
+	names := []string{"全部", "已写入", "已跳过", "失败"}
+	sizes := []int{r.Done, r.Written, r.Skipped, r.Failed}
+	colors := []s.Color{body, green, muted, danger}
+	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
+		for i, n := range names {
+			action("", n+"  "+count(sizes[i]), ghost, func() { sel.Set(page{state: i}) }).Style(smallStyle, s.When(func() bool { return sel.Get().state == i }, s.Background(tint), s.TextColor(blue)))
+		}
+	})
+	ui.DynamicOn(sel.Get, func(p page) {
+		ctx, cancel := context.WithCancel(a.ctx)
+		ui.OnCleanup(cancel)
+		data := ui.NewSignalFunc([]library.OutcomeRow(nil), nil)
+		go func() {
+			rows, err := a.db.ReportPage(ctx, r.Started, p.state, p.num)
+			a.c.Post(func() {
+				if ctx.Err() == nil {
+					if err != nil {
+						a.notice(err)
+					}
+					data.Set(rows)
+				}
+			})
+		}()
+		ui.Box().Style(grow, border, s.Radius(7), s.Overflow(s.Clip)).Children(func() {
+			ui.Dynamic(func() {
+				rows := data.Get()
+				if len(rows) == 0 {
+					ui.Box().Style(grow, s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						if rows == nil {
+							ui.Spinner()
+						} else {
+							ui.Text("没有对应记录").Style(label)
+						}
+					})
+					return
+				}
+				ui.ScrollView().Style(grow).Children(func() {
+					for _, row := range rows {
+						ui.Button("").Label("定位 "+row.Title).Style(ghost, rowline, s.Radius(0), s.Height(47), s.NoShrink(true), s.Padding(0, 12), s.Gap(12)).Disabled(row.ID == 0).OnClick(func() { a.openResult(row.ID) }).Children(func() {
+							ui.Text(names[row.State]).Style(caption, s.TextColor(colors[row.State]), s.Width(46), s.NoShrink(true))
+							ui.Text(row.Title).Style(label, s.Width(s.Percent(36))).Tooltip(row.Path)
+							ui.Text(row.Note).Style(caption, grow).Tooltip(row.Note)
+							icon("chevron-right", 14).Style(s.TextColor(muted))
+						})
+					}
+				})
+			})
+		})
+		ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+			pages := max(1, (sizes[p.state]+library.ReportPageSize-1)/library.ReportPageSize)
+			tool("arrow-left", "上一页", func() { sel.Set(page{p.state, p.num - 1}) }).Disabled(p.num == 0)
+			ui.Text(fmt.Sprintf("%d / %d", p.num+1, pages)).Style(caption)
+			tool("arrow-right", "下一页", func() { sel.Set(page{p.state, p.num + 1}) }).Disabled(p.num+1 >= pages)
+			ui.Spacer()
+			ui.Text("点击曲目定位到文件").Style(caption)
+			action("", "完成", primary, func() { a.report.Set(nil) })
+		})
+	})
+}

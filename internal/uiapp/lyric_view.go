@@ -1,0 +1,305 @@
+package uiapp
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/lyrics"
+	"meikotag/internal/match"
+)
+
+func (d *lyricDesk) view() {
+	d.top()
+	ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
+		ui.Column().Style(grow, s.Padding(0, 19, 0, 20)).Children(func() {
+			d.searchBar()
+			d.rows()
+			d.timeline()
+		})
+		ui.Column().Style(s.Width(s.Percent(35)), s.MinWidth(398), s.MaxWidth(620), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line)).Children(func() {
+			d.side()
+		})
+	})
+	d.bottom()
+	ui.Dialog(d.replace, d.replaceDialog)
+	ui.Dialog(d.adjust, d.adjustDialog)
+	ui.DialogFor(d.importing, d.importDialog)
+	ui.Dialog(d.sourceOpen, d.sourceDialog)
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() { d.choose(lyrics.Main) })
+	if d.file == nil && d.main() {
+		ui.Shortcut(ui.Cmd, ui.KeyM, func() { d.a.startMatch(match.OnlyLyrics) })
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyT, func() { d.stamp(false) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, func() { d.stamp(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { d.history(false) })
+	ui.Shortcut(ui.Cmd, ui.KeyY, func() { d.history(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { d.selectRow(d.current.Peek()+1, true, true) })
+	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { d.selectRow(d.current.Peek()-1, true, true) })
+	ui.Shortcut(ui.Cmd, ui.KeyF, func() {
+		if d.searchInput.Valid() {
+			d.searchInput.Focus()
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyH, func() { d.replace.Set(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() { d.apply(true) })
+	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() { d.apply(false) })
+	ui.Shortcut(0, ui.KeyEscape, d.back)
+	ui.Watch(d.a.player.ms.Get, func(ms, _ int64) {
+		idx := d.at(ms)
+		d.playing.Set(idx)
+		if d.follow.Peek() && d.a.player.playing.Peek() && idx >= 0 && idx != d.current.Peek() {
+			d.selectRow(idx, false, true)
+		}
+	})
+}
+
+func (d *lyricDesk) top() {
+	e := d.e
+	ui.Row().Style(s.Height(75), s.Padding(0, 22), s.Gap(10), s.NoShrink(true), rowline, s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(60))).Children(func() {
+		tool("arrow-left", "返回曲库", d.back)
+		vline(23).Style(s.Margin(0, 7))
+		if d.file == nil {
+			ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) { albumImage(b, 43, 2) })
+		} else {
+			icon("file-text", 27).Style(s.TextColor(blue))
+		}
+		ui.Column().Style(grow, s.Gap(3)).Children(func() {
+			if d.file != nil {
+				ui.Text(d.file.name()).Style(subhead, s.FontSize(17)).Tooltip(d.file.path)
+				ui.Text(d.file.encoding + "  ·  " + d.book.Source).Style(caption)
+				return
+			}
+			ui.Text(e.track().DisplayTitle()).Style(subhead, s.FontSize(17)).Tooltip(e.record.Path)
+			ui.Text(byline(e.track().Artist, e.track().Album)).Style(caption)
+		})
+		tool("undo-2", "撤销上一步  ·  Ctrl+Z", func() { d.history(false) }).Disabled(func() bool { d.tick.Get(); return len(d.before) == 0 })
+		tool("redo-2", "重做  ·  Ctrl+Y", func() { d.history(true) }).Disabled(func() bool { d.tick.Get(); return len(d.after) == 0 })
+		vline(18)
+		if d.file == nil && d.main() {
+			action("cloud-download", "补全歌词", ghost, func() { d.a.startMatch(match.OnlyLyrics) }).Style(smallStyle, s.TextColor(blue)).Tooltip("从网络匹配歌词  ·  Ctrl+M")
+		}
+		tool("file-pen-line", "编辑源文或粘贴多行歌词", func() { d.sourceOpen.Set(true) })
+		action("upload", "导入", ghost, nil).Menu(d.importMenu)
+		action("download", "导出", ghost, nil).Menu(d.exportMenu)
+		if d.file != nil {
+			action("", "另存为…", primary, d.saveSeparate).Tooltip("另存歌词文件  ·  Ctrl+S")
+			return
+		}
+		if strings.HasPrefix(d.book.Key, "SYLT:") {
+			tag("ID3 · SYLT", blue, soft)
+			action("", "应用到草稿", primary, func() { d.apply(false) }).Tooltip("保存各行或各字的开始时间，SYLT 不记录结束时间  ·  Ctrl+Enter")
+			return
+		}
+		ui.Button("").Style(button, s.Gap(7)).Label("内嵌格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
+			ui.Text(func() string { d.tick.Get(); return d.book.Mode }).Style(s.NoWrap(true))
+			icon("chevron-down", 14)
+		}).Menu(func(m *ui.Menu) {
+			for _, kind := range []string{lyrics.Separated, "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT"} {
+				hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "内嵌完整多轨，其他播放器可能显示 JSON", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
+				m.Item(kind).Subtitle(hint).Radio(kind == d.book.Mode).OnClick(func() {
+					if kind == d.book.Mode {
+						return
+					}
+					next := d.book.Clone()
+					next.Mode = kind
+					d.replaceSheet(next)
+					d.mark(false, true)
+				})
+			}
+		})
+		action("", "应用到草稿", primary, func() { d.apply(false) }).Tooltip("回到歌曲并保留更改  ·  Ctrl+Enter")
+	})
+}
+func (d *lyricDesk) searchBar() {
+	wide := func() bool { return d.a.c.Size().Get().Width >= 1180 }
+	ui.Row().Style(s.NoShrink(true), s.Height(70), s.Gap(6), s.When(func() bool { return d.a.c.Size().Get().Height < 740 }, s.Height(54))).Children(func() {
+		ui.Text("歌词").Style(title, s.FontSize(25))
+		ui.Text(func() string { d.tick.Get(); return fmt.Sprintf("%d 行", len(d.book.Cues)) }).Style(caption, s.NoShrink(true), s.Padding(5, 0, 0, 2))
+		ui.Show(wide, func() {
+			ui.Text(func() string { d.tick.Get(); return fmt.Sprintf("  ·  已打轴 %d", len(d.order)) }).Style(caption, s.Padding(5, 0, 0, 0))
+		})
+		ui.Spacer()
+		ui.Row().Style(s.Width(s.Percent(36)), s.MinWidth(162), s.MaxWidth(338), s.Height(34), s.Padding(0, 8), s.Gap(6), s.Radius(6), border).Children(func() {
+			icon("search", 15).Style(s.TextColor(muted))
+			ui.TextInput(d.search).Placeholder("查找原文或译文").OnSubmit(func() { d.find(1) }).Label("查找歌词").Style(grow, s.FontSize(13), s.Padding(0), s.Height(31), s.BorderWidth(0), s.Background(s.Transparent), s.Focused(s.BorderWidth(0), s.Background(s.Transparent))).Ref(&d.searchInput)
+			ui.Show(func() bool { return d.search.Get() != "" }, func() {
+				tool("chevron-up", "上一个匹配", func() { d.find(-1) }).Style(s.Width(19), s.Height(23))
+				tool("chevron-down", "下一个匹配", func() { d.find(1) }).Style(s.Width(19), s.Height(23))
+			})
+		})
+		tool("replace", "查找和替换  ·  Ctrl+H", func() { d.replace.Set(true) })
+		tool("timer", "调整多行时间", func() { d.adjust.Set(true) })
+		tool("plus", "在当前行后插入", d.insert)
+		tool("ellipsis", "歌词操作", nil).Menu(func(m *ui.Menu) {
+			m.Item("插入空行").OnClick(d.insert)
+			m.Item("合并下一行").OnClick(d.join)
+			m.Item("上移一行").OnClick(func() { d.reorder(-1) })
+			m.Item("下移一行").OnClick(func() { d.reorder(1) })
+			m.Item("按时间排序").OnClick(d.sort)
+			m.Item("删除当前行").Danger().OnClick(d.remove)
+		})
+	})
+	ui.DynamicOn(func() string { d.tick.Get(); return strings.Join(d.book.Notes, " · ") }, func(note string) {
+		if note != "" {
+			ui.Text(note).Style(caption, s.TextColor(amber), s.Padding(0, 0, 8, 0)).Tooltip(note)
+		}
+	})
+}
+
+func (d *lyricDesk) rows() {
+	wide := func() bool { return d.a.c.Size().Get().Width >= 1280 }
+	ui.Row().Style(s.Padding(0, 12), s.Gap(13), s.Height(34), s.NoShrink(true), rowline).Children(func() {
+		ui.Text("#").Style(caption, s.Width(31))
+		ui.Text("开始时间").Style(caption, s.Width(89))
+		ui.Text("原文").Style(caption, grow)
+		ui.Show(wide, func() { ui.Text("翻译").Style(caption, s.Width(s.Percent(31))) })
+		ui.Text("逐字").Style(caption, s.Width(40), s.TextAlign(s.End))
+	})
+	ui.DynamicOn(func() int { d.tick.Get(); return len(d.book.Cues) }, func(n int) {
+		ids := make([]int, n)
+		for i := range ids {
+			ids[i] = i
+		}
+		d.list = ui.List(ids, func(i int) int { return i }, func(i int, row ui.ListRow) {
+			selected := func() bool { return d.current.Get() == i }
+			now := func() bool { return d.playing.Get() == i && d.a.player.playing.Get() }
+			data := func() lyrics.Cue { d.tick.Get(); return d.cue(i) }
+			ui.Row().Style(s.Height(62), s.Padding(0, 12), s.Gap(13), s.Radius(5), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(selected, s.Background(tint)), s.When(now, s.Background(soft))).Label(fmt.Sprintf("歌词第%d行", i+1)).OnClick(func() { d.follow.Set(false); d.selectRow(i, true, false) }).Children(func() {
+				ui.Box().Style(s.Width(31), s.NoShrink(true)).Children(func() {
+					ui.Show(now, func() { icon("audio-lines", 16).Style(s.TextColor(blue)) }, func() { ui.Text(fmt.Sprintf("%02d", i+1)).Style(caption, s.When(selected, s.TextColor(blue))) })
+				})
+				ui.Text(func() string { return prettyTime(data().Start) }).Style(s.Width(89), s.FontSize(14), s.FontWeight(s.Medium), s.TextColor(muted), s.NoShrink(true), s.When(selected, s.TextColor(blue)), s.When(func() bool { v := data(); return i > 0 && v.Start >= 0 && v.Start < d.cue(i-1).Start }, s.TextColor(amber)))
+				ui.Column().Style(grow, s.Gap(4)).Children(func() {
+					ui.Text(func() string { return first(data().Text, "空行") }).Style(subhead, s.FontSize(16), s.When(selected, s.TextColor(blue)), s.When(now, s.TextColor(blue)), s.When(func() bool { return data().Text == "" }, s.TextColor(muted))).Tooltip(func() string { return data().Text })
+					sub := func() string {
+						c := data()
+						if !wide() {
+							return cmp.Or(c.Translation, c.Roman, c.Kana, c.AgentName)
+						}
+						return cmp.Or(c.Roman, c.Kana, c.Backing, c.AgentName, c.Part)
+					}
+					ui.Show(func() bool { return sub() != "" }, func() { ui.Text(sub).Style(caption) })
+				})
+				ui.Show(wide, func() {
+					ui.Text(func() string { return data().Translation }).Style(label, s.FontSize(13.5), s.Width(s.Percent(31)), s.TextColor(muted)).Tooltip(func() string { return data().Translation })
+				})
+				ui.Text(func() string {
+					n := len(data().Words)
+					if n == 0 {
+						return "–"
+					}
+					return strconv.Itoa(n)
+				}).Style(caption, s.Width(40), s.TextAlign(s.End), s.When(func() bool { return len(data().Words) > 0 }, s.TextColor(blue)))
+			})
+		}).RowHeight(62).Overscan(2)
+		d.list.Style(grow).Label("歌词时间轴")
+		if d.current.Peek() > 0 {
+			d.visible(d.current.Peek())
+		}
+	})
+}
+func prettyTime(ms int64) string {
+	if ms < 0 {
+		return "—"
+	}
+	return lyrics.Time(ms)
+}
+func (d *lyricDesk) bottom() {
+	p := d.a.player
+	ui.Row().Style(before, s.NoShrink(true), s.Background(mist), s.Height(55), s.Gap(13), s.Padding(0, 19)).Children(func() {
+		if d.file != nil {
+			tool("music-2", "选择试听文件", d.chooseAudio)
+			ui.DynamicOn(d.file.reference.Get, func(e *editor) {
+				if e == nil {
+					action("", "选择音乐试听", ghost, d.chooseAudio).Style(s.TextColor(blue))
+					ui.Text("仅编辑歌词文件").Style(caption, grow)
+					return
+				}
+				p.transport(e, true)
+			})
+		} else {
+			p.transport(d.e, true)
+		}
+		vline(18)
+		tool("crosshair", "跳到当前行", func() {
+			if at, _ := d.bounds(); at >= 0 {
+				p.seek(at)
+			}
+		})
+		tool("repeat-1", "循环当前行", func() {
+			if !d.loop.Peek() {
+				from, to := d.bounds()
+				if from < 0 || to <= from {
+					d.a.c.Toast("请先标记当前行的时间")
+					return
+				}
+				p.seek(from)
+				d.follow.Set(false)
+			}
+			d.loop.Set(!d.loop.Peek())
+		}).Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
+		ui.Checkbox(d.follow, "跟随播放").OnChange(func() {
+			if d.follow.Peek() {
+				d.loop.Set(false)
+			}
+		})
+		action("clock-3", "打轴并前进", primary, func() { d.stamp(false) }).Tooltip("在当前位置标记当前行或当前字，再移至下一项  ·  Ctrl+T")
+		action("", "标记行尾", button, func() { d.stamp(true) }).Tooltip("以播放位置作为本行的结束时间  ·  Ctrl+Shift+T")
+	})
+}
+
+func (d *lyricDesk) insert() {
+	i := d.current.Peek() + 1
+	if d.mutate(func(book *lyrics.Sheet) error {
+		if len(book.Cues) >= 20000 {
+			return fmt.Errorf("歌词行数已达上限")
+		}
+		book.Cues = slices.Insert(book.Cues, i, lyrics.Cue{Start: -1})
+		return nil
+	}) {
+		d.mode.Set("line")
+		d.selectRow(i, false, true)
+	}
+}
+func (d *lyricDesk) join() {
+	d.mutate(func(book *lyrics.Sheet) error { return book.Join(d.current.Peek()) })
+}
+func (d *lyricDesk) remove() {
+	i := d.current.Peek()
+	d.mutate(func(b *lyrics.Sheet) error {
+		if len(b.Cues) == 1 {
+			b.Cues[0] = lyrics.Cue{Start: -1}
+		} else {
+			b.Cues = slices.Delete(b.Cues, i, i+1)
+		}
+		return nil
+	})
+}
+func (d *lyricDesk) reorder(delta int) {
+	i := d.current.Peek()
+	j := i + delta
+	if j < 0 || j >= len(d.book.Cues) {
+		return
+	}
+	d.mutate(func(b *lyrics.Sheet) error { b.Cues[i], b.Cues[j] = b.Cues[j], b.Cues[i]; return nil })
+	d.selectRow(j, false, true)
+}
+func (d *lyricDesk) sort() {
+	d.mutate(func(b *lyrics.Sheet) error {
+		slices.SortStableFunc(b.Cues, func(a, b lyrics.Cue) int {
+			if a.Start < 0 && b.Start >= 0 {
+				return 1
+			}
+			if b.Start < 0 && a.Start >= 0 {
+				return -1
+			}
+			return int(a.Start - b.Start)
+		})
+		return nil
+	})
+}

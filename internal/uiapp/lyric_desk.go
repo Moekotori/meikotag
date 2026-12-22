@@ -1,0 +1,394 @@
+package uiapp
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/lyrics"
+	"meikotag/internal/media"
+)
+
+// Only the expanded editor owns the sheet. Exit with "应用到草稿" to stage
+// it together with any pre-existing tag and artwork edits.
+type cueChange struct {
+	index int
+	cue   lyrics.Cue
+}
+
+type deskState struct {
+	book      *lyrics.Sheet
+	change    *cueChange
+	row, word int
+	revision  uint64
+}
+type cueAt struct {
+	ms  int64
+	row int
+}
+type lyricDesk struct {
+	a                                         *App
+	e                                         *editor
+	book                                      *lyrics.Sheet
+	file                                      *lyricFile
+	before, after                             []deskState
+	revision, serial                          uint64
+	group                                     string
+	last                                      time.Time
+	initial                                   int
+	order                                     []cueAt
+	current, word, tick, redraw, playing      *ui.Signal[int]
+	mode, search                              *ui.Signal[string]
+	loop, follow, replace, adjust, sourceOpen *ui.Signal[bool]
+	importing                                 *ui.Signal[*lyricImport]
+	invalid                                   map[string]bool
+	list                                      *ui.ListElement[int, int]
+	searchInput                               ui.Element
+}
+
+func newDesk(a *App, e *editor, book *lyrics.Sheet) *lyricDesk {
+	d := &lyricDesk{a: a, e: e, book: book,
+		current: ui.NewSignal(0), word: ui.NewSignal(0), tick: ui.NewSignal(0), redraw: ui.NewSignal(0), playing: ui.NewSignal(-1),
+		mode: ui.NewSignal("line"), search: ui.NewSignal(""), loop: ui.NewSignal(false), follow: ui.NewSignal(false),
+		adjust: ui.NewSignal(false), replace: ui.NewSignal(false), sourceOpen: ui.NewSignal(false), importing: ui.NewSignal[*lyricImport](nil), invalid: map[string]bool{},
+	}
+
+	return d
+}
+func (a *App) openDesk(e *editor) {
+	if e == nil || a.studio.Peek() != nil || a.current.Peek() != e {
+		return
+	}
+	if a.writing.Peek() {
+		a.c.Toast("请先等待写入完成")
+		return
+	}
+	if a.querying.Peek() {
+		a.c.Toast("曲库列表正在刷新，请稍后重试")
+		return
+	}
+	tags := e.allTags()
+	key := e.lyricKey.Peek()
+	if key == "LYRICS:ECHO" && tags.First("LYRICS") != "" {
+		key = lyrics.Main
+	}
+	base := e.fields.Peek()
+	go func() {
+		book, err := lyrics.OpenSheet(tags, e.record.Millis, key)
+		a.c.Post(func() {
+			if a.current.Peek() != e || a.studio.Peek() != nil || a.writing.Peek() {
+				return
+			}
+			if err != nil {
+				a.notice(err)
+				a.tab.Set("lyrics")
+				return
+			}
+			if e.fields.Peek() != base {
+				a.c.Toast("歌曲内容已更改，请重新打开歌词")
+				return
+			}
+			d := newDesk(a, e, book)
+			d.initial = base
+			d.reindex()
+			if n := d.at(a.player.position()); n >= 0 {
+				d.current.Set(n)
+			}
+			if key == lyrics.Word {
+				d.mode.Set("word")
+			}
+			a.studio.Set(d)
+		})
+	}()
+}
+func (d *lyricDesk) main() bool {
+	return d.book.Key == lyrics.Main || d.book.Key == lyrics.Word || d.book.Key == "LYRICS:ECHO"
+}
+func (d *lyricDesk) changed() bool {
+	if d.file != nil {
+		return d.revision != d.file.saved || len(d.invalid) > 0
+	}
+	return d.revision != 0 || len(d.invalid) > 0
+}
+func (d *lyricDesk) state(index int) deskState {
+	state := deskState{row: d.current.Peek(), word: d.word.Peek(), revision: d.revision}
+	if index >= 0 {
+		// Words are copy-on-write. Retain just the edited cue and keep
+		// the edit target independent of subsequent cursor movement.
+		state.change = &cueChange{index, d.book.Cues[index]}
+	} else {
+		state.book = d.book
+	}
+	return state
+}
+func (d *lyricDesk) cue(i int) lyrics.Cue {
+	if i >= 0 && i < len(d.book.Cues) {
+		return d.book.Cues[i]
+	}
+	return lyrics.Cue{Start: -1}
+}
+func (d *lyricDesk) selected() lyrics.Cue { return d.cue(d.current.Peek()) }
+func (d *lyricDesk) bounds() (int64, int64) {
+	i := d.current.Peek()
+	return d.cue(i).Start, d.book.EndAt(i)
+}
+func (d *lyricDesk) reindex() {
+	d.order = d.order[:0]
+	for i, c := range d.book.Cues {
+		if c.Start >= 0 {
+			d.order = append(d.order, cueAt{c.Start, i})
+		}
+	}
+	slices.SortStableFunc(d.order, func(a, b cueAt) int { return cmp.Compare(a.ms, b.ms) })
+	d.playing.Set(d.at(d.a.player.ms.Peek()))
+}
+func (d *lyricDesk) at(ms int64) int {
+	j := sort.Search(len(d.order), func(i int) bool { return d.order[i].ms > ms })
+	if j == 0 {
+		return -1
+	}
+	return d.order[j-1].row
+}
+
+// remember records either an edit to a single cue or the old sheet
+// before an atomic structural change. Callers replace, never modify,
+// the arrays of a sheet stored in the history.
+func (d *lyricDesk) remember(index int, group string) {
+	now := time.Now()
+	match := false
+	if n := len(d.before); n > 0 && group != "" && group == d.group {
+		last := d.before[n-1].change
+		match = last != nil && last.index == index
+	}
+	if !match || now.Sub(d.last) > 850*time.Millisecond || len(d.after) > 0 {
+		d.before = append(d.before, d.state(index))
+		budget, keep := 48000, 0
+		for i := len(d.before) - 1; i >= 0 && keep < 80; i-- {
+			cost := 1
+			if sheet := d.before[i].book; sheet != nil {
+				cost = len(sheet.Cues)
+			}
+			if budget < cost && keep >= 2 {
+				break
+			}
+			keep++
+			budget -= cost
+		}
+		if len(d.before) > keep {
+			d.before = slices.Delete(d.before, 0, len(d.before)-keep)
+		}
+		d.after = nil
+		d.serial++
+		d.revision = d.serial
+	}
+	d.group = group
+	d.last = now
+}
+
+func (d *lyricDesk) replaceSheet(next *lyrics.Sheet) {
+	d.remember(-1, "")
+	d.book = next
+}
+
+func (d *lyricDesk) mark(timing, refresh bool) {
+	if timing {
+		d.reindex()
+	}
+	d.tick.Update(inc)
+	if refresh {
+		clear(d.invalid)
+		d.redraw.Update(inc)
+	}
+}
+func (d *lyricDesk) mutate(fn func(*lyrics.Sheet) error) bool {
+	next := d.book.Clone()
+	if err := fn(next); err != nil {
+		d.a.notice(err)
+		return false
+	}
+	d.replaceSheet(next)
+	d.current.Set(min(d.current.Peek(), len(next.Cues)-1))
+	d.word.Set(max(0, min(d.word.Peek(), len(d.selected().Words)-1)))
+	d.mark(true, true)
+	return true
+}
+func (d *lyricDesk) history(redo bool) {
+	src, dst := &d.before, &d.after
+	if redo {
+		src, dst = dst, src
+	}
+	if len(*src) == 0 {
+		return
+	}
+	state := (*src)[len(*src)-1]
+	*src = slices.Delete(*src, len(*src)-1, len(*src))
+	if edit := state.change; edit != nil {
+		*dst = append(*dst, d.state(edit.index))
+		d.book.Cues[edit.index] = edit.cue
+	} else {
+		*dst = append(*dst, d.state(-1))
+		d.book = state.book
+	}
+	d.revision = state.revision
+	d.group = ""
+	d.current.Set(state.row)
+	d.word.Set(state.word)
+	d.mark(true, true)
+	d.visible(state.row)
+}
+func (d *lyricDesk) visible(i int) {
+	d.a.c.Post(func() {
+		if d.a.studio.Peek() == d && d.list != nil && d.list.Valid() && i >= 0 && i < len(d.book.Cues) {
+			d.list.ScrollTo(i, s.Center)
+		}
+	})
+}
+func (d *lyricDesk) selectRow(i int, seek, scroll bool) {
+	if i < 0 || i >= len(d.book.Cues) {
+		return
+	}
+	if d.current.Peek() != i {
+		clear(d.invalid)
+		d.group = ""
+		d.current.Set(i)
+		d.word.Set(0)
+	}
+	if seek && d.cue(i).Start >= 0 {
+		d.a.player.seek(d.cue(i).Start)
+	}
+	if scroll {
+		d.visible(i)
+	}
+}
+func (d *lyricDesk) selectWord(j int, seek bool) {
+	c := d.selected()
+	if j >= 0 && j < len(c.Words) {
+		d.group = ""
+		clear(d.invalid)
+		d.word.Set(j)
+		if seek && c.Words[j].Start >= 0 {
+			d.a.player.seek(c.Words[j].Start)
+		}
+	}
+}
+func (d *lyricDesk) back() {
+	leave := d.leave
+	if d.changed() {
+		d.a.ask("放弃这次歌词编辑？", "之前已经存在的标签和歌词草稿会保留。", "放弃更改", leave)
+	} else {
+		leave()
+	}
+}
+func (d *lyricDesk) apply(save bool) {
+	a := d.a
+	if d.file != nil {
+		d.saveSeparate()
+		return
+	}
+	if d.e != a.current.Peek() || a.writing.Peek() || d.e.fields.Peek() != d.initial {
+		a.c.Toast("歌曲或草稿已更改，请先导出当前歌词")
+		return
+	}
+	if len(d.invalid) != 0 {
+		a.c.Toast("请检查标红的时间")
+		return
+	}
+	if d.changed() {
+		if i, err := d.book.Validate(d.book.Mode); err != nil {
+			d.selectRow(i, false, true)
+			a.notice(err)
+			return
+		}
+		tags, err := d.book.Patch()
+		if err != nil {
+			a.notice(err)
+			return
+		}
+		patch := media.Patch{Tags: tags}
+		if err = patch.Validate(); err != nil {
+			a.notice(err)
+			return
+		}
+		if !patch.Empty() {
+			a.apply(d.e, patch)
+		}
+	}
+	if d.main() {
+		d.e.lyricKey.Set(lyrics.Main)
+	}
+	a.tab.Set("lyrics")
+	d.leave()
+	if save {
+		a.save()
+	} else if d.changed() {
+		a.c.Toast("歌词已放入草稿，按 Ctrl+S 保存到音频")
+	}
+}
+func (d *lyricDesk) moveLine(ms int64) {
+	i := d.current.Peek()
+	d.mutate(func(b *lyrics.Sheet) error { return b.Shift(i, i+1, ms) })
+}
+func (d *lyricDesk) stamp(end bool) {
+	ms := d.a.player.position()
+	row, j := d.current.Peek(), d.word.Peek()
+	words := d.mode.Peek() == "word"
+	d.follow.Set(false)
+	d.loop.Set(false)
+	ok := d.mutate(func(b *lyrics.Sheet) error {
+		c := &b.Cues[row]
+		if end {
+			if c.Start < 0 || ms <= c.Start {
+				return fmt.Errorf("请在本行开始之后标记结束时间")
+			}
+			if len(c.Words) > 0 {
+				if ms <= c.Words[len(c.Words)-1].Start {
+					return fmt.Errorf("请在最后一个字之后标记结束时间")
+				}
+				c.Words = slices.Clone(c.Words)
+				c.Words[len(c.Words)-1].End = ms
+			}
+			c.End = ms
+			return nil
+		}
+		if words {
+			return c.StampWord(j, ms)
+		}
+		if c.Start < 0 {
+			c.Start = ms
+			return nil
+		}
+		return b.Shift(row, row+1, ms-c.Start)
+	})
+	if !ok || end {
+		return
+	}
+	if words && j+1 < len(d.selected().Words) {
+		d.selectWord(j+1, false)
+		return
+	}
+	if row+1 < len(d.book.Cues) {
+		d.selectRow(row+1, false, true)
+	}
+}
+func (d *lyricDesk) find(next int) {
+	q := strings.ToLower(strings.TrimSpace(d.search.Peek()))
+	if q == "" {
+		return
+	}
+	n := len(d.book.Cues)
+	for k := 1; k <= n; k++ {
+		idx := (d.current.Peek() + k*next + n) % n
+		c := d.cue(idx)
+		if strings.Contains(strings.ToLower(strings.Join([]string{c.Text, c.Translation, c.Roman, c.Kana}, "\n")), q) {
+			d.follow.Set(false)
+			d.selectRow(idx, false, true)
+			return
+		}
+	}
+	d.a.c.Toast("没有找到匹配的歌词")
+}

@@ -1,0 +1,135 @@
+package uiapp
+
+import (
+	"strconv"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func dialogTitle(ico, text string, dismiss func()) {
+	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
+		icon(ico, 22).Style(s.TextColor(blue))
+		ui.Text(text).Style(title)
+		ui.Spacer()
+		tool("x", "关闭", dismiss)
+	})
+}
+func (a *App) dialogs() {
+	ui.Dialog(a.openEcho, a.echoPicker)
+	ui.DialogFor(a.popMatch, a.matching)
+	ui.DialogFor(a.batch, a.batchDialog)
+	ui.DialogFor(a.report, a.jobDialog)
+	ui.DialogFor(a.timeEdit, a.offsetDialog)
+	ui.Dialog(a.settings, a.settingsDialog)
+	ui.Dialog(a.help, a.shortcuts)
+	ui.DialogFor(a.prompt, func(q *question, panel ui.Element) {
+		panel.Style(s.Width(445), s.Padding(24), s.Gap(16), s.Radius(16), enter)
+		ui.Text(q.title).Style(title)
+		ui.Text(q.detail).Style(s.TextColor(body), s.FontSize(14), s.LineHeight(1.55))
+		ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
+			action("", "取消", button, func() { a.prompt.Set(nil) })
+			action("", q.confirm, primary, func() { a.prompt.Set(nil); q.run() })
+		})
+	})
+	ui.AlertDialog(a.quit, "还有未保存的草稿", "退出将丢弃所有未保存的修改。",
+		ui.AlertButton{Label: "放弃并退出", Destructive: true, OnClick: func() {
+			a.allowClose = true
+			if a.win != nil {
+				a.win.Close()
+			}
+		}},
+		ui.AlertButton{Label: "继续编辑"})
+}
+func (a *App) savePrefs() {
+	seq := a.prefSeq.Add(1)
+	settings := map[string]string{
+		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
+		"emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": a.theme.Peek(),
+		"preferPinyin": strconv.FormatBool(a.pinyin.Peek()),
+	}
+	a.prefWrites.Add(1)
+	go func() {
+		defer a.prefWrites.Done()
+		a.prefLock.Lock()
+		defer a.prefLock.Unlock()
+		if seq != a.prefSeq.Load() {
+			return
+		}
+		if err := a.db.SetPreferences(settings); err != nil && a.ctx.Err() == nil {
+			a.c.Post(func() { a.notice(err) })
+		}
+	}()
+}
+func (a *App) settingsDialog(panel ui.Element) {
+	panel.Style(s.Width(520), s.Gap(13), s.Padding(23), s.Radius(17), enter)
+	dialogTitle("settings", "偏好设置", func() { a.settings.Set(false) })
+	ui.Row().Style(s.Gap(6)).Children(func() {
+		ui.Text("外观").Style(subhead)
+		ui.Spacer()
+		for _, opt := range [][3]string{{"light", "明亮", "sun"}, {"dark", "深色", "moon"}, {"system", "跟随系统", "monitor"}} {
+			action(opt[2], opt[1], ghost, func() {
+				a.theme.Set(opt[0])
+				setupTheme(a.c, opt[0])
+				a.savePrefs()
+			}).Style(smallStyle, s.When(func() bool { return a.theme.Get() == opt[0] }, s.TextColor(blue), s.Background(tint)))
+		}
+	})
+	ui.Box().Style(rule)
+	if supportsPinyin {
+		ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
+		ui.Text("仅本程序，下次启动生效。可减少部分输入法首次加载时的内存占用，仍可用 Win + 空格切换。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+		ui.Box().Style(rule)
+	}
+	ui.Text("联网补全").Style(subhead)
+	ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
+	ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
+	ui.Row().Style(s.Gap(15)).Children(func() {
+		ui.Text("自动应用阈值").Style(label)
+		ui.Spacer()
+		value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
+		ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
+			OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
+	})
+	ui.Text("匹配度依据曲名、艺术家、专辑、时长与版本信息计算。仅发起补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+	ui.Box().Style(rule)
+	ui.Text("文件写入").Style(subhead)
+	ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
+	ui.Text("备份位于音频同目录的 .meikotag-backups。每首保留一版，恢复入口在歌曲详情右上角。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+	ui.Row().Style(s.Gap(10)).Children(func() {
+		ui.Text("meikotag  0.1.0").Style(caption)
+		ui.Spacer()
+		action("", "完成", primary, func() { a.settings.Set(false) })
+	})
+}
+func (a *App) shortcuts(panel ui.Element) {
+	panel.Style(s.Width(440), s.Padding(23), s.Gap(11), s.Radius(16), enter)
+	dialogTitle("keyboard", "快捷键", func() { a.help.Set(false) })
+	keys := [][2]string{
+		{"添加音乐", "Ctrl + O"}, {"添加文件夹", "Ctrl + Shift + O"}, {"搜索曲库", "Ctrl + F"},
+		{"勾选全部结果", "Ctrl + A"}, {"连续勾选", "Shift + 点击复选框"},
+		{"保存当前文件", "Ctrl + S"}, {"保存全部草稿", "Ctrl + Shift + S"},
+		{"联网补全", "Ctrl + M"}, {"详细编辑歌词", "Ctrl + L"}, {"独立打开歌词", "Ctrl + Shift + L"},
+		{"试听或暂停", "Space"}, {"重新读取当前文件", "F5"},
+	}
+	if d := a.studio.Peek(); d != nil {
+		keys = [][2]string{
+			{"导入原文", "Ctrl + O"}, {"查找歌词", "Ctrl + F"}, {"替换歌词", "Ctrl + H"},
+			{"上一行或下一行", "Ctrl + ↑ / ↓"}, {"逐行或逐字打轴并前进", "Ctrl + T"},
+			{"标记本行结束", "Ctrl + Shift + T"}, {"试听或暂停", "Space"},
+			{"撤销或重做", "Ctrl + Z / Y"},
+		}
+		if d.file != nil {
+			keys = append(keys, [2]string{"另存歌词", "Ctrl + S"})
+		} else {
+			if d.main() {
+				keys = append(keys, [2]string{"联网补全歌词", "Ctrl + M"})
+			}
+			keys = append(keys, [2]string{"应用到歌曲草稿", "Ctrl + Enter"}, [2]string{"保存当前歌曲", "Ctrl + S"})
+		}
+		keys = append(keys, [2]string{"返回曲库", "Esc"})
+	}
+	for _, pair := range keys {
+		ui.Row().Style(s.Height(23)).Children(func() { ui.Text(pair[0]).Style(label); ui.Spacer(); tag(pair[1], body, hover) })
+	}
+}

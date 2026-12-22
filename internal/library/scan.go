@@ -1,0 +1,329 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"meikotag/internal/media"
+)
+
+type Progress struct {
+	Seen, Stored, Skipped, Failed int
+	LastError, Path               string
+	FirstID                       int64
+}
+type candidate struct {
+	path   string
+	stamp  media.Stamp
+	err    error
+	listed bool
+}
+type answer struct {
+	candidate
+	track   media.Summary
+	skipped bool
+}
+
+func ignoredName(name string) bool {
+	return strings.HasPrefix(name, ".meikotag-") || strings.HasPrefix(name, ".echo-tags-")
+}
+
+// enumerate emits bounded batches even when a single directory holds a
+// million files. No sorting, following symlinks or list of all paths.
+func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- candidate) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	send := func(c candidate) error {
+		select {
+		case ch <- c:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if entry == nil {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return send(candidate{path: path, err: err})
+		}
+		entry = fs.FileInfoToDirEntry(fi)
+	}
+	if entry.Type()&os.ModeSymlink != 0 || ignoredName(entry.Name()) {
+		return nil
+	}
+	if !entry.IsDir() {
+		if !media.Supported(path) {
+			return nil
+		}
+		fi, e := entry.Info()
+		if e != nil {
+			return send(candidate{path: path, err: e})
+		}
+		if !fi.Mode().IsRegular() {
+			return nil
+		}
+		return send(candidate{path: path, stamp: media.Stamp{Size: fi.Size(), Modified: fi.ModTime().UnixNano()}})
+	}
+	d, e := os.Open(path)
+	if e != nil {
+		return send(candidate{path: path, err: e})
+	}
+	defer d.Close()
+	for {
+		files, e := d.ReadDir(256)
+		for _, file := range files {
+			if err := enumerate(ctx, filepath.Join(path, file.Name()), file, ch); err != nil {
+				return err
+			}
+		}
+		if errors.Is(e, io.EOF) {
+			return nil
+		}
+		if e != nil {
+			return send(candidate{path: path, err: e})
+		}
+	}
+}
+
+// Scan reads paths and modification times, probes changed files in a small
+// pool and commits one transaction per batch. Cancellation keeps committed
+// batches and drops unfinished work. report runs on the scanner goroutine.
+func (s *Store) Scan(ctx context.Context, paths []string, report func(Progress)) (Progress, error) {
+	return s.scan(ctx, paths, nil, report)
+}
+
+// OpenForEdit reads an explicitly requested track once, returning its record
+// directly to the editor. Directories and files that only support a summary
+// still use Scan. No artwork or lyric data is stored in the library.
+func (s *Store) OpenForEdit(ctx context.Context, paths []string, report func(Progress)) (Progress, *media.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return Progress{}, nil, err
+	}
+	if path := singleAudioFile(paths); path != "" {
+		if r, err := media.Read(path); err == nil {
+			return s.indexOpened(ctx, r)
+		}
+	}
+	p, err := s.Scan(ctx, paths, report)
+	return p, nil, err
+}
+
+func singleAudioFile(paths []string) string {
+	if len(paths) != 1 || !media.Supported(paths[0]) {
+		return ""
+	}
+	path, err := filepath.Abs(paths[0])
+	if err != nil || ignoredName(filepath.Base(path)) {
+		return ""
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return path
+}
+
+func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *media.Record, error) {
+	p := Progress{Seen: 1, Path: r.Path}
+	var stamp media.Stamp
+	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle)
+	if err == nil && stamp == r.Stamp {
+		p.FirstID, p.Skipped = r.ID, 1
+		return p, &r, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return p, nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return p, nil, err
+	}
+	batch := []media.Summary{r.Summary}
+	if err = s.Put(batch); err != nil {
+		return p, nil, err
+	}
+	r.Summary = batch[0]
+	p.FirstID, p.Stored = r.ID, 1
+	return p, &r, nil
+}
+
+// Recheck consults disk only for the songs in the requested result set.
+// It does not enumerate siblings or import extra tracks from other folders.
+func (s *Store) Recheck(ctx context.Context, ids []int64, report func(Progress)) (Progress, error) {
+	return s.scan(ctx, nil, ids, report)
+}
+
+func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report func(Progress)) (Progress, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var p Progress
+	// A single directory walk has unique paths and ignores symlinks. When
+	// the library starts empty, every per-file lookup would be a miss.
+	lookup := len(paths) > 0
+	if len(paths) == 1 {
+		if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks)").Scan(&lookup); err != nil {
+			return p, err
+		}
+	}
+	var stat *sql.Stmt
+	if lookup {
+		var err error
+		stat, err = s.db.PrepareContext(ctx, "SELECT id,size,modified FROM tracks WHERE path=?")
+		if err != nil {
+			return p, err
+		}
+	}
+	jobs := make(chan candidate, 128)
+	done := make(chan answer, 128)
+	fatal := make(chan error, 1)
+	go func() {
+		defer close(jobs)
+		for batch := range slices.Chunk(ids, 384) {
+			page, err := s.Page(ctx, batch)
+			if err != nil {
+				fatal <- err
+				return
+			}
+			for _, id := range batch {
+				track, ok := page[id]
+				if !ok {
+					continue
+				}
+				select {
+				case jobs <- candidate{path: track.Path, stamp: track.Stamp, listed: true}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+		for _, path := range paths {
+			abs, e := filepath.Abs(path)
+			if e == nil {
+				if enumerate(ctx, abs, nil, jobs) != nil {
+					return
+				}
+			}
+		}
+	}()
+	var workers sync.WaitGroup
+	for range min(6, max(2, runtime.GOMAXPROCS(0)/2)) {
+		workers.Go(func() {
+			for item := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				a := answer{candidate: item}
+				if item.listed {
+					if item.stamp.Modified >= 0 {
+						current, e := media.FileStamp(item.path)
+						a.err = e
+						a.skipped = e == nil && current == item.stamp
+					}
+					if a.err == nil && !a.skipped {
+						a.track, a.err = media.Probe(item.path)
+					}
+				} else if a.err == nil && stat == nil {
+					a.track, a.err = media.Probe(item.path)
+				} else if a.err == nil {
+					var stamp media.Stamp
+					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified)
+					switch {
+					case err == nil && item.stamp == stamp:
+						a.skipped = true
+					case err != nil && !errors.Is(err, sql.ErrNoRows):
+						a.err = err
+					default:
+						a.track, a.err = media.Probe(item.path)
+					}
+				}
+				select {
+				case done <- a:
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
+	go func() {
+		workers.Wait()
+		if stat != nil {
+			stat.Close()
+		}
+		close(done)
+	}()
+	batch := make([]media.Summary, 0, 256)
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if err := s.Put(batch); err != nil {
+			return err
+		}
+		if p.FirstID == 0 {
+			p.FirstID = batch[0].ID
+		}
+		p.Stored += len(batch)
+		batch = batch[:0]
+		return nil
+	}
+	tick := time.NewTicker(240 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return p, ctx.Err()
+		case e := <-fatal:
+			return p, e
+		case a, ok := <-done:
+			if !ok {
+				select {
+				case e := <-fatal:
+					return p, e
+				default:
+				}
+				if ctx.Err() != nil {
+					return p, ctx.Err()
+				}
+				err := flush()
+				return p, err
+			}
+			p.Seen++
+			p.Path = a.path
+			switch {
+			case a.skipped:
+				p.Skipped++
+				if p.FirstID == 0 {
+					p.FirstID = a.track.ID
+				}
+			case a.err != nil:
+				p.Failed++
+				p.LastError = fmt.Sprintf("%s · %v", filepath.Base(a.path), a.err)
+			default:
+				batch = append(batch, a.track)
+			}
+			if len(batch) == cap(batch) || p.Stored == 0 && len(batch) >= 16 {
+				if err := flush(); err != nil {
+					return p, err
+				}
+			}
+		case <-tick.C:
+			if err := flush(); err != nil {
+				return p, err
+			}
+			if report != nil {
+				report(p)
+			}
+		}
+	}
+}

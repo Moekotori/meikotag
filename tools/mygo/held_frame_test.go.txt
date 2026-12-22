@@ -1,0 +1,14 @@
+package windows
+
+import "testing"
+
+func TestHeldFrameOwnership(t *testing.T) {
+    var s surface
+    releases := [2]int{}
+    s.HoldRaster(make([]byte, 16), 8, 2, 2, func(){ releases[0]++ })
+    s.HoldRaster(make([]byte, 16), 8, 2, 2, func(){ releases[1]++ })
+    if releases != [2]int{1,0} || s.hiddenPix==nil {t.Fatalf("replacement %v", releases)}
+    s.releaseHeldFrame()
+    s.releaseHeldFrame()
+    if releases != [2]int{1,1} || s.hiddenPix!=nil {t.Fatalf("release %v", releases)}
+}

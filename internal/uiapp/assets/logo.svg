@@ -1,0 +1,14 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="ocean" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#44A7FF"/><stop offset="0.58" stop-color="#2268F2"/><stop offset="1" stop-color="#2548D8"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="7" width="242" height="242" rx="67" fill="url(#ocean)"/>
+  <g transform="translate(128,128) rotate(-12) translate(-128,-128)">
+    <path d="M55 87Q55 69 73 69H166L204 110Q211 117 204 127L171 175Q165 184 154 184H73Q55 184 55 165Z" fill="#75DAFF" transform="rotate(-13 128 125)"/>
+    <path d="M47 91Q47 72 67 72H157Q168 72 176 81L211 119Q219 128 211 138L176 178Q168 186 157 186H67Q47 186 47 166Z" fill="#FFFFFF"/>
+    <circle cx="183" cy="129" r="10" fill="#2665EF"/>
+    <path d="M108 103Q108 98 113 97L146 93V112L126 115V147C126 171 82 176 82 152C82 141 94 134 108 135Z" fill="#2565ED"/>
+  </g>
+</svg>

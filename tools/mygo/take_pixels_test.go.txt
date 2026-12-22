@@ -1,0 +1,18 @@
+package raster
+
+import "testing"
+
+func TestTakePixels(t *testing.T) {
+    var r Renderer
+    r.resize(256,128)
+    held:=r.mem
+    n:=len(held.b)
+    release:=r.TakePixels()
+    if r.Image.Pix!=nil || r.mem!=nil {t.Fatal("retained backing store")}
+    r.resize(256,128)
+    if held==r.mem {t.Fatal("reused pixels while held")}
+    r.Release()
+    if len(held.b)!=n || n!=256*128*4 {t.Fatal("release invalidated held frame")}
+    release()
+    if held.b!=nil {t.Fatal("leaked frame")}
+}

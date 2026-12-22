@@ -1,0 +1,281 @@
+package uiapp
+
+import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/lyrics"
+)
+
+type lyricImport struct {
+	lanes map[string]string
+	files []string
+}
+
+var deskLanes = []string{lyrics.Main, lyrics.Trans, lyrics.Roman, lyrics.Kana, lyrics.Word}
+var outputKind = []string{"LRC", "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT", "TXT"}
+
+func (d *lyricDesk) importMenu(m *ui.Menu) {
+	for _, k := range deskLanes {
+		if !d.main() && k != lyrics.Main {
+			continue
+		}
+		m.Item(lyricName(k)).OnClick(func() { d.choose(k) })
+	}
+	m.Separator()
+	m.Item("粘贴或编辑源文…").OnClick(func() { d.sourceOpen.Set(true) })
+	if d.file != nil {
+		return
+	}
+	if files := d.e.sidecars.Peek(); len(files) > 0 {
+		m.Separator()
+		m.Submenu("同名歌词", func(sub *ui.Menu) {
+			for _, path := range files {
+				sub.Item(filepath.Base(path)).OnClick(func() { d.drop([]string{path}) })
+			}
+		})
+	}
+}
+func (d *lyricDesk) choose(key string) {
+	path := d.a.chooseFile("导入"+lyricName(key), lyrics.Extensions)
+	if path != "" {
+		d.loadFiles([]string{path}, key)
+	}
+}
+func (d *lyricDesk) drop(paths []string) {
+	if len(paths) == 0 || len(paths) > len(deskLanes) {
+		d.a.c.Toast("请拖入当前歌曲的歌词")
+		return
+	}
+	d.loadFiles(paths, "")
+}
+func (d *lyricDesk) loadFiles(paths []string, key string) {
+	go func() {
+		p := &lyricImport{lanes: map[string]string{}}
+		var err error
+		for _, path := range paths {
+			k := key
+			if k == "" {
+				k = lyrics.Companion(path)
+			}
+			if !lyrics.Supported(path) {
+				err = fmt.Errorf("请选择歌词文件")
+				break
+			}
+			if p.lanes[k] != "" {
+				err = fmt.Errorf("发现两份%s，请一次载入一份", lyricName(k))
+				break
+			}
+			doc, e := lyrics.Open(path, "")
+			if e != nil {
+				err = e
+				break
+			}
+			if strings.TrimSpace(doc.Text) == "" {
+				err = fmt.Errorf("歌词文件为空")
+				break
+			}
+			p.lanes[k] = doc.Text
+			p.files = append(p.files, lyricName(k)+"   ·   "+filepath.Base(path)+"   ·   "+lyrics.Detect(doc.Text))
+		}
+		d.a.c.Post(func() {
+			if d.a.studio.Peek() != d {
+				return
+			}
+			if err != nil {
+				d.a.notice(err)
+				return
+			}
+			if !d.main() && (len(p.lanes) > 1 || p.lanes[lyrics.Main] == "") {
+				d.a.c.Toast("当前轨道只接受一份原文")
+				return
+			}
+			d.importing.Set(p)
+		})
+	}()
+}
+func (d *lyricDesk) importDialog(p *lyricImport, panel ui.Element) {
+	panel.Style(s.Width(510), s.Padding(23), s.Gap(14), s.Radius(14), enter)
+	dialogTitle("upload", "导入歌词", func() { d.importing.Set(nil) })
+	for _, name := range p.files {
+		ui.Text(name).Style(label).Tooltip(name)
+	}
+	byIndex := ui.NewSignal(false)
+	if len(p.lanes) > 1 || p.lanes[lyrics.Main] == "" {
+		ui.Checkbox(byIndex, "按行号对齐，忽略附加轨的时间")
+		ui.Text("默认按相同时间对齐，纯文本按行号对齐。").Style(caption)
+	}
+	ui.Text("将替换对应轨道。可撤销，原文件保持不变。").Style(caption)
+	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+		action("", "取消", button, func() { d.importing.Set(nil) })
+		action("", "载入编辑器", primary, func() {
+			if err := d.loadLanes(p.lanes, byIndex.Peek()); err != nil {
+				d.a.notice(err)
+				return
+			}
+			d.importing.Set(nil)
+		})
+	})
+}
+
+// Stage every selected track as a single undoable operation. A mismatch
+// on any track leaves the original sheet and its history untouched.
+func (d *lyricDesk) loadLanes(lanes map[string]string, byIndex bool) error {
+	var next *lyrics.Sheet
+	if text := lanes[lyrics.Main]; text != "" {
+		var err error
+		next, err = d.book.ReplaceMain(text)
+		if err != nil {
+			return err
+		}
+	} else {
+		next = d.book.Clone()
+	}
+	for _, k := range deskLanes[1:] {
+		if raw := lanes[k]; raw != "" {
+			if err := next.Attach(k, raw, byIndex); err != nil {
+				return err
+			}
+		}
+	}
+	d.replaceSheet(next)
+	d.current.Set(0)
+	d.word.Set(0)
+	d.mark(true, true)
+	d.visible(0)
+	return nil
+}
+
+func (d *lyricDesk) exportMenu(m *ui.Menu) {
+	for _, format := range outputKind {
+		item := m.Item(format)
+		if format == "KRC" || format == "QRC" {
+			item.Subtitle("明文")
+		}
+		item.OnClick(func() { d.export(format) })
+	}
+}
+func (d *lyricDesk) export(format string) {
+	text, err := d.book.Render(format)
+	if err != nil {
+		d.a.notice(err)
+		return
+	}
+	ext := strings.ToLower(format)
+	if format == lyrics.EchoJSON {
+		ext = "echo-lyrics.json"
+	}
+	if format == "增强 LRC" {
+		ext = "lrc"
+	}
+	src := d.sourcePath()
+	stem := strings.TrimSuffix(src, filepath.Ext(src))
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: d.a.win, Title: "导出 " + format, DefaultPath: stem + "." + ext, Filters: []mygo.FileFilter{{Name: format, Extensions: []string{ext}}}})
+	if err != nil || path == "" {
+		d.a.notice(err)
+		return
+	}
+	if e := lyrics.Export(path, text); e != nil {
+		d.a.notice(e)
+		return
+	}
+	d.a.c.Toast("已导出 " + filepath.Base(path))
+}
+
+func (d *lyricDesk) replaceDialog(panel ui.Element) {
+	panel.Style(s.Width(465), s.Padding(22), s.Gap(14), s.Radius(14), enter)
+	dialogTitle("replace", "查找和替换", func() { d.replace.Set(false) })
+	key := ui.NewSignal(lyrics.Main)
+	options := deskLanes[:4]
+	if !d.main() {
+		options = options[:1]
+	}
+	ui.SelectNamed(key, options, lyricName).Label("替换范围").Style(s.Height(34))
+	find := ui.NewSignal(d.search.Peek())
+	sub := ui.NewSignal("")
+	ui.TextInput(find).Placeholder("查找内容").Label("查找内容").Style(fieldStyle).Focus()
+	ui.TextInput(sub).Placeholder("替换为，留空表示删除").Label("替换为").Style(fieldStyle)
+	ui.Text("按字面匹配，区分大小写。只替换文字，保留原有行时间。").Style(caption)
+	ui.Row().Style(s.Gap(9)).Children(func() {
+		ui.Spacer()
+		action("", "取消", button, func() { d.replace.Set(false) })
+		action("", "全部替换", primary, func() {
+			old, repl, lane := find.Peek(), sub.Peek(), key.Peek()
+			if old == "" || old == repl {
+				return
+			}
+			if d.book.Blocked(lane) {
+				d.a.c.Toast("请先对齐这一条轨道")
+				return
+			}
+			n := 0
+			ok := d.mutate(func(b *lyrics.Sheet) error {
+				size := 0
+				for i, c := range b.Cues {
+					v := c.Value(lane)
+					k := strings.Count(v, old)
+					size += len(v) + k*(len(repl)-len(old))
+					if size > lyrics.MaxBytes {
+						return fmt.Errorf("替换结果超过 4 MiB")
+					}
+					if k != 0 {
+						n += k
+						b.Cues[i].Set(lane, strings.ReplaceAll(v, old, repl))
+					}
+				}
+				if n == 0 {
+					return fmt.Errorf("没有找到匹配内容")
+				}
+				return nil
+			})
+			if ok {
+				d.replace.Set(false)
+				d.search.Set(old)
+				d.a.c.Toast(fmt.Sprintf("已替换 %d 处", n))
+			}
+		}).Disabled(func() bool { return find.Get() == "" || find.Get() == sub.Get() })
+	})
+}
+func (d *lyricDesk) adjustDialog(panel ui.Element) {
+	panel.Style(s.Width(465), s.Padding(22), s.Gap(14), s.Radius(14), enter)
+	dialogTitle("timer", "调整歌词时间", func() { d.adjust.Set(false) })
+	start := ui.NewSignal("1")
+	end := ui.NewSignal(strconv.Itoa(len(d.book.Cues)))
+	delta := ui.NewSignal("0")
+	ui.Row().Style(s.Gap(10)).Children(func() {
+		ui.Text("从").Style(label)
+		ui.TextInput(start).Label("起始行").Style(fieldStyle, grow)
+		ui.Text("行到").Style(label)
+		ui.TextInput(end).Label("截止行").Style(fieldStyle, grow)
+		ui.Text("行").Style(label)
+		action("", "当前行起", ghost, func() { start.Set(strconv.Itoa(d.current.Peek() + 1)); end.Set(strconv.Itoa(len(d.book.Cues))) }).Style(smallStyle)
+	})
+	ui.Row().Style(s.Gap(8)).Children(func() {
+		adjust := func(n int) { v, _ := strconv.Atoi(delta.Peek()); delta.Set(strconv.Itoa(v + n)) }
+		action("", "−100", button, func() { adjust(-100) })
+		ui.TextInput(delta).Label("调整毫秒数").Style(fieldStyle, grow)
+		ui.Text("ms").Style(label)
+		action("", "+100", button, func() { adjust(100) })
+	})
+	ui.Text("正数推迟，负数提前。逐字和附加轨一起移动，未打轴的行保留。").Style(s.TextColor(muted), s.LineHeight(1.55), s.FontSize(13))
+	ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
+		action("", "取消", button, func() { d.adjust.Set(false) })
+		action("", "应用偏移", primary, func() {
+			from, _ := strconv.Atoi(start.Peek())
+			to, _ := strconv.Atoi(end.Peek())
+			ms, e := strconv.ParseInt(delta.Peek(), 10, 32)
+			if e != nil || ms == 0 {
+				d.a.c.Toast("请填写非零毫秒数")
+				return
+			}
+			if d.mutate(func(b *lyrics.Sheet) error { return b.Shift(from-1, to, ms) }) {
+				d.adjust.Set(false)
+			}
+		})
+	})
+}

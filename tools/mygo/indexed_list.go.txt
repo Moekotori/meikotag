@@ -1,0 +1,26 @@
+// IndexedList preserves List's keyboard, selection and accessibility
+// behavior while asking the immutable current snapshot for visible IDs.
+// Keep the snapshot in the binding. Peeking at the signal in v.at could
+// mix the old length with a newer order during a reactive update.
+func IndexedList[T any, K comparable, S interface { Len() int; At(int) T; Index(K) int }](items *Signal[S], key func(T) K, row func(T,ListRow)) *ListElement[T,K] {
+    l := newList(cur(), key, listStyle.get(), listRowStyle.get())
+    v := l.v
+    v.mount = func(r *vrow[T,K]) {
+        l.mountRow(r)
+        row(r.item, ListRow{r})
+    }
+    l.Role(RoleList)
+    l.ch.rangeTracked = true
+    l.ch.count = func() int {return v.n}
+    l.ch.key = func(i int) K {return key(v.at(i))}
+    l.ch.step = stepList(l.ch.count, v.page)
+    watchWhile(l.Valid,items.Get,func(order,_ S) {
+        n := order.Len()
+        v.at = order.At
+        v.lookup = order.Index
+        l.ch.lookup = v.lookup
+        v.setItems(n)
+        l.c.e.x(l.id).setSize = n
+    }, nil)
+    return l
+}

@@ -1,0 +1,74 @@
+package media
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Optional developer smoke. FFmpeg is never loaded by the application.
+func TestExternalAudioRoundTrip(t *testing.T) {
+	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
+		t.Skip("set MEIKOTAG_INTEROP=1 with ffmpeg available")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	ff := func(t *testing.T, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "ffmpeg", append([]string{"-loglevel", "error", "-nostdin"}, args...)...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v %v %s", args, err, stderr.String())
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		ext, codec string
+		raw        []byte
+	}{
+		{"m4a", "aac", nil}, {"m4a", "alac", nil}, {"wma", "wmav2", nil},
+		{"aiff", "pcm_s16be", nil}, {"ogg", "libvorbis", nil}, {"oga", "flac", nil},
+		{"dsf", "DSF", dsfFixture()}, {"dff", "DFF", dffFixture(false)},
+	} {
+		t.Run(tc.codec, func(t *testing.T) {
+			var path string
+			if tc.raw != nil {
+				path = fixture(t, tc.ext, tc.raw)
+			} else {
+				path = filepath.Join(t.TempDir(), "sample."+tc.ext)
+				ff(t, "-f", "lavfi", "-i", "sine=frequency=453:duration=0.28", "-c:a", tc.codec, path)
+			}
+			decode := func() []byte { return ff(t, "-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-") }
+			before := decode()
+			if len(before) == 0 {
+				t.Fatal("empty audio")
+			}
+			r, err := Read(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			multi := []string{"one", "二", "3"}
+			translation := strings.Repeat("[00:01.001]春\n", 3100)
+			p := Patch{Tags: Tags{"LYRICS": {"[00:00.010]月"}, "LYRICS:TRANSLATION": {translation}, "LYRICS:ROMANIZATION": {"tsuki"}, "ARTIST": multi, "GENRE": multi}, ChangeCover: true, Cover: cover(t)}
+			r, _, err = Save(ctx, r, p, true)
+			if err != nil || !slices.Equal(r.Tags["ARTIST"], multi) || !slices.Equal(r.Tags["GENRE"], multi) || r.Tags.First("LYRICS:TRANSLATION") != translation {
+				t.Fatal(err, r.Tags.First("ARTIST"))
+			}
+			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
+			if err != nil || r.Tags.First("LYRICS:TRANSLATION") != "" || r.HasCover || r.Tags.First("LYRICS:ROMANIZATION") != "tsuki" {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, decode()) {
+				t.Fatal("decoded audio changed")
+			}
+		})
+	}
+}
