@@ -65,7 +65,7 @@ func (a *App) tableFile(path string, export, withLyrics bool) {
 		}
 	}
 	if export {
-		name, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出 ECHO 标签表", DefaultPath: "meikotag.tsv", Filters: []mygo.FileFilter{{Name: "ECHO 标签表", Extensions: []string{"tsv"}}}})
+		name, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出 ECHO 标签表", DefaultPath: "MeikoTag.tsv", Filters: []mygo.FileFilter{{Name: "ECHO 标签表", Extensions: []string{"tsv"}}}})
 		if err != nil || name == "" {
 			a.notice(err)
 			return

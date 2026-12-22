@@ -40,7 +40,7 @@ func newPicture(data []byte) ([]byte, error) {
 func editComment(b []byte, p Patch) ([]byte, error) {
 	if b == nil {
 		b = le.AppendUint32(nil, 8)
-		b = append(b, "meikotag"...)
+		b = append(b, "MeikoTag"...)
 		b = le.AppendUint32(b, 0)
 	}
 	if len(b) < 8 {

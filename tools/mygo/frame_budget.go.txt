@@ -1,0 +1,45 @@
+package raster
+
+import "time"
+
+// FrameBudget tells the Windows host when sustained rendering warrants
+// creating the asynchronous GPU device. It never schedules or drops frames.
+type FrameBudget struct {
+	activeUntil time.Time
+	firstSlow   time.Time
+	lastDone    time.Time
+	slow        int
+}
+
+// Input keeps direct manipulation and its inertial tail responsive.
+func (b *FrameBudget) Input(now time.Time) {
+	if now.After(b.activeUntil) {
+		b.slow = 0
+	}
+	b.activeUntil = now.Add(500 * time.Millisecond)
+}
+
+func (b *FrameBudget) NeedGPU(start time.Time, duration time.Duration, hz float64) bool {
+	budget := 5 * time.Millisecond
+	if hz > 0 {
+		budget = min(budget, max(2*time.Millisecond, time.Duration(float64(time.Second)/hz/2)))
+	}
+	// Measure idle time after the prior draw. A genuinely slow paint is
+	// not a break in the stream of frames.
+	if start.Sub(b.lastDone) > 80*time.Millisecond {
+		b.slow = 0
+	}
+	b.lastDone = start.Add(duration)
+	if duration < budget {
+		b.slow = 0
+		return false
+	}
+	if b.slow == 0 {
+		b.firstSlow = start
+	}
+	b.slow++
+	// Direct input keeps the original three-frame promotion. Otherwise
+	// require work that outlasts even the 350 ms record entrance. A cold
+	// surface and its first cover decode should not pin a GPU for hours.
+	return b.slow >= 3 && (start.Before(b.activeUntil) || start.Sub(b.firstSlow) >= 380*time.Millisecond)
+}

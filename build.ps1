@@ -23,7 +23,7 @@ try {
         go test "-modfile=$modfile" -tags 'sqlite_fts5,meiko_native' -timeout 20s ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/internal/raster
         if ($LASTEXITCODE) { throw 'Tests failed.' }
     }
-    go build "-modfile=$modfile" -trimpath -tags 'sqlite_fts5,meiko_native' -ldflags '-s -w -H=windowsgui' -o build/meikotag.exe .
+    go build "-modfile=$modfile" -trimpath -tags 'sqlite_fts5,meiko_native' -ldflags '-s -w -H=windowsgui' -o build/MeikoTag.exe .
     if ($LASTEXITCODE) { throw 'Build failed.' }
     if ($Package) {
         # Keep the portable guide self-contained without bundling the
@@ -32,9 +32,9 @@ try {
         $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'README.md'))
         $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
         [IO.File]::WriteAllText($guide,$text,[Text.UTF8Encoding]::new($false))
-        Compress-Archive -LiteralPath build/meikotag.exe,build/README.md,PERFORMANCE.md,THIRD_PARTY.md,licenses -DestinationPath build/meikotag-windows-x64.zip -Force
+        Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,PERFORMANCE.md,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
     }
-    Get-Item -LiteralPath build/meikotag.exe | Select-Object FullName,Length,LastWriteTime
+    Get-Item -LiteralPath build/MeikoTag.exe | Select-Object FullName,Length,LastWriteTime
 } finally {
     Pop-Location
 }

@@ -330,13 +330,13 @@ func (a *App) previewLyrics(raw string) {
 	slices.SortStableFunc(timed, func(a, b item) int { return cmp.Compare(a.line.Start, b.line.Start) })
 	playing := ui.NewSignal(-1)
 	list := ui.List(items, func(t item) int { return t.i }, func(t item, _ ui.ListRow) {
-		ui.Row().Style(s.Padding(10), s.Gap(10), s.Radius(8), s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)), s.When(func() bool { return playing.Get() == t.i }, s.Background(tint), s.TextColor(blue))).OnClick(func() {
+		ui.Row().Style(s.Padding(10), s.Gap(10), s.Radius(8), s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)), s.When(func() bool { return playing.Get() == t.i }, s.Background(tint), s.TextColor(blue)), wash).OnClick(func() {
 			if t.line.Start >= 0 {
 				a.player.seek(t.line.Start)
 			}
 		}).Children(func() {
 			if t.line.Start >= 0 {
-				ui.Text(lyrics.Time(t.line.Start)).Style(caption, s.NoShrink(true))
+				ui.Text(lyrics.Time(t.line.Start)).Style(caption, figures, s.NoShrink(true))
 			}
 			ui.Text(t.line.Text).Style(grow, s.LineHeight(1.45))
 		})
@@ -354,7 +354,7 @@ func (a *App) previewLyrics(raw string) {
 		}
 		playing.Set(target)
 		if target >= 0 {
-			list.ScrollTo(target, s.Center, ui.Smooth)
+			revealCue(list, target)
 		}
 	})
 }

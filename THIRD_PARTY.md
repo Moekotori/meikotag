@@ -1,6 +1,6 @@
-# meikotag 第三方组件
+# MeikoTag 第三方组件
 
-Windows x64 包随附的许可文本位于 `licenses/`。依赖版本和检查值见源码的 `go.mod`、`go.sum`。可在源码目录运行 `go version -m build/meikotag.exe` 查看成品的 Go 模块信息。
+Windows x64 包随附的许可文本位于 `licenses/`。依赖版本和检查值见源码的 `go.mod`、`go.sum`。可在源码目录运行 `go version -m build/MeikoTag.exe` 查看成品的 Go 模块信息。
 
 | 组件 | 用途和源码 |
 | --- | --- |

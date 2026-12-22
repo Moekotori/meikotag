@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"path/filepath"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -30,7 +31,7 @@ func (a *App) View() {
 		})
 		a.operation()
 		ui.Show(a.dragging, func() {
-			ui.Box().Style(s.Position(s.Absolute), s.Top(10), s.Bottom(10), s.Left(10), s.Right(10), s.Background(soft.Alpha(.95)), s.Radius(7), s.BorderWidth(2), s.BorderColor(blue), s.Align(s.Center), s.Justify(s.Center), s.Gap(18)).Children(func() {
+			ui.Box().Style(s.Position(s.Absolute), s.Top(12), s.Bottom(12), s.Left(12), s.Right(12), s.Background(paper.Alpha(.96)), s.Radius(11), s.BorderWidth(2), s.BorderColor(blue), s.Align(s.Center), s.Justify(s.Center), s.Gap(16), feedback).Children(func() {
 				icon("folder-input", 44).Style(s.TextColor(blue))
 				ui.Show(func() bool { return a.studio.Get() != nil }, func() {
 					ui.Text("松开以导入歌词").Style(title)
@@ -79,16 +80,22 @@ func (a *App) header() {
 		b := bar.Get()
 		return s.Of(s.Height(max(43, b.Height)), s.Padding(0, b.Right+9, 0, b.Left+17))
 	}), rowline, s.Gap(3), s.NoShrink(true)).Children(func() {
-		ui.Row().Style(s.Gap(0), s.FontSize(23), s.LetterSpacing(-.4), s.NoShrink(true)).Children(func() {
-			ui.Text("meiko").Style(s.FontWeight(s.Bold))
-			ui.Text("tag").Style(s.FontWeight(s.Medium), s.TextColor(blue))
+		ui.Row().Label(Name).Style(s.Gap(0), s.FontSize(22), s.FontWeight(s.Bold), s.LetterSpacing(-.65), s.NoShrink(true)).Children(func() {
+			ui.Text("Meiko")
+			ui.Text("Tag").Style(s.TextColor(blue))
 		})
-		ui.Text("·   v0.1.0").Style(caption, s.Margin(4, 0, 0, 7), s.FontSize(12))
+		ui.Show(func() bool { return a.studio.Get() != nil }, func() {
+			ui.Row().Style(s.Gap(10), s.Margin(1, 0, 0, 10), feedback).Children(func() {
+				vline(14)
+				ui.Text("歌词编辑").Style(caption)
+			})
+		})
 		ui.Spacer()
 		ui.Show(func() bool { return a.studio.Get() == nil }, func() {
 			tool("file-plus-2", "添加文件  ·  Ctrl+O", func() { a.pick(false) })
 			tool("folder-plus", "添加文件夹  ·  Ctrl+Shift+O", func() { a.pick(true) })
 			tool("captions", "独立打开歌词  ·  Ctrl+Shift+L", a.pickLyrics)
+			vline(15).Style(s.Margin(0, 6))
 		})
 		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		tool("settings", "偏好设置", func() { a.settings.Set(true) })
@@ -111,29 +118,12 @@ func (a *App) welcome() {
 					}
 				})
 			}()
-			ui.Column().Style(s.Width(s.Percent(72)), s.MaxWidth(880), s.MinWidth(720), s.Gap(36)).Children(func() {
-				ui.Row().Style(s.Gap(44)).Children(func() {
-					ui.DynamicOn(func() bool { return a.c.Size().Get().Height > 850 }, func(tall bool) {
-						size := float32(211)
-						if tall {
-							size = 286
-						}
-						albumImage(sleeve(), size, 1).Style(s.Shadow(s.BoxShadow{Y: 6, Blur: 19, Color: s.Hex("#1a1b2f22")}))
-					})
-					ui.Column().Style(grow, s.Gap(10)).Children(func() {
-						ui.Text("添加音乐").Style(title, s.FontSize(38), s.LetterSpacing(-.8))
-						ui.Text("拖入歌曲或文件夹，编辑标签、歌词和封面。").Style(label, s.FontSize(16))
-						ui.Row().Style(s.Gap(10), s.Margin(15, 0, 5, 0)).Children(func() {
-							action("folder-plus", "添加文件夹", primary, func() { a.pick(true) }).Style(s.Height(40), s.Padding(0, 19), s.FontSize(15), s.Radius(22))
-							action("file-plus-2", "选择文件", ghost, func() { a.pick(false) }).Style(s.Height(40), s.Padding(0, 18), s.Background(soft), s.FontSize(15), s.Radius(22))
-							action("captions", "打开歌词", ghost, a.pickLyrics).Style(s.TextColor(blue), s.Height(38), s.FontSize(14))
-						})
-						ui.Text("FLAC   ·   MP3   ·   WAV   ·   M4A   ·   DSF   ·   DFF   ·   TAK   ·   …").Style(caption, s.FontSize(12))
-					})
-				})
+			ui.Column().Style(s.Width(s.Percent(75)), s.MaxWidth(860), s.MinWidth(780), s.Gap(36),
+				s.When(func() bool { return a.c.Size().Get().Height < 710 }, s.Gap(19))).Children(func() {
+				a.startPanel()
 				ui.Column().Style(s.Gap(4)).Children(func() {
 					ui.Row().Style(s.Height(39), rowline).Children(func() {
-						ui.Text("ECHO 曲库").Style(subhead, s.FontSize(19))
+						ui.Text("ECHO 曲库").Style(subhead, s.FontSize(17))
 						ui.Spacer()
 						action("folder-open", "打开其他曲库", ghost, func() { a.openEchoFrom(echo.Source{}) }).Style(smallStyle, s.TextColor(muted))
 					})
@@ -148,7 +138,7 @@ func (a *App) welcome() {
 								icon("audio-lines", 24).Style(s.TextColor(blue))
 								ui.Column().Style(grow, s.Gap(3)).Children(func() {
 									ui.Text(src.Name).Style(subhead, s.FontSize(16))
-									ui.Text(src.Path).Style(caption).Tooltip(src.Path)
+									ui.Text("本机  ·  "+filepath.Base(src.Path)).Style(caption, s.FontSize(12)).Tooltip(src.Path)
 								})
 								ui.Text("选择范围").Style(label, s.TextColor(muted))
 								icon("chevron-right", 16)
@@ -184,26 +174,30 @@ func (a *App) navCount(id string) int {
 	}
 }
 func (a *App) navigation() {
-	compact := func() bool { return a.c.Size().Get().Width < 1210 }
+	compact := func() bool { return a.c.Size().Get().Width < 1160 }
 	ui.Column().Style(s.Width(func() s.Length {
 		w := a.c.Size().Get().Width
-		if w < 1210 {
+		if w < 1160 {
 			return s.Px(58)
 		}
-		return s.Px(min(228, max(166, w*.131)))
-	}), s.NoShrink(true), s.Background(mist), s.Padding(16, 8, 10, 8), s.Gap(1)).Children(func() {
+		return s.Px(min(218, max(169, w*.134)))
+	}), s.NoShrink(true), s.Background(mist), s.Padding(9, 9, 10, 9), s.Gap(2)).Children(func() {
 		head := func(text string) {
 			ui.Show(func() bool { return !compact() }, func() {
-				ui.Text(text).Style(caption, s.FontSize(12), s.Margin(13, 12, 6, 12))
-			}, func() { ui.Box().Style(rule, s.Margin(10, 7, 9, 7)) })
+				ui.Text(text).Style(caption, s.FontSize(12), s.Margin(16, 11, 5, 11))
+			}, func() {
+				if text != "资料库" {
+					ui.Box().Style(rule, s.Margin(10, 7, 9, 7))
+				}
+			})
 		}
 		nav := func(item navItem, counter bool, fn func()) {
 			active := func() bool { return a.filter.Get() == item.id }
 			ui.Button("").Label(item.text).Tooltip(item.text).OnClick(fn).
-				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(13), s.Height(40), s.NoShrink(true), s.FontSize(15), s.FontWeight(s.Regular), s.TextColor(body),
-					s.When(active, s.TextColor(blue), s.FontWeight(s.Medium)),
-					s.Hover(s.Background(hover)), s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
-				icon(item.icon, 18)
+				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(11), s.Height(38), s.Radius(7), s.NoShrink(true), s.FontSize(14), s.FontWeight(s.Regular), s.TextColor(body),
+					s.Hover(s.Background(hover)), s.When(active, s.TextColor(blue), s.Background(tint), s.FontWeight(s.Semibold)),
+					s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
+				icon(item.icon, 17).Style(s.When(active, s.Scale(1.05)), move)
 				ui.Show(func() bool { return !compact() }, func() {
 					ui.Text(item.text).Style(s.SingleLine(true), grow)
 					if counter {
@@ -213,7 +207,7 @@ func (a *App) navigation() {
 								return "≈ " + v
 							}
 							return v
-						}).Style(caption, s.NoShrink(true), s.FontSize(12), s.When(active, s.TextColor(blue)))
+						}).Style(caption, figures, s.NoShrink(true), s.FontSize(12), s.When(active, s.TextColor(blue)), wash)
 					}
 				})
 			})
@@ -241,7 +235,7 @@ func (a *App) navigation() {
 
 func (a *App) operation() {
 	ui.Show(func() bool { return a.status.Get() != "" }, func() {
-		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), s.Background(mist)).Children(func() {
+		ui.Row().Style(before, s.NoShrink(true), s.Height(33), s.Gap(10), s.Padding(0, 16), s.Background(mist), feedback).Children(func() {
 			ui.Spinner().Style(s.Width(13), s.Height(13))
 			ui.Text(a.status).Style(caption, grow)
 			action("circle-stop", "停止", ghost, func() {

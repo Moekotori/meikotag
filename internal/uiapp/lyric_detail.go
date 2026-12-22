@@ -11,14 +11,12 @@ import (
 )
 
 func (d *lyricDesk) side() {
-	ui.Row().Style(s.Height(54), s.Padding(0, 19), s.Gap(4), s.NoShrink(true), rowline).Children(func() {
-		for _, opt := range []scopeChoice{{"line", "逐行"}, {"word", "逐字"}, {"voice", "演唱信息"}} {
-			if opt.id == "voice" && !d.main() {
-				continue
-			}
-			active := func() bool { return d.mode.Get() == opt.id }
-			ui.Button(opt.name).Style(ghost, s.Padding(0, 11), s.Height(41), s.Radius(0), s.FontSize(15), s.When(active, s.FontWeight(s.Semibold), s.TextColor(blue), s.BorderWidth(0, 0, 2, 0), s.BorderColor(blue))).OnClick(func() { d.mode.Set(opt.id); clear(d.invalid); d.group = "" })
+	ui.Row().Style(s.Height(47), s.Padding(5, 16, 0, 8), s.Gap(3), s.NoShrink(true), rowline).Children(func() {
+		tabs := []scopeChoice{{"line", "逐行"}, {"word", "逐字"}}
+		if d.main() {
+			tabs = append(tabs, scopeChoice{"voice", "演唱信息"})
 		}
+		tabStrip(tabs, d.mode.Get, func(id string) { d.mode.Set(id); clear(d.invalid); d.group = "" }, 73)
 		ui.Spacer()
 		tool("chevron-up", "上一行", func() { d.selectRow(d.current.Peek()-1, true, true) }).Disabled(func() bool { return d.current.Get() == 0 })
 		tool("chevron-down", "下一行", func() { d.selectRow(d.current.Peek()+1, true, true) }).Disabled(func() bool { d.tick.Get(); return d.current.Get()+1 >= len(d.book.Cues) })
@@ -38,19 +36,21 @@ func (d *lyricDesk) side() {
 		action("", "−100 ms", ghost, func() { d.moveLine(-100) }).Style(smallStyle, s.Padding(0, 5)).Tooltip("当前行整体提前 100 毫秒")
 		action("", "+100 ms", ghost, func() { d.moveLine(100) }).Style(smallStyle, s.Padding(0, 5)).Tooltip("当前行整体推迟 100 毫秒")
 	})
-	ui.DynamicOn(func() [3]int {
-		mode := map[string]int{"line": 0, "word": 1, "voice": 2}
-		return [3]int{d.current.Get(), mode[d.mode.Get()], d.redraw.Get()}
-	}, func(v [3]int) {
-		i := v[0]
-		switch v[1] {
-		case 1:
-			d.words(i)
-		case 2:
-			d.vocals(i)
-		default:
-			d.lineDetail(i)
-		}
+	// Switch modes with a single entrance. A word nudge or playback
+	// advancing a line should never move the fields under the pointer.
+	ui.DynamicOn(d.mode.Get, func(mode string) {
+		ui.Column().Style(grow, panelIn).Children(func() {
+			ui.DynamicOn(func() [2]int { return [2]int{d.current.Get(), d.redraw.Get()} }, func(v [2]int) {
+				switch mode {
+				case "word":
+					d.words(v[0])
+				case "voice":
+					d.vocals(v[0])
+				default:
+					d.lineDetail(v[0])
+				}
+			})
+		})
 	})
 }
 
@@ -343,8 +343,8 @@ func (d *lyricDesk) words(i int) {
 		})
 		ui.Row().Style(rowline, s.Height(26), s.NoShrink(true), s.Padding(0, 9), s.Gap(10)).Children(func() {
 			ui.Text("字词").Style(caption, grow)
-			ui.Text("开始").Style(caption, s.Width(86))
-			ui.Text("结束").Style(caption, s.Width(86))
+			ui.Text("开始").Style(caption, figures, s.Width(86))
+			ui.Text("结束").Style(caption, figures, s.Width(86))
 		})
 		ids := make([]int, len(c.Words))
 		for j := range ids {
@@ -365,25 +365,26 @@ func (d *lyricDesk) words(i int) {
 					return false
 				}
 				ms := d.a.player.ms.Get()
-				w := get()
-				return ms >= w.Start && w.End > ms
+				d.tick.Get()
+				cue := d.cue(i)
+				return j < len(cue.Words) && ms >= cue.Words[j].Start && ms < cue.WordEnd(j, d.book.EndAt(i))
 			}
-			ui.Row().Style(s.Height(36), s.Padding(0, 9), s.Gap(10), s.Radius(4), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(active, s.Background(tint)), s.When(sung, s.Background(soft))).Label(fmt.Sprintf("第%d字", j+1)).OnClick(func() { d.selectWord(j, true) }).Children(func() {
-				ui.Text(func() string { return get().Text }).Style(label, grow, s.When(active, s.TextColor(blue)), s.When(sung, s.TextColor(green), s.FontWeight(s.Bold)))
-				ui.Text(func() string { return prettyTime(get().Start) }).Style(caption, s.Width(86))
+			ui.Row().Style(s.Height(36), s.Padding(0, 9), s.Gap(10), s.Radius(4), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(sung, s.Background(soft)), s.When(active, s.Background(tint)), wash).Label(fmt.Sprintf("第%d字", j+1)).OnClick(func() { d.selectWord(j, true) }).Children(func() {
+				ui.Text(func() string { return get().Text }).Style(label, grow, wash, s.When(active, s.TextColor(blue)), s.When(sung, s.TextColor(green), s.FontWeight(s.Bold)))
+				ui.Text(func() string { return prettyTime(get().Start) }).Style(caption, figures, s.Width(86))
 				ui.Text(func() string {
 					v := get()
 					if v.End == 0 {
 						return "自动"
 					}
 					return prettyTime(v.End)
-				}).Style(caption, s.Width(86))
+				}).Style(caption, figures, s.Width(86))
 			})
 		}).RowHeight(36)
 		list.Style(grow, s.MinHeight(42)).Label("逐字时间")
 		ui.Watch(d.word.Get, func(j, _ int) {
 			if list.Valid() {
-				list.ScrollTo(j, s.Center)
+				revealCue(list, j)
 			}
 		})
 	})

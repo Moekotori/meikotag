@@ -1,0 +1,50 @@
+package raster
+
+import (
+	"testing"
+	"time"
+)
+
+func TestMeikoFrameBudget(t *testing.T) {
+	const ms = time.Millisecond
+	at := time.Unix(1, 0)
+	var b FrameBudget
+	slow := func() bool {
+		needed := b.NeedGPU(at, 4*ms, 165)
+		at = at.Add(6 * ms)
+		return needed
+	}
+	for range 60 {
+		if slow() {
+			t.Fatal("short passive entrance requested GPU")
+		}
+	}
+	at = at.Add(time.Second)
+	if slow() || slow() || slow() {
+		t.Fatal("idle gap carried an earlier burst forward")
+	}
+	b.Input(at)
+	if slow() || slow() || !slow() {
+		t.Fatal("interactive promotion should take three costly frames")
+	}
+	b = FrameBudget{}
+	for range 80 {
+		if slow() {
+			return
+		}
+	}
+	t.Fatal("sustained passive work never requested GPU")
+}
+
+func TestMeikoFrameBudgetRecovery(t *testing.T) {
+	const ms = time.Millisecond
+	at := time.Unix(1, 0)
+	var b FrameBudget
+	b.Input(at)
+	for i, d := range []time.Duration{6, 7, 4, 9, 8, 6} {
+		if b.NeedGPU(at, d*ms, 60) != (i == 5) {
+			t.Fatalf("fast frame should restart the count, frame %d", i)
+		}
+		at = at.Add(17 * ms)
+	}
+}

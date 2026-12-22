@@ -229,7 +229,7 @@ func (c *artCache) thumbnail(t media.Summary, size float32) {
 			if e := c.a.current.Get(); e != nil && e.record.ID == t.ID {
 				b = e.cover.Get()
 			}
-			albumImage(b, size, 1)
+			albumImage(b, size, 4)
 		})
 	})
 }
@@ -240,7 +240,7 @@ func (c *artCache) inactiveThumbnail(t media.Summary, k artKey, size float32) {
 		return
 	}
 	if b, ok := c.lookup(k); ok {
-		albumImage(b, size, 1)
+		albumImage(b, size, 4)
 		return
 	}
 	sig := ui.NewSignal[*ui.Bitmap](nil)
@@ -278,5 +278,10 @@ func (c *artCache) inactiveThumbnail(t media.Summary, k artKey, size float32) {
 			sig.Set(b)
 		})
 	}()
-	ui.DynamicOn(sig.Get, func(b *ui.Bitmap) { albumImage(b, size, 1) })
+	ui.DynamicOn(sig.Get, func(b *ui.Bitmap) {
+		view := albumImage(b, size, 4)
+		if b != nil {
+			view.Style(appear)
+		}
+	})
 }

@@ -108,7 +108,7 @@ $source = $source.Replace($before,$after)
 # a D3D device and a driver compiler for it. Only sustained redraws that
 # take a significant part of a refresh interval need the asynchronous GPU
 # path. Explicit MYGO_GPU values win. Never cap the native display cadence.
-$source = $source.Replace('gpuWaiting, gpuAsked bool', "gpuWaiting, gpuAsked bool`n`tgpuDeferred, enteredEditor bool`n`tcostlyFrames uint8")
+$source = $source.Replace('gpuWaiting, gpuAsked bool', "gpuWaiting, gpuAsked bool`n`tgpuDeferred, enteredEditor bool`n`tgpuLoad raster.FrameBudget")
 $source = $source.Replace('func (h *windowHost) setTextInput(t platform.TextInputState) { h.conn.Surface.SetTextInput(t) }',@'
 func (h *windowHost) setTextInput(t platform.TextInputState) {
 	// Windows already has the presented pixels. Release the redraw cache
@@ -128,28 +128,19 @@ if win, ok := conn.Surface.(interface{ StageRaster() bool }); ok && win.StageRas
 			prepareGPU(conn.Surface, nil)
 		}
 '@)
-$source = $source.Replace('h.lastPresent = time.Now()', @'
-now := time.Now()
-	if h.gpuDeferred && now.Sub(h.lastPresent) > 80*time.Millisecond {
-		h.costlyFrames = 0
+$source = $source.Replace('func (h *windowHost) event(ev platform.SurfaceEvent) bool {', @'
+func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+	if h.gpuDeferred {
+		switch ev.Kind {
+		case platform.PointerDown, platform.PointerScroll, platform.KeyPressed, platform.FileDrop:
+			h.gpuLoad.Input(time.Now())
+		}
 	}
-	h.lastPresent = now
 '@)
 $source = $source.Replace("h.refreshPresented()`n}`n`n// skipped", @'
-if h.gpuDeferred {
-		budget := 5 * time.Millisecond
-		if hz := h.conn.Surface.RefreshRate(); hz > 0 {
-			budget = min(budget, max(2*time.Millisecond, time.Duration(float64(time.Second)/hz/2)))
-		}
-		if time.Since(h.lastPresent) < budget {
-			h.costlyFrames = 0
-		} else {
-			h.costlyFrames++
-			if h.costlyFrames >= 3 {
-				h.gpuDeferred = false
-				prepareGPU(h.conn.Surface, nil)
-			}
-		}
+if h.gpuDeferred && h.gpuLoad.NeedGPU(h.lastPresent, time.Since(h.lastPresent), h.conn.Surface.RefreshRate()) {
+		h.gpuDeferred = false
+		prepareGPU(h.conn.Surface, nil)
 	}
 	h.refreshPresented()
 }
@@ -199,7 +190,7 @@ if ch.lookup != nil {
 	// Look for it, near where it was first.
 '@)
 Write-MyGoSource $path $source
-foreach ($test in 'windows/held_frame_test.go','raster/take_pixels_test.go') {
+foreach ($test in 'windows/held_frame_test.go','raster/take_pixels_test.go','raster/frame_budget.go','raster/frame_budget_test.go') {
     [IO.File]::Copy((Join-Path $PSScriptRoot ('mygo/' + [IO.Path]::GetFileName($test) + '.txt')), (Join-Path $local ('internal/' + $test)), $true)
 }
 # Use the module's toolchain, which can be newer than the Go on PATH.

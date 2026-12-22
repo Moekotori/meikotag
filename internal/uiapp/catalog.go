@@ -124,7 +124,7 @@ func (a *App) sorting(m *ui.Menu) {
 }
 func (a *App) catalog() {
 	ui.Column().Style(grow, s.Background(paper)).Children(func() {
-		ui.Row().Style(s.Height(84), s.NoShrink(true), s.Padding(0, 21, 0, 26), s.Gap(7), s.When(func() bool { return a.c.Size().Get().Height < 800 }, s.Height(65))).Children(func() {
+		ui.Row().Style(s.Height(68), s.NoShrink(true), s.Padding(0, 17, 0, 24), s.Gap(5), s.When(func() bool { return a.c.Size().Get().Height < 760 }, s.Height(56))).Children(func() {
 			ui.Show(func() bool { return !a.choosing() }, func() {
 				ui.Text(func() string {
 					if a.search.Get() != "" {
@@ -139,16 +139,16 @@ func (a *App) catalog() {
 						}
 					}
 					return "曲目"
-				}).Style(title, s.FontSize(30), s.LetterSpacing(-.4), s.NoShrink(true), s.When(func() bool { return a.c.Size().Get().Width < 1260 }, s.FontSize(24)))
-				ui.Text(func() string { return count(a.ids.Get().Len()) + " 首" }).Style(caption, s.FontSize(14), s.Padding(8, 0, 0, 2), s.NoShrink(true))
+				}).Style(title, s.FontSize(26), s.LetterSpacing(-.5), s.NoShrink(true), s.When(func() bool { return a.c.Size().Get().Width < 1260 }, s.FontSize(22)))
+				ui.Text(func() string { return count(a.ids.Get().Len()) + " 首" }).Style(caption, figures, s.FontSize(13), s.Padding(6, 0, 0, 3), s.NoShrink(true))
 				ui.Show(func() bool { return a.snapshots.Get() && a.c.Size().Get().Width >= 1350 && a.filter.Get() != "dirty" }, func() {
 					action("", "核对标签", ghost, func() { a.checkIndex(a.ids.Peek().All()) }).Style(smallStyle, s.TextColor(blue), s.Padding(0, 6)).Tooltip("≈ 表示统计包含未核对的 ECHO 记录。读取当前列表的实际文件来校正。")
 				})
 				ui.Spacer()
 				ui.Show(a.querying, func() { ui.Spinner().Style(s.Width(15), s.Height(15)) })
-				ui.Row().Style(s.Width(s.Percent(43)), s.MaxWidth(430), s.MinWidth(166), s.Height(36), s.Padding(0, 10), s.Gap(8), s.Radius(7), border).Children(func() {
+				ui.Row().Style(searchSurface, s.Width(s.Percent(41)), s.MaxWidth(370), s.MinWidth(134)).Children(func() {
 					icon("search", 16).Style(s.TextColor(muted))
-					ui.TextInput(a.search).Placeholder("搜索曲目、艺术家、专辑").Label("搜索曲库").Style(grow, s.BorderWidth(0), s.Background(s.Transparent), s.Padding(0), s.Height(33), s.FontSize(14), s.Focused(s.BorderWidth(0), s.Background(s.Transparent))).Ref(&a.searchField)
+					ui.TextInput(a.search).Placeholder("搜索曲目、艺术家或专辑").Label("搜索曲库").Style(grow, s.BorderWidth(0), s.Background(s.Transparent), s.Padding(0), s.Height(31), s.FontSize(13), s.Focused(s.BorderWidth(0), s.Background(s.Transparent))).Ref(&a.searchField)
 					ui.Show(func() bool { return a.search.Get() != "" }, func() {
 						tool("x", "清空搜索", func() { a.search.Set("") }).Style(s.Width(20), s.Height(23))
 					}, func() {
@@ -176,7 +176,7 @@ func (a *App) catalog() {
 					m.Item("从曲库移除当前歌曲").Danger().OnClick(func() { a.remove(a.selectedIDs()) })
 				})
 			}, func() {
-				ui.Button("").Style(ghost, s.Gap(10), s.Height(34), s.Padding(0, 0, 0, 2)).Label("全选").OnClick(a.toggleAll).Children(func() {
+				ui.Button("").Style(ghost, s.Gap(10), s.Height(34), s.Padding(0, 0, 0, 2), feedback).Label("全选").OnClick(a.toggleAll).Children(func() {
 					ui.DynamicOn(func() int {
 						n := a.numChecked()
 						if n == 0 {
@@ -204,10 +204,11 @@ func (a *App) catalog() {
 				tool("x", "取消选择", a.clearChecks)
 			})
 		})
-		ui.Box().Style(grow, s.Padding(0, 15, 0, 15)).Children(func() {
+		ui.Column().Style(grow, s.Padding(0, 13)).Children(func() {
+			a.trackHeadings()
 			a.list = a.trackList().
-				RowHeight(78).Overscan(3).Select(a.active).
-				SelectionColor(pair("#f3f3fb", "#24242d")).RowStyle(s.Of(s.Radius(5), s.Hover(s.Background(soft)))).
+				RowHeight(trackHeight).Overscan(3).Select(a.active).
+				SelectionColor(tint).RowStyle(s.Of(s.Radius(7), s.Hover(s.Background(soft)), wash)).
 				OnActivate(func(id int64) {
 					if e := a.current.Peek(); e != nil && e.record.ID == id {
 						a.player.toggle()
@@ -252,7 +253,7 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 		ui.Dynamic(func() {
 			t, ok := p.data.Get()[id]
 			if !ok {
-				ui.Box().Style(s.Width(60), s.Height(60), s.Margin(9, 12), s.Radius(2), s.Background(soft))
+				ui.Box().Style(s.Width(trackCover), s.Height(trackCover), s.Margin(9, 10), s.Radius(4), s.Background(soft))
 				return
 			}
 			a.song(t, row)
@@ -268,57 +269,4 @@ func quality(t media.Summary) string {
 		parts = append(parts, fmt.Sprintf("%g kHz", float64(t.Rate)/1000))
 	}
 	return strings.Join(parts, " / ")
-}
-func (a *App) song(t media.Summary, row ui.ListRow) {
-	id := t.ID
-	selected := func() bool { return a.selectAll.Get() != a.checked.Has(id) }
-	ui.Row().Style(s.Height(78), s.Width(s.Fill), s.Padding(0, 16, 0, 12), s.Gap(14)).Children(func() {
-		ui.Show(a.choosing, func() {
-			ui.Button("").Label("勾选 "+t.DisplayTitle()).Style(ghost, s.Padding(0), s.Height(31), s.Width(18)).OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) }).Children(func() {
-				ui.DynamicOn(selected, func(on bool) {
-					if on {
-						icon("square-check", 17).Style(s.TextColor(blue))
-					} else {
-						icon("square", 17).Style(s.TextColor(muted))
-					}
-				})
-			})
-		})
-		a.thumbs.thumbnail(t, 60)
-		ui.Column().Style(grow, s.Gap(3)).Children(func() {
-			ui.Row().Style(s.Gap(7)).Children(func() {
-				ui.Text(t.DisplayTitle()).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.SingleLine(true), s.TextColor(ink), s.When(row.Selected, s.TextColor(blue))).Tooltip(t.Path)
-				ui.Show(func() bool { return a.dirty.Has(id) }, func() { dot(amber, 6) })
-			})
-			desc := byline(t.Artist, t.Album)
-			ui.Text(desc).Style(label, s.FontSize(13.5), s.TextColor(body)).Tooltip(desc)
-			ui.Row().Style(s.Gap(5), s.Height(17)).Children(func() {
-				chip := func(text string) {
-					ui.Text(text).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(body), s.Background(pair("#f2f2f5", "#26262b")), s.Radius(4), s.Padding(1, 6), s.SingleLine(true))
-				}
-				chip(t.Format)
-				if q := quality(t); q != "" {
-					chip(q)
-				}
-				if t.Kbps > 0 {
-					chip(fmt.Sprintf("%d kbps", t.Kbps))
-				}
-			})
-		})
-		tip := "添加歌词"
-		col := muted.Alpha(.38)
-		if t.HasLyrics {
-			tip = "编辑歌词"
-			col = blue
-		}
-		if t.Modified < 0 {
-			tip = "ECHO 歌词状态，打开后核对文件"
-		}
-		tool("captions", tip, func() { a.active.Set(id); a.tab.Set("lyrics") }).Style(s.TextColor(col), s.NoShrink(true))
-		d := timeCode(t.Millis)
-		if t.Millis <= 0 {
-			d = "—"
-		}
-		ui.Text(d).Style(label, s.FontSize(14), s.Width(55), s.TextAlign(s.End), s.NoShrink(true))
-	}).Label(fmt.Sprintf("%s · %s", t.DisplayTitle(), t.Artist))
 }

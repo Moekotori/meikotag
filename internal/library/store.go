@@ -97,7 +97,7 @@ func verifyStore(path string) error {
 	if id == 0 && (n == 0 || known == 5) {
 		return nil
 	}
-	return errors.New("请选择 meikotag 自己的索引。连接 ECHO 请使用窗口中的“从 ECHO 曲库导入”")
+	return errors.New("请选择 MeikoTag 的索引。连接 ECHO 请使用窗口中的“从 ECHO 曲库导入”")
 }
 func buildSearch(db *sql.DB) error {
 	tx, err := db.Begin()

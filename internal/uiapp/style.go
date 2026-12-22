@@ -14,6 +14,9 @@ import (
 //go:embed assets/icons/*.svg assets/sleeve.webp assets/logo.png assets/fonts/*.ttf
 var assets embed.FS
 
+const Name = "MeikoTag"
+const Version = "0.1.0"
+
 var icons = make(map[string]*ui.SVG)
 
 func glyph(name string) *ui.SVG {
@@ -35,23 +38,25 @@ func icon(name string, size float32) ui.Element {
 func pair(a, b string) s.Color { return s.LightDark(s.Hex(a), s.Hex(b)) }
 
 var (
-	white      = s.Hex("#ffffff")
-	paper      = pair("#ffffff", "#101012")
-	mist       = pair("#fafafd", "#0e0e10")
-	hover      = pair("#efeff4", "#202024")
-	muted      = pair("#686d7b", "#a1a1aa")
-	ink        = pair("#1c1e29", "#f4f4f5")
-	body       = pair("#373a46", "#dadce4")
-	line       = pair("#e6e6ee", "#27272b")
-	edge       = pair("#e0e1e9", "#35353c")
-	blue       = pair("#5059ce", "#b3b6ff")
-	cobalt     = s.Hex("#6069df")
-	tint       = pair("#ededfa", "#292939")
-	soft       = pair("#f5f5f9", "#19191d")
+	white         = s.Hex("#ffffff")
+	paper         = pair("#ffffff", "#101012")
+	mist          = pair("#f8f9fc", "#121317")
+	hover         = pair("#eff0f5", "#25272e")
+	muted         = pair("#656b7b", "#a5a9b6")
+	ink           = pair("#1c1e29", "#f4f4f5")
+	body          = pair("#373a46", "#dadce4")
+	line          = pair("#e7e9f0", "#2b2d34")
+	edge          = pair("#dfe2eb", "#373a43")
+	blue          = pair("#4953c5", "#a9b3ff")
+	cobalt        = s.Hex("#555fd5")
+	tint          = pair("#eeeffc", "#282b43")
+	soft          = pair("#f5f6fa", "#1b1c22")
+	figures       = s.Of(s.FontFeatures("tnum"), s.SingleLine(true))
+	searchSurface = s.Of(s.Height(34), s.Padding(0, 10), s.Gap(7), s.Radius(7), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(soft),
+		s.Hover(s.BorderColor(edge)), s.FocusWithin(s.Background(paper), s.BorderColor(blue)), wash)
 	green      = pair("#128568", "#55d8b0")
 	amber      = pair("#c77813", "#ffbc64")
 	danger     = pair("#c24051", "#ff8b98")
-	move       = ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true, Opacity: true})
 	grow       = s.Of(s.Grow(1), s.MinWidth(0), s.MinHeight(0))
 	root       = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(paper), s.TextColor(ink), s.FontSize(14))
 	caption    = s.Of(s.FontSize(12.5), s.TextColor(muted), s.SingleLine(true))
@@ -66,9 +71,8 @@ var (
 	ghost      = s.Of(button, s.BorderWidth(0), s.Background(s.Transparent), s.Padding(0, 9), s.Hover(s.Background(hover), s.TextColor(blue)))
 	primary    = s.Of(button, s.Background(cobalt), s.BorderWidth(0), s.TextColor(white), s.FontWeight(s.Semibold), s.Hover(s.Background(s.Hex("#535bca")), s.TextColor(white)), s.Pressed(s.Background(s.Hex("#484fb8"))), s.Disabled(s.Opacity(.48), s.Background(cobalt), s.TextColor(white)))
 	gentle     = s.Of(button, s.BorderWidth(0), s.TextColor(blue), s.Background(tint), s.Hover(s.Background(pair("#e6e6f4", "#343441"))))
-	fieldStyle = s.Of(s.MinWidth(0), s.Height(36), s.FontSize(15), s.FontWeight(s.Regular), s.Padding(8, 11), s.Background(paper), s.BorderWidth(1), s.BorderColor(edge), s.Radius(6), s.TextColor(ink), s.Hover(s.BorderColor(muted)), s.Focused(s.BorderColor(blue), s.Background(paper)))
+	fieldStyle = s.Of(s.MinWidth(0), s.Height(36), s.FontSize(15), s.FontWeight(s.Regular), s.Padding(8, 11), s.Background(paper), s.BorderWidth(1), s.BorderColor(edge), s.Radius(6), s.TextColor(ink), s.Hover(s.BorderColor(muted)), s.Focused(s.BorderColor(blue), s.Background(paper)), wash)
 	smallStyle = s.Of(s.Padding(0, 9), s.Height(30), s.FontSize(12), s.Gap(5), s.Radius(5))
-	enter      = s.Of(s.Enter(s.Y(5), s.Opacity(0)), move)
 )
 
 var registerType = sync.OnceFunc(func() {
@@ -98,8 +102,8 @@ func setupTheme(c *ui.Context, pref string) {
 	light.Background = white
 	light.Surface = white
 	dark.Text = s.Hex("#f4f4f5")
-	dark.Surface = s.Hex("#101012")
-	dark.Background = s.Hex("#0e0e10")
+	dark.Surface = s.Hex("#16171c")
+	dark.Background = s.Hex("#121317")
 	switch pref {
 	case "dark":
 		c.SetTheme(&dark)
@@ -170,11 +174,6 @@ func bytesLabel(n int64) string {
 }
 
 func Logo() []byte { b, _ := assets.ReadFile("assets/logo.png"); return b }
-
-var sleeve = sync.OnceValue(func() *ui.Bitmap {
-	data, _ := assets.ReadFile("assets/sleeve.webp")
-	return decode(data, 640)
-})
 
 func albumImage(b *ui.Bitmap, size float32, radius float32) ui.Element {
 	return ui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true), s.Radius(radius), s.Overflow(s.Clip), s.Background(pair("#eeeef3", "#202024")), s.Align(s.Center), s.Justify(s.Center)).Children(func() {

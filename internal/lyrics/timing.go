@@ -33,7 +33,10 @@ var (
 
 func number(v string) int64 { n, _ := strconv.ParseInt(v, 10, 64); return n }
 func stamp(m []string) int64 {
-	return number(m[1])*60000 + number(m[2])*1000 + number((m[3] + "000")[:3])
+	return stampParts(m[1], m[2], m[3])
+}
+func stampParts(minutes, seconds, fraction string) int64 {
+	return number(minutes)*60000 + number(seconds)*1000 + number((fraction + "000")[:3])
 }
 func parseClock(v string) int64 {
 	v = strings.ReplaceAll(v, ",", ".")
@@ -103,7 +106,10 @@ func Detect(text string) string {
 }
 func Parse(text string) []Line {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	kind := Detect(text)
+	return parseDetected(text, Detect(text))
+}
+
+func parseDetected(text, kind string) []Line {
 	switch kind {
 	case EchoJSON:
 		return echoPreview(text)

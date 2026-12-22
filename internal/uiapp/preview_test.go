@@ -40,7 +40,11 @@ func TestPreview(t *testing.T) {
 	defer db.Close()
 	app := New(db, nil)
 	tt := ui.NewTester(app.View, 1600, 900)
-	tt.SetScale(1.6)
+	scale := float32(1.6)
+	if os.Getenv("MEIKOTAG_PREVIEW_1X") == "1" {
+		scale = 1
+	}
+	tt.SetScale(scale)
 	defer tt.Close()
 	shot := func(name string) {
 		t.Helper()
@@ -151,8 +155,14 @@ func TestPreview(t *testing.T) {
 			t.Fatal(e)
 		}
 		shot("compact")
+		tt.Resize(990, 640)
+		app.c.Post(func() { app.settings.Set(true) })
+		tt.Frame()
+		shot("settings-compact")
+		app.c.Post(func() { app.settings.Set(false) })
+		tt.Advance(time.Second)
 		tt.Resize(1600, 900)
-		tt.SetScale(1.6)
+		tt.SetScale(scale)
 		tt.Frame()
 		if e := tt.Click("ECHO 曲库"); e != nil {
 			t.Fatal(e)
@@ -167,6 +177,10 @@ func TestPreview(t *testing.T) {
 		app.c.Post(func() { app.openEcho.Set(false); previewMatch(app, match.All) })
 		tt.Frame()
 		shot("match")
+		app.c.Post(func() { app.popMatch.Set(nil); app.settings.Set(true) })
+		tt.Frame()
+		shot("settings")
+		app.c.Post(func() { app.settings.Set(false) })
 		tt.MoveTo(ui.Point{X: 12, Y: 17})
 		app.c.Post(func() { app.popMatch.Set(nil); setupTheme(app.c, "dark") })
 		tt.Frame()

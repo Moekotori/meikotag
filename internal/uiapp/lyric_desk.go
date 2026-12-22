@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/lyrics"
 	"meikotag/internal/media"
@@ -244,7 +243,7 @@ func (d *lyricDesk) history(redo bool) {
 func (d *lyricDesk) visible(i int) {
 	d.a.c.Post(func() {
 		if d.a.studio.Peek() == d && d.list != nil && d.list.Valid() && i >= 0 && i < len(d.book.Cues) {
-			d.list.ScrollTo(i, s.Center)
+			revealCue(d.list, i)
 		}
 	})
 }

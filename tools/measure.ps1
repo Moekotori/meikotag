@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][string]$Music,
     [switch]$IncludeIdle,
-    [string[]]$Binary = @("$PSScriptRoot/../build/meikotag.exe")
+    [string[]]$Binary = @("$PSScriptRoot/../build/MeikoTag.exe")
 )
 $ErrorActionPreference='Stop'
 $musicPath=(Resolve-Path -LiteralPath $Music).Path
@@ -53,7 +53,7 @@ public static class MeikoMeasure {
             if(pid!=id)return true;
             var s=new StringBuilder(64);
             GetWindowText(h,s,s.Capacity);
-            if(s.ToString()!="meikotag")return true;
+            if(!s.ToString().Equals("MeikoTag",StringComparison.OrdinalIgnoreCase))return true;
             own=h;
             return false;
         },IntPtr.Zero);

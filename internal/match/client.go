@@ -95,7 +95,7 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, err
 	if e = c.wait(ctx, req.URL.Hostname()); e != nil {
 		return nil, e
 	}
-	req.Header.Set("User-Agent", "meikotag/0.1 (desktop music tag editor)")
+	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
 	if req.URL.Host == "music.163.com" {
 		req.Header.Set("Referer", "https://music.163.com/")
 	}

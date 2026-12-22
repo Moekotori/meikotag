@@ -43,6 +43,12 @@ func TestPreferencesPersistOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
+	if err := tt.Click("减少动态效果"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.c.Preferences().ReduceMotion {
+		t.Fatal("motion preference did not reach the native view")
+	}
 	if supportsPinyin {
 		if err := tt.Click("中文输入优先使用微软拼音"); err != nil {
 			t.Fatal(err)
@@ -62,7 +68,7 @@ func TestPreferencesPersistOnClose(t *testing.T) {
 	app.shutdown()
 	other := New(app.db, nil)
 	defer other.shutdown()
-	if other.emptyOnly.Peek() || other.pinyin.Peek() != supportsPinyin || !other.backup.Peek() {
+	if other.emptyOnly.Peek() || other.pinyin.Peek() != supportsPinyin || !other.backup.Peek() || !other.reduceMotion.Peek() {
 		t.Fatal("preferences lost at shutdown")
 	}
 }

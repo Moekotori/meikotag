@@ -267,7 +267,7 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 	a.c.Toast(fmt.Sprintf("%s · %s %d%% · %d 项", v, d.Candidate.Source, d.Candidate.Score.Total, p.chosen.PeekLen()))
 }
 func (a *App) matching(p *matchPanel, panel ui.Element) {
-	panel.Style(s.Width(1030), s.MaxWidth(s.Percent(94)), s.Height(735), s.MaxHeight(s.Percent(92)), s.Gap(15), s.Padding(22, 24, 20, 24), s.Radius(18), enter)
+	panel.Style(s.Width(1030), s.MaxWidth(s.Percent(94)), s.Height(735), s.MaxHeight(s.Percent(92)), s.Gap(12), s.Padding(22, 24, 20, 24), s.Radius(13), enter)
 	ui.OnCleanup(func() {
 		if p.cancel != nil {
 			p.cancel()
@@ -289,17 +289,15 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 		action("search", "重新匹配", primary, submit)
 	})
 	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-		for _, opt := range scopes {
-			if p.desk != nil && opt.id != match.OnlyLyrics {
-				continue
-			}
-			action("", opt.name, ghost, func() {
-				if p.scope.Peek() != opt.id {
-					p.scope.Set(opt.id)
+		if p.desk != nil {
+			ui.Text("仅歌词").Style(subhead, s.TextColor(blue))
+		} else {
+			tabStrip(scopes, p.scope.Get, func(id string) {
+				if p.scope.Peek() != id {
+					p.scope.Set(id)
 					submit()
 				}
-			}).
-				Style(smallStyle, s.When(func() bool { return p.scope.Get() == opt.id }, s.Background(tint), s.TextColor(blue), s.FontWeight(s.Semibold)))
+			}, 82)
 		}
 		ui.Spacer()
 		ui.Checkbox(a.emptyOnly, "优先填空").OnChange(func() { p.manual = true; a.selectDefaults(p); a.savePrefs() }).Tooltip("默认只选空字段，可单独勾选替换项")
@@ -313,7 +311,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 		}).Tooltip("无歧义且达到阈值时自动填入草稿")
 		ui.Text(func() string { return fmt.Sprintf("≥ %d%%", a.threshold.Get()) }).Style(caption, s.TextColor(blue))
 	})
-	ui.Row().Style(grow, s.Align(s.Stretch), border, s.Radius(12), s.Overflow(s.Clip)).Children(func() {
+	ui.Row().Style(grow, s.Align(s.Stretch), border, s.Radius(8), s.Overflow(s.Clip)).Children(func() {
 		ui.Column().Style(s.Width(s.Percent(38)), s.Background(mist), s.BorderWidth(0, 1, 0, 0), s.BorderColor(line)).Children(func() {
 			ui.Row().Style(s.Height(43), s.Padding(0, 14), s.Gap(9), rowline, s.NoShrink(true)).Children(func() {
 				ui.Text(func() string {
@@ -343,14 +341,14 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 				}
 				list := ui.List(r.List, candidateKey, func(c match.Candidate, row ui.ListRow) {
 					active := func() bool { return p.selected.Get() == candidateKey(c) }
-					ui.Row().Style(s.Height(75), s.Gap(10), s.Padding(10, 13), s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)), s.When(active, s.Background(tint))).
+					ui.Row().Style(s.Height(75), s.Gap(10), s.Padding(10, 13), s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)), s.When(active, s.Background(tint)), wash).
 						OnClick(func() { p.manual = true; p.automatic = false; p.reason.Set(""); a.selectResult(p, c) }).Children(func() {
 						ui.Column().Style(grow, s.Gap(5)).Children(func() {
-							ui.Text(c.Title).Style(subhead, s.When(active, s.TextColor(blue)))
+							ui.Text(c.Title).Style(subhead, s.When(active, s.TextColor(blue)), wash)
 							ui.Text(c.Artist + "  ·  " + first(c.Album, "未知专辑")).Style(caption)
 							ui.Text(c.Source+"    "+timeCode(c.Millis)).Style(caption, s.FontSize(11))
 						})
-						ui.Text(fmt.Sprintf("%d%%", c.Score.Total)).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(confidence(c.Score.Total)), s.NoShrink(true))
+						ui.Text(fmt.Sprintf("%d%%", c.Score.Total)).Style(figures, s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(confidence(c.Score.Total)), s.NoShrink(true))
 					})
 				})
 				list.RowHeight(75).Style(grow)
@@ -364,7 +362,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 					})
 					return
 				}
-				a.matchDiff(p, d)
+				ui.Column().Style(grow, s.Gap(12), panelIn).Children(func() { a.matchDiff(p, d) })
 			})
 		})
 	})
@@ -406,7 +404,7 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 			ui.Text(score.Warning).Style(caption, s.TextColor(amber))
 		}
 		ui.Spacer()
-		tag(c.Source, blue, soft)
+		ui.Text(c.Source).Style(caption)
 	})
 	ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
 		for i, n := range []int{score.Title, score.Artist, score.Album, score.Duration} {

@@ -10,11 +10,11 @@ BEGIN
  BEGIN
   BLOCK "040904b0"
   BEGIN
-   VALUE "FileDescription", "meikotag - Music Tag Editor\0"
+   VALUE "FileDescription", "MeikoTag - Music Tag Editor\0"
    VALUE "FileVersion", "0.1.0\0"
-   VALUE "InternalName", "meikotag\0"
-   VALUE "OriginalFilename", "meikotag.exe\0"
-   VALUE "ProductName", "meikotag\0"
+   VALUE "InternalName", "MeikoTag\0"
+   VALUE "OriginalFilename", "MeikoTag.exe\0"
+   VALUE "ProductName", "MeikoTag\0"
    VALUE "ProductVersion", "0.1.0\0"
   END
  END

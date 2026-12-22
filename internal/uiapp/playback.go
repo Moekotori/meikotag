@@ -179,13 +179,13 @@ func (p *playback) position() int64 {
 	return p.ms.Peek()
 }
 func (p *playback) transport(e *editor, precise bool) {
-	ui.Button("").Label("播放或暂停").Tooltip("试听或暂停  ·  空格").OnClick(p.toggle).Style(ghost, s.Width(34), s.Height(34), s.Padding(0), s.TextColor(ink)).Children(func() {
+	ui.Button("").Label("播放或暂停").Tooltip("试听或暂停  ·  空格").OnClick(p.toggle).Style(ghost, s.Width(37), s.Height(37), s.Radius(18.5), s.Pressed(s.Scale(.93)), s.Padding(0), s.TextColor(ink)).Children(func() {
 		ui.Show(p.busy, func() { ui.Spinner().Style(s.Width(17), s.Height(17)) }, func() {
 			ui.DynamicOn(p.playing.Get, func(on bool) {
 				if on {
-					icon("pause-solid", 20)
+					icon("pause-solid", 20).Style(appear)
 				} else {
-					icon("play-solid", 20)
+					icon("play-solid", 20).Style(appear)
 				}
 			})
 		})
@@ -196,24 +196,24 @@ func (p *playback) transport(e *editor, precise bool) {
 		format = lyrics.Time
 		width = 82
 	}
-	ui.Text(func() string { return format(p.ms.Get()) }).Style(caption, s.Width(width), s.NoShrink(true), s.TextAlign(s.End), s.TextColor(body))
-	ui.Slider(p.fraction, 0, 1).OnChange(func() {
-		duration := p.length
-		if duration <= 0 {
-			duration = e.record.Millis
-		}
-		p.seek(int64(p.fraction.Peek() * float64(duration)))
-	}).Style(grow, s.Height(18), s.MinWidth(55)).Label("试听进度")
-	ui.Text(format(e.record.Millis)).Style(caption, s.NoShrink(true))
+	ui.Text(func() string { return format(p.ms.Get()) }).Style(caption, figures, s.Width(width), s.NoShrink(true), s.TextAlign(s.End), s.TextColor(body))
+	p.seekbar(e)
+	ui.Text(format(e.record.Millis)).Style(caption, figures, s.NoShrink(true))
 }
 func (a *App) listenBar() {
-	ui.Row().Style(before, s.Height(48), s.NoShrink(true), s.Background(mist), s.Padding(0, 19, 0, 15), s.Gap(11)).Children(func() {
+	ui.Row().Style(before, s.Height(66), s.NoShrink(true), s.Background(mist), s.Padding(0, 17), s.Gap(9)).Children(func() {
 		ui.DynamicOn(a.current.Get, func(e *editor) {
 			if e == nil {
 				ui.Text("选择曲目试听").Style(caption)
 				return
 			}
-			ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("TITLE")), e.record.DisplayTitle()) }).Style(label, s.Width(s.Percent(26)), s.FontWeight(s.Medium)).Tooltip(e.record.Path)
+			ui.Row().Style(s.Width(s.Percent(26)), s.MaxWidth(310), s.Gap(11), s.MinWidth(140), s.NoShrink(true)).Children(func() {
+				ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) { albumImage(b, 42, 4).Style(appear) })
+				ui.Column().Style(grow, s.Gap(2)).Children(func() {
+					ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("TITLE")), e.record.DisplayTitle()) }).Style(subhead, s.FontSize(14)).Tooltip(e.record.Path)
+					ui.Text(func() string { e.fields.Get(); return first(firstValue(e.values("ARTIST")), "未知艺术家") }).Style(caption, s.FontSize(12))
+				})
+			})
 			a.player.transport(e, false)
 			vline(16)
 			action("captions", "编辑歌词", ghost, func() { a.openDesk(e) }).Style(smallStyle, s.TextColor(blue)).Tooltip("展开逐行与逐字编辑   Ctrl+L")

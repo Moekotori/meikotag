@@ -47,7 +47,7 @@ func (a *App) openResult(id int64) {
 }
 
 func (a *App) jobDialog(r *jobReport, panel ui.Element) {
-	panel.Style(s.Width(715), s.MaxWidth(s.Percent(92)), s.Height(566), s.MaxHeight(s.Percent(86)), s.Padding(22), s.Gap(13), s.Radius(14))
+	panel.Style(s.Width(715), s.MaxWidth(s.Percent(92)), s.Height(566), s.MaxHeight(s.Percent(86)), s.Padding(22), s.Gap(13), s.Radius(14), enter)
 	name := "批量处理完成"
 	if r.Done != r.Total {
 		name = "批量处理已停止"

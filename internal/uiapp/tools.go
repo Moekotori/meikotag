@@ -36,40 +36,39 @@ func (a *App) quickTools(e *editor) {
 		}
 		a.apply(e, media.Patch{Tags: out})
 	}
-	ui.Box().Style(rule, s.Margin(4, 0, 0, 0))
-	ui.Row().Style(s.Gap(7)).Children(func() {
-		icon("sliders-horizontal", 14).Style(s.TextColor(muted))
-		ui.Text("快速整理").Style(caption)
-	})
-	ui.Row().Style(s.Gap(6), s.NoShrink(true), s.Wrap(true)).Children(func() {
-		tool := func(name string, fn func()) {
-			action("", name, button, fn).Style(smallStyle, s.Radius(5), s.Height(28), s.Padding(0, 8))
-		}
-		tool("清理空格", func() { transform(func(v string) string { return strings.Join(strings.Fields(v), " ") }) })
-		tool("全角转半角", func() { transform(width.Narrow.String) })
-		tool("艺术家 → 专辑艺术家", func() {
-			if v := e.values("ARTIST"); len(v) > 0 {
-				a.apply(e, media.Patch{Tags: media.Tags{"ALBUMARTIST": v}})
+	ui.Row().Style(s.Margin(14, 0, 0, 0), s.NoShrink(true), s.Gap(8)).Children(func() {
+		action("sliders-horizontal", "快速整理", ghost, nil).Style(smallStyle, s.Padding(0, 4), s.TextColor(blue)).Menu(func(m *ui.Menu) {
+			tool := func(name string, fn func()) {
+				m.Item(name).OnClick(fn)
 			}
+			tool("清理空格", func() { transform(func(v string) string { return strings.Join(strings.Fields(v), " ") }) })
+			tool("全角转半角", func() { transform(width.Narrow.String) })
+			tool("艺术家 → 专辑艺术家", func() {
+				if v := e.values("ARTIST"); len(v) > 0 {
+					a.apply(e, media.Patch{Tags: media.Tags{"ALBUMARTIST": v}})
+				}
+			})
+			tool("互换曲名与艺术家", func() {
+				a.apply(e, media.Patch{Tags: media.Tags{"TITLE": fieldValues("TITLE", strings.Join(e.values("ARTIST"), " / ")), "ARTIST": e.values("TITLE")}})
+			})
+			tool("从文件名填空", func() {
+				q := match.FromTrack(media.Record{Summary: media.Summary{Path: e.record.Path}})
+				v := media.Tags{}
+				if len(e.values("TITLE")) == 0 && q.Title != "" {
+					v["TITLE"] = []string{q.Title}
+				}
+				if len(e.values("ARTIST")) == 0 && q.Artist != "" {
+					v["ARTIST"] = []string{q.Artist}
+				}
+				if len(v) == 0 {
+					a.c.Toast("没有可从文件名填入的空字段")
+					return
+				}
+				a.apply(e, media.Patch{Tags: v})
+			})
 		})
-		tool("互换曲名与艺术家", func() {
-			a.apply(e, media.Patch{Tags: media.Tags{"TITLE": fieldValues("TITLE", strings.Join(e.values("ARTIST"), " / ")), "ARTIST": e.values("TITLE")}})
-		})
-		tool("从文件名填空", func() {
-			q := match.FromTrack(media.Record{Summary: media.Summary{Path: e.record.Path}})
-			v := media.Tags{}
-			if len(e.values("TITLE")) == 0 && q.Title != "" {
-				v["TITLE"] = []string{q.Title}
-			}
-			if len(e.values("ARTIST")) == 0 && q.Artist != "" {
-				v["ARTIST"] = []string{q.Artist}
-			}
-			if len(v) == 0 {
-				a.c.Toast("没有可从文件名填入的空字段")
-				return
-			}
-			a.apply(e, media.Patch{Tags: v})
-		})
+		ui.Spacer()
+		action("folder-open", "打开所在位置", ghost, a.reveal).Style(smallStyle, s.TextColor(muted))
 	})
 }
 func (a *App) fileInfo(e *editor) {

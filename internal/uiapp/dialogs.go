@@ -46,7 +46,7 @@ func (a *App) savePrefs() {
 	settings := map[string]string{
 		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
 		"emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": a.theme.Peek(),
-		"preferPinyin": strconv.FormatBool(a.pinyin.Peek()),
+		"preferPinyin": strconv.FormatBool(a.pinyin.Peek()), "reduceMotion": strconv.FormatBool(a.reduceMotion.Peek()),
 	}
 	a.prefWrites.Add(1)
 	go func() {
@@ -62,42 +62,45 @@ func (a *App) savePrefs() {
 	}()
 }
 func (a *App) settingsDialog(panel ui.Element) {
-	panel.Style(s.Width(520), s.Gap(13), s.Padding(23), s.Radius(17), enter)
+	panel.Style(s.Width(528), s.Height(690), s.MaxHeight(s.Percent(91)), s.Gap(15), s.Padding(21, 21, 18, 21), s.Radius(13), enter)
 	dialogTitle("settings", "偏好设置", func() { a.settings.Set(false) })
-	ui.Row().Style(s.Gap(6)).Children(func() {
-		ui.Text("外观").Style(subhead)
-		ui.Spacer()
-		for _, opt := range [][3]string{{"light", "明亮", "sun"}, {"dark", "深色", "moon"}, {"system", "跟随系统", "monitor"}} {
-			action(opt[2], opt[1], ghost, func() {
-				a.theme.Set(opt[0])
-				setupTheme(a.c, opt[0])
-				a.savePrefs()
-			}).Style(smallStyle, s.When(func() bool { return a.theme.Get() == opt[0] }, s.TextColor(blue), s.Background(tint)))
-		}
-	})
-	ui.Box().Style(rule)
-	if supportsPinyin {
-		ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
-		ui.Text("仅本程序，下次启动生效。可减少部分输入法首次加载时的内存占用，仍可用 Win + 空格切换。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+	ui.ScrollView().Style(grow, s.Gap(13), s.Padding(0, 10, 8, 1), s.When(func() bool { return a.c.Size().Get().Height < 740 }, s.Gap(8))).Children(func() {
+		ui.Row().Style(s.Gap(6)).Children(func() {
+			ui.Text("外观").Style(subhead)
+			ui.Spacer()
+			for _, opt := range [][3]string{{"light", "明亮", "sun"}, {"dark", "深色", "moon"}, {"system", "跟随系统", "monitor"}} {
+				action(opt[2], opt[1], ghost, func() {
+					a.theme.Set(opt[0])
+					setupTheme(a.c, opt[0])
+					a.savePrefs()
+				}).Style(smallStyle, s.When(func() bool { return a.theme.Get() == opt[0] }, s.TextColor(blue), s.Background(tint)))
+			}
+		})
 		ui.Box().Style(rule)
-	}
-	ui.Text("联网补全").Style(subhead)
-	ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
-	ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
-	ui.Row().Style(s.Gap(15)).Children(func() {
-		ui.Text("自动应用阈值").Style(label)
-		ui.Spacer()
-		value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
-		ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
-			OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
+		ui.Checkbox(a.reduceMotion, "减少动态效果").OnChange(func() { a.syncMotion(); a.savePrefs() }).Tooltip("关闭时跟随系统动画设置")
+		if supportsPinyin {
+			ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs)
+			ui.Text("仅在 MeikoTag 下次启动时生效。可按 Win + 空格切换输入法。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+			ui.Box().Style(rule)
+		}
+		ui.Text("联网补全").Style(subhead)
+		ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
+		ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
+		ui.Row().Style(s.Gap(15)).Children(func() {
+			ui.Text("自动应用阈值").Style(label)
+			ui.Spacer()
+			value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
+			ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
+				OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
+		})
+		ui.Text("匹配度依据曲名、艺术家、专辑、时长与版本信息计算。仅发起补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
+		ui.Box().Style(rule)
+		ui.Text("文件写入").Style(subhead)
+		ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
+		ui.Text("备份存于歌曲目录的 .meikotag-backups，可在歌曲详情右上角恢复。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
 	})
-	ui.Text("匹配度依据曲名、艺术家、专辑、时长与版本信息计算。仅发起补全时联网，音频和本地路径不会上传。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
-	ui.Box().Style(rule)
-	ui.Text("文件写入").Style(subhead)
-	ui.Checkbox(a.backup, "保存前保留上一版原文件").OnChange(a.savePrefs)
-	ui.Text("备份位于音频同目录的 .meikotag-backups。每首保留一版，恢复入口在歌曲详情右上角。").Style(s.FontSize(13), s.LineHeight(1.5), s.TextColor(muted))
-	ui.Row().Style(s.Gap(10)).Children(func() {
-		ui.Text("meikotag  0.1.0").Style(caption)
+	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {
+		ui.Text(Name + "  " + Version).Style(caption)
 		ui.Spacer()
 		action("", "完成", primary, func() { a.settings.Set(false) })
 	})

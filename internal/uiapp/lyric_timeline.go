@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -14,10 +15,12 @@ import (
 // The ruler is one native surface. The pointer owns a transient preview
 // until release, so a drag is one undo step and cancellation edits nothing.
 type ruler struct {
-	d     *lyricDesk
-	area  ui.Element
-	hover *ui.Signal[bool]
-	grab  *edgeDrag
+	d            *lyricDesk
+	area, cursor ui.Element
+	hover        *ui.Signal[bool]
+	strength     *ui.Animated
+	near         int64
+	grab         *edgeDrag
 }
 type edgeDrag struct {
 	row      int
@@ -130,8 +133,14 @@ func (d *lyricDesk) timeline() {
 		return d.cue(i).Start >= 0 && d.book.EndAt(i) > d.cue(i).Start
 	}, func() {
 		r := &ruler{d: d, hover: ui.NewSignal(false)}
+		r.strength = ui.AnimateTo(func() float32 {
+			if r.hover.Get() {
+				return 1
+			}
+			return 0
+		}, ui.Animation{Duration: 105 * time.Millisecond, Ease: ui.EaseOut})
 		short := func() bool { return d.a.c.Size().Get().Height < 710 }
-		ui.Column().Style(before, s.NoShrink(true), s.Gap(5), s.Padding(9, 0, 12, 0), s.When(short, s.Padding(6, 0, 7, 0))).Children(func() {
+		ui.Column().Style(before, s.NoShrink(true), s.Gap(5), s.Padding(9, 0, 12, 0), s.When(short, s.Padding(6, 0, 7, 0)), s.Enter(s.Y(5)), glide).Children(func() {
 			ui.Show(func() bool { return !short() }, func() {
 				ui.Row().Style(s.Gap(8), s.Height(21)).Children(func() {
 					ui.Text("当前行").Style(caption, s.TextColor(body), s.FontWeight(s.Medium))
@@ -139,7 +148,7 @@ func (d *lyricDesk) timeline() {
 						d.tick.Get()
 						i := d.current.Get()
 						return lyrics.Time(d.cue(i).Start) + "   –   " + lyrics.Time(d.book.EndAt(i))
-					}).Style(caption)
+					}).Style(caption, figures)
 					ui.Spacer()
 					ui.Text("点击定位，拖动分界线调整时间").Style(caption, s.FontSize(12))
 				})
@@ -150,10 +159,22 @@ func (d *lyricDesk) timeline() {
 					r.hover.Set(false)
 				}
 			})
-			ui.Watch(func() [4]int64 {
-				return [4]int64{int64(d.current.Get()), int64(d.tick.Get()), int64(d.word.Get()), d.a.player.ms.Get()}
-			}, func(_, _ [4]int64) { r.area.Repaint() })
+			// Keep text shaping and the time grid out of playback frames.
+			r.area.Children(func() {
+				r.cursor = ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0)).IgnoreInput(true).Draw(r.drawCursor)
+			})
+			ui.Watch(func() [3]int {
+				return [3]int{d.current.Get(), d.tick.Get(), d.word.Get()}
+			}, func(_, _ [3]int) { r.area.Repaint(); r.cursor.Repaint() })
 			ui.Watch(d.mode.Get, func(_, _ string) { r.area.Repaint() })
+			ui.Watch(d.a.player.ms.Get, func(_, _ int64) { r.cursor.Repaint() })
+			ui.Watch(d.a.player.playing.Get, func(_, _ bool) { r.cursor.Repaint() })
+			ui.Watch(r.strength.Get, func(_, _ float32) { r.cursor.Repaint() })
+			ui.Watch(d.current.Get, func(_, _ int) {
+				r.hover.Set(false)
+				r.grab = nil
+				r.near = -1
+			})
 		})
 	})
 }
@@ -167,8 +188,12 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 	row := d.current.Peek()
 	c := d.cue(row)
 	end := d.book.EndAt(row)
+	wasDragging := r.grab != nil
 	h, hit := closestEdge(c, end, axis, ev.X)
 	hit = hit && ev.Y >= 21
+	if hit && r.grab == nil {
+		r.near = h.at
+	}
 	switch ev.Kind {
 	case ui.PointerPress:
 		if hit {
@@ -195,6 +220,7 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 				r.grab = nil
 				r.hover.Set(false)
 				r.area.Repaint()
+				r.cursor.Repaint()
 				return
 			}
 			if math.Abs(float64(ev.X-g.startX)) > 1 || g.moved {
@@ -215,6 +241,8 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 			return
 		}
 		if g.moved && g.at != g.handle.at {
+			r.near = g.at
+			r.hover.Set(ev.Y >= 21 && math.Abs(float64(g.axis.left(g.at)-ev.X)) <= 6.5)
 			d.remember(row, "")
 			d.book.Cues[row] = g.cue
 			d.mark(true, true)
@@ -226,7 +254,10 @@ func (r *ruler) pointer(ev ui.PointerEvent) {
 			d.a.player.seek(g.at)
 		}
 	}
-	r.area.Repaint()
+	if wasDragging || r.grab != nil {
+		r.area.Repaint()
+	}
+	r.cursor.Repaint()
 }
 
 var axisLabel = s.Of(s.FontSize(11), s.NoWrap(true), s.SingleLine(true))
@@ -262,7 +293,17 @@ func (r *ruler) draw(p *ui.Painter, b ui.Rect) {
 	if h < 4 {
 		return
 	}
-	for ms := (x.from + step - 1) / step * step; ms <= x.to; ms += step {
+	for ms := x.from / step * step; ms <= x.to; ms += step {
+		for j := int64(1); j < 5; j++ {
+			at := ms + step*j/5
+			if at >= x.from && at <= x.to {
+				px := b.X + x.left(at)
+				p.Line(px, top-3, px, top, 1, edge)
+			}
+		}
+		if ms < x.from {
+			continue
+		}
 		px := b.X + x.left(ms)
 		label := lyrics.Time(ms)
 		if step >= 1000 && ms%1000 == 0 {
@@ -275,7 +316,6 @@ func (r *ruler) draw(p *ui.Painter, b ui.Rect) {
 		p.Line(px, b.Y+16, px, top, 1, edge)
 	}
 	p.Fill(ui.Rect{X: b.X, Y: top, W: b.W, H: h}, soft, 4)
-	playing := d.a.player.ms.Peek()
 	rect := func(j int, text string, start, end int64) {
 		left := max(float32(0), x.left(start))
 		right := min(b.W, x.left(end))
@@ -305,6 +345,26 @@ func (r *ruler) draw(p *ui.Painter, b ui.Rect) {
 			rect(i, w.Text, w.Start, c.WordEnd(i, finish))
 		}
 	}
+}
+
+func (r *ruler) drawCursor(p *ui.Painter, b ui.Rect) {
+	top, h := b.Y+23, b.H-26
+	if b.W <= 0 || h < 4 {
+		return
+	}
+	x := r.d.axis(b.W)
+	player := r.d.a.player
+	playing := player.ms.Peek()
+	if g := r.grab; g != nil {
+		x = g.axis
+	} else if player.playing.Peek() && player.player != nil && !p.ReduceMotion() && playing >= x.from && playing <= x.to {
+		// Use the audio clock, so a seek, pause or loop cannot leave a
+		// tween playing ahead. Off-screen and paused cursors request nothing.
+		playing = player.player.Position().Milliseconds()
+		if playing >= x.from && playing <= x.to {
+			p.RepaintNext()
+		}
+	}
 	if g := r.grab; g != nil && g.moved {
 		playing = g.at
 		label := p.ShapeText(fmt.Sprintf("%s  %+d ms", lyrics.Time(playing), playing-g.handle.at), axisLabel, 0)
@@ -316,5 +376,23 @@ func (r *ruler) draw(p *ui.Painter, b ui.Rect) {
 		pos := b.X + x.left(playing)
 		p.Line(pos, top-3, pos, b.Y+b.H, 1.5, danger)
 		p.Fill(ui.Rect{X: pos - 3, Y: top - 5, W: 6, H: 6}, danger, 3)
+	}
+	// Keep the exact grab point visible even at a shared word boundary.
+	near, hot := r.near, r.strength.Peek()
+	if r.grab != nil {
+		near, hot = r.grab.at, 1
+	}
+	if hot <= 0 || near < x.from || near > x.to {
+		return
+	}
+	pos := b.X + x.left(near)
+	hw := 1 + 3*hot
+	p.Fill(ui.Rect{X: pos - hw, Y: top - 1, W: 2 * hw, H: h + 2}, cobalt.Alpha(hot), hw)
+	p.Fill(ui.Rect{X: pos - .75, Y: top + h*.31, W: 1.5, H: h * .38}, white.Alpha(hot), .75)
+	if r.grab == nil || !r.grab.moved {
+		label := p.ShapeText(lyrics.Time(near), axisLabel, 0)
+		left := max(b.X, min(pos-label.Width/2-5, b.X+b.W-label.Width-10))
+		p.Fill(ui.Rect{X: left, Y: b.Y, W: label.Width + 10, H: 18}, cobalt.Alpha(hot), 4)
+		p.Text(label, left+5, b.Y+1, white.Alpha(hot))
 	}
 }

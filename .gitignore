@@ -1,6 +1,7 @@
 /build/
 /scratch/
 /meikotag.exe
+/MeikoTag.exe
 /meikotag
 *.log
 *.sqlite*

@@ -80,19 +80,20 @@ type question struct {
 	run                    func()
 }
 type App struct {
-	db         *library.Store
-	ctx        context.Context
-	close      context.CancelFunc
-	win        *mygo.Window
-	c          *ui.Context
-	args       []string
-	online     *match.Client
-	player     *playback
-	thumbs     *artCache
-	prefSeq    atomic.Uint64
-	prefLock   sync.Mutex
-	prefWrites sync.WaitGroup
-	loadSlots  chan struct{}
+	db           *library.Store
+	ctx          context.Context
+	close        context.CancelFunc
+	win          *mygo.Window
+	c            *ui.Context
+	args         []string
+	online       *match.Client
+	player       *playback
+	thumbs       *artCache
+	prefSeq      atomic.Uint64
+	prefLock     sync.Mutex
+	prefWrites   sync.WaitGroup
+	reduceMotion *ui.Signal[bool]
+	loadSlots    chan struct{}
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -149,8 +150,9 @@ func New(db *library.Store, args []string) *App {
 		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
 		pages: make(map[int64]*page), epoch: ui.NewSignal(0), checked: newSelection(), dirty: ui.NewSet[int64](), drafts: map[int64]draft{}, selectAll: b(false),
 		theme: str(first(db.Preference("theme"), "light")), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
-		pinyin:    b(db.Preference("preferPinyin") == "true"),
-		threshold: ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
+		pinyin:       b(db.Preference("preferPinyin") == "true"),
+		reduceMotion: b(db.Preference("reduceMotion") == "true"),
+		threshold:    ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
 		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
 	}
 	return a
@@ -205,6 +207,7 @@ func (a *App) ask(title, detail, confirm string, fn func()) {
 
 func (a *App) connect() {
 	a.c = ui.Current()
+	a.syncMotion()
 	setupTheme(a.c, a.theme.Peek())
 	a.player = newPlayback(a)
 	a.thumbs = newArtCache(a)
