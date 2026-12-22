@@ -153,7 +153,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			if !a.canWrite() {
 				return
 			}
-			work := job{batchPanel: *p, parallel: a.parallel.Peek(), force: !skipDone.Peek(), threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
+			work := job{batchPanel: *p, parallel: a.parallel.Peek(), force: !skipDone.Peek(), threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}}
 			work.scope = scope.Peek()
 			work.source = source.Peek()
 			for k, v := range fields {
@@ -173,6 +173,10 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
 	pending, ok := j.pending[t.ID]
+	if !ok && j.item.HasDraft {
+		pending = draft{onDisk: true}
+		ok = true
+	}
 	if !j.drafts && ok {
 		return "已有未保存的草稿", false, nil
 	}
@@ -209,6 +213,8 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	}
 	var patch media.Patch
 	note := ""
+	profile := j.profile()
+	partial := ""
 	switch {
 	case j.drafts:
 		if pending.onDisk {
@@ -246,13 +252,10 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		if len(result.List) == 0 && len(result.Problems) > 0 {
 			return "", false, errors.New(strings.Join(result.Problems, " / "))
 		}
-		if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) && !(j.emptyOnly && r.HasCover) {
-			select {
-			case j.art <- struct{}{}:
-				defer func() { <-j.art }()
-			case <-ctx.Done():
-				return "", false, ctx.Err()
-			}
+		if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) {
+			var release func()
+			ctx, release = match.WithArtLimit(ctx, j.art)
+			defer release()
 		}
 		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
 		if reason != "" {
@@ -267,6 +270,10 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 		patch = d.ForTrack(j.scope, r, j.emptyOnly)
 		note = d.SourceLabel() + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		partial = d.Missing(j.scope, r, j.emptyOnly)
+		if partial != "" {
+			profile = ""
+		}
 		if len(d.Problems) > 0 {
 			note += " · " + strings.Join(d.Problems, " / ")
 			if patch.Empty() {
@@ -283,7 +290,10 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 	}
 	if patch.Empty() {
-		return "无可写差异 " + note, false, a.db.MarkFilled(ctx, r, j.profile())
+		if partial != "" {
+			return note, false, fmt.Errorf("缺少%s，可重试", partial)
+		}
+		return "无可写差异 " + note, false, a.db.MarkFilled(ctx, r, profile)
 	}
 	if err = a.db.CheckEcho(ctx, t.ID, t.Path); err != nil {
 		return note, false, err
@@ -292,8 +302,11 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if err != nil {
 		return note, false, err
 	}
-	if err = a.db.RecordFill(after, rec, j.profile()); err != nil {
+	if err = a.db.RecordFill(after, rec, profile); err != nil {
 		return note, true, fmt.Errorf("写入成功，但索引更新失败 · %w", err)
+	}
+	if partial != "" {
+		return note, true, fmt.Errorf("已写入可用内容，缺少%s，可重试", partial)
 	}
 	return note, true, nil
 }

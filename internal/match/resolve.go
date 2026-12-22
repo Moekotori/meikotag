@@ -56,24 +56,10 @@ func (c *Client) netease(ctx context.Context, q Query) ([]Candidate, error) {
 	return out, nil
 }
 func (c *Client) detail(ctx context.Context, cand *Candidate) error {
-	var data struct {
-		Songs []struct {
-			No    int
-			Disc  string
-			Album struct {
-				PicURL, Company string
-				Artist          struct{ Name string }
-			}
-		}
-	}
-	path := queryURL("https://music.163.com/api/song/detail/", map[string]string{"id": cand.ID, "ids": "[" + cand.ID + "]"})
-	if e := c.json(ctx, path, &data); e != nil {
+	song, e := c.songDetail(ctx, cand.ID)
+	if e != nil {
 		return e
 	}
-	if len(data.Songs) == 0 {
-		return errors.New("没有专辑信息")
-	}
-	song := data.Songs[0]
 	cand.ArtURL = strings.Replace(song.Album.PicURL, "http://", "https://", 1)
 	set(cand.Tags, "ALBUMARTIST", song.Album.Artist.Name)
 	set(cand.Tags, "LABEL", song.Album.Company)
@@ -103,10 +89,11 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
-	Candidate             Candidate
-	Cover                 []byte
-	Problems              []string
-	LyricsFrom, CoverFrom string
+	Candidate                                 Candidate
+	Cover                                     []byte
+	Problems                                  []string
+	LyricsFrom, CoverFrom                     string
+	detailProblem, lyricProblem, coverProblem string
 }
 
 // Resolve only the scope that the user requested. No artwork is downloaded
@@ -117,31 +104,50 @@ func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Reso
 func (c *Client) resolve(ctx context.Context, cand Candidate, scope string, haveLyrics, haveCover bool) Resolved {
 	cand.Tags = cand.Tags.Copy()
 	r := Resolved{}
+	type lyricReply struct {
+		cand Candidate
+		err  error
+	}
+	var lyrics chan lyricReply
 	if cand.Source == NetEase {
+		if !haveLyrics && (scope == OnlyLyrics || scope == All) {
+			lyrics = make(chan lyricReply, 1)
+			go func(id string) {
+				v := Candidate{ID: id}
+				err := c.lyric(ctx, &v)
+				lyrics <- lyricReply{v, err}
+			}(cand.ID)
+		}
 		if scope != OnlyLyrics {
 			if e := c.detail(ctx, &cand); e != nil {
-				r.Problems = append(r.Problems, e.Error())
-			}
-		}
-		if !haveLyrics && (scope == OnlyLyrics || scope == All) {
-			if e := c.lyric(ctx, &cand); e != nil {
-				r.Problems = append(r.Problems, e.Error())
+				r.detailProblem = "标签详情 · " + e.Error()
+				r.Problems = append(r.Problems, r.detailProblem)
 			}
 		}
 	}
 	if !haveCover && (scope == OnlyCover || scope == All) {
 		if cand.ArtURL != "" {
-			b, e := c.get(ctx, cand.ArtURL, media.MaxCover)
+			b, e := c.fetchArt(ctx, cand.ArtURL)
 			if e == nil {
 				_, e = media.CheckCover(b)
 			}
 			if e != nil {
-				r.Problems = append(r.Problems, "封面 · "+e.Error())
+				r.coverProblem = "封面 · " + e.Error()
+				r.Problems = append(r.Problems, r.coverProblem)
 			} else {
 				r.Cover = b
 			}
 		} else if scope == OnlyCover {
 			r.Problems = append(r.Problems, "此来源没有封面")
+		}
+	}
+	if lyrics != nil {
+		v := <-lyrics
+		if v.err != nil {
+			r.lyricProblem = "歌词 · " + v.err.Error()
+			r.Problems = append(r.Problems, r.lyricProblem)
+		} else {
+			cand.Lyrics, cand.Translation, cand.Romanization, cand.WordLyrics = v.cand.Lyrics, v.cand.Translation, v.cand.Romanization, v.cand.WordLyrics
 		}
 	}
 	if scope == OnlyLyrics && cand.Lyrics == "" && len(r.Problems) == 0 {
@@ -203,4 +209,32 @@ func (r Resolved) ForTrack(scope string, local media.Record, emptyOnly bool) med
 		p.Cover = nil
 	}
 	return p
+}
+
+type artKey struct{}
+type artPermit struct {
+	pool chan struct{}
+	held bool
+}
+
+// Keep at most two potentially large images resident through the file
+// write. Waiting for a lyric or a detail response uses no image slot.
+func WithArtLimit(ctx context.Context, pool chan struct{}) (context.Context, func()) {
+	p := &artPermit{pool: pool}
+	return context.WithValue(ctx, artKey{}, p), func() {
+		if p.held {
+			<-p.pool
+		}
+	}
+}
+func (c *Client) fetchArt(ctx context.Context, path string) ([]byte, error) {
+	if p, ok := ctx.Value(artKey{}).(*artPermit); ok && !p.held {
+		select {
+		case p.pool <- struct{}{}:
+			p.held = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return c.get(ctx, path, media.MaxCover)
 }

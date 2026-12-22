@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS completions(
 
 type WorkItem struct {
 	Seq, ID         int64
+	HasDraft        bool
 	Revision, Token string
 	Size, Modified  int64
 }
@@ -121,7 +122,7 @@ func (s *Store) PrepareBatch(ctx context.Context, n int, ids iter.Seq[int64], op
 // WorkPage uses a seek cursor. Results may arrive in any order, so a page
 // number or a single "last completed ID" is not a safe resume marker.
 func (s *Store) WorkPage(ctx context.Context, started, after int64, state int, profile string) ([]WorkItem, error) {
-	const q = `SELECT j.seq,coalesce(j.track_id,0),coalesce(c.revision,''),coalesce(c.token,''),coalesce(c.size,0),coalesce(c.modified,0)
+	const q = `SELECT j.seq,coalesce(j.track_id,0),coalesce(c.revision,''),coalesce(c.token,''),coalesce(c.size,0),coalesce(c.modified,0), EXISTS(SELECT 1 FROM drafts d WHERE d.track_id=j.track_id)
  FROM job_items j LEFT JOIN completions c ON c.track_id=j.track_id AND c.profile=?
  WHERE j.state=? AND j.seq>? AND (SELECT started FROM last_job WHERE single=1)=? ORDER BY j.seq LIMIT 128`
 	rows, err := s.db.QueryContext(ctx, q, profile, state, after, started)
@@ -132,7 +133,7 @@ func (s *Store) WorkPage(ctx context.Context, started, after int64, state int, p
 	var out []WorkItem
 	for rows.Next() {
 		var w WorkItem
-		if err = rows.Scan(&w.Seq, &w.ID, &w.Revision, &w.Token, &w.Size, &w.Modified); err != nil {
+		if err = rows.Scan(&w.Seq, &w.ID, &w.Revision, &w.Token, &w.Size, &w.Modified, &w.HasDraft); err != nil {
 			return nil, err
 		}
 		out = append(out, w)

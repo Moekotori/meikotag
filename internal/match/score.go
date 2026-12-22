@@ -26,6 +26,7 @@ type Candidate struct {
 	ArtURL                                        string
 	Lyrics, Translation, Romanization, WordLyrics string
 	Score                                         Evidence
+	deferred                                      *Query
 }
 type Evidence struct {
 	Total, Title, Artist, Album, Duration int

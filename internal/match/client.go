@@ -105,6 +105,12 @@ func (c *Client) wait(ctx context.Context, host string) error {
 	}
 }
 func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, error) {
+	return c.fetchPaced(ctx, path, limit, "")
+}
+
+// reservedHost is only set after the detail queue acquires that host's
+// normal time slot. A redirect or URL with a different host cannot use it.
+func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reservedHost string) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if e != nil {
 		return nil, e
@@ -112,8 +118,10 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, e
 	if req.URL.Scheme != "https" || !allowed(req.URL.Hostname()) {
 		return nil, errors.New("无效的数据地址")
 	}
-	if e = c.wait(ctx, req.URL.Hostname()); e != nil {
-		return nil, e
+	if req.URL.Hostname() != reservedHost {
+		if e = c.wait(ctx, req.URL.Hostname()); e != nil {
+			return nil, e
+		}
 	}
 	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
 	if req.URL.Host == "music.163.com" {
@@ -128,7 +136,11 @@ func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, e
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
-		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+		delay := res.Header.Get("Retry-After")
+		seconds, _ := strconv.Atoi(delay)
+		if deadline, err := http.ParseTime(delay); err == nil {
+			seconds = int(time.Until(deadline).Seconds()) + 1
+		}
 		if seconds <= 0 {
 			seconds = 3
 		}

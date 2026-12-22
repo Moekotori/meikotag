@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"meikotag/internal/library"
+	"meikotag/internal/match"
 	"meikotag/internal/media"
 )
 
@@ -92,15 +93,8 @@ func (a *App) runJob(work job) {
 	a.writing.Set(true)
 	a.status.Set("正在准备批量任务…")
 	a.player.reset()
-	work.pending = make(map[int64]draft, len(a.drafts))
-	for id, d := range a.drafts {
-		if work.drafts {
-			d.patch.Tags = d.patch.Tags.Copy()
-			work.pending[id] = d
-		} else {
-			work.pending[id] = draft{}
-		}
-	}
+	// The journal is flushed before the worker starts. Only load drafts
+	// belonging to the current page from SQLite, never clone the library.
 	go func() {
 		defer cancel()
 		var saved []int64
@@ -163,6 +157,9 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 		state = library.Failed
 	}
 	workers := min(j.concurrency(), max(1, b.Total))
+	if workers > 1 && j.source == webSource {
+		ctx = match.BatchContext(ctx)
+	}
 	j.reads = make(chan struct{}, 2)
 	j.art = make(chan struct{}, 2)
 	tasks := make(chan task, workers)
