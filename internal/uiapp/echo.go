@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,15 +31,23 @@ func (a *App) echoPicker(panel ui.Element) {
 	errText := ui.NewSignal("")
 	ctx, cancel := context.WithCancel(a.ctx)
 	ui.OnCleanup(cancel)
+	lastPath := a.choices.EchoPath
 	go func() {
 		found := echo.Discover()
+		previous := slices.IndexFunc(found, func(s echo.Source) bool { return strings.EqualFold(s.Path, lastPath) })
+		if previous < 0 && filepath.IsAbs(lastPath) {
+			if file, err := os.Stat(lastPath); err == nil && file.Mode().IsRegular() {
+				previous = len(found)
+				found = append(found, echo.Source{Path: lastPath, Name: filepath.Base(filepath.Dir(lastPath)) + " / " + filepath.Base(lastPath)})
+			}
+		}
 		a.c.Post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			sources.Set(found)
 			if current.Peek().Path == "" && len(found) > 0 {
-				current.Set(found[0])
+				current.Set(found[max(0, previous)])
 			}
 		})
 	}()
@@ -73,10 +82,26 @@ func (a *App) echoPicker(panel ui.Element) {
 				}
 				rangeList.Set(choices)
 				if len(choices) > 0 {
-					selected.Set(scopeID(choices[0]))
+					id := scopeID(choices[0])
+					if len(ids) == 0 && strings.EqualFold(src.Path, a.choices.EchoPath) {
+						if _, ok := names[a.choices.EchoScope]; ok {
+							id = a.choices.EchoScope
+						}
+					}
+					selected.Set(id)
 				}
 			})
 		}()
+	})
+	ui.Watch(selected.Get, func(id, _ string) {
+		if id == "" || len(ids) > 0 {
+			return
+		}
+		path := current.Peek().Path
+		if path != a.choices.EchoPath || id != a.choices.EchoScope {
+			a.choices.EchoPath, a.choices.EchoScope = path, id
+			a.savePrefsSoon()
+		}
 	})
 	ui.Row().Style(s.Gap(12)).Children(func() {
 		ui.Text("曲库").Style(label, s.Width(52))
@@ -189,7 +214,7 @@ func (a *App) importEcho(src echo.Source, scope echo.Scope) {
 				}
 				return
 			}
-			a.c.AddToast(ui.Toast{Title: "已导入 ECHO · " + count(stats.Local) + " 条本地记录", Description: fmt.Sprintf("跳过 %d 条远程、%d 条 CUE、%d 条隐藏或缺失、%d 条其他记录", stats.Remote, stats.Cue, stats.Hidden, stats.Unsupported), Timeout: 7 * time.Second})
+			a.c.AddToast(ui.Toast{Title: "已导入 ECHO · " + count(stats.Local) + " 条本地记录", Description: fmt.Sprintf("跳过 %d 条音游、%d 条远程、%d 条 CUE、%d 条隐藏或缺失、%d 条其他记录", stats.Game, stats.Remote, stats.Cue, stats.Hidden, stats.Unsupported), Timeout: 7 * time.Second})
 		})
 	}()
 }
@@ -255,18 +280,8 @@ func (a *App) echoDetail(e *editor) {
 				})
 			}
 			action("tags", "仅填入空标签", gentle, func() {
-				patch := media.Patch{Tags: media.Tags{}}
-				for k, v := range d.Tags {
-					if len(e.values(k)) == 0 {
-						patch.Tags[k] = v
-					}
-				}
-				if patch.Empty() {
-					a.c.Toast("没有可补全的空标签")
-					return
-				}
-				a.apply(e, (echo.TableRow{Tags: patch.Tags}).Patch(e.track()))
-			})
+				a.fillEchoTags(e, d.Tags)
+			}).Disabled(d.Game != "")
 			if len(d.Lyrics) > 0 {
 				if d.Document != "" {
 					action("file-text", "载入完整 ECHO 歌词文档", button, func() {
@@ -293,4 +308,31 @@ func (a *App) echoDetail(e *editor) {
 			}
 		}
 	})
+}
+
+func (a *App) fillEchoTags(e *editor, tags media.Tags) {
+	track := e.record.Summary
+	go func() {
+		err := a.db.CheckCompletion(a.ctx, track, nil)
+		a.c.Post(func() {
+			if a.current.Peek() != e || a.writing.Peek() {
+				return
+			}
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			empty := media.Tags{}
+			for k, v := range tags {
+				if len(e.values(k)) == 0 {
+					empty[k] = v
+				}
+			}
+			if len(empty) == 0 {
+				a.c.Toast("没有可补全的空标签")
+				return
+			}
+			a.apply(e, (echo.TableRow{Tags: empty}).Patch(e.track()))
+		})
+	}()
 }

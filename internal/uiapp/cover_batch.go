@@ -129,6 +129,7 @@ func (a *App) singleArt(e *editor) {
 type artExample struct {
 	before, after     *ui.Bitmap
 	from, to, problem string
+	delta             string
 }
 
 func containedImage(b *ui.Bitmap, side float32) {
@@ -142,7 +143,7 @@ func containedImage(b *ui.Bitmap, side float32) {
 }
 
 func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
-	initial := artworkSettings{adjust: artwork.Adjustments{Longest: 1200, Quality: 90}, smaller: true}
+	initial := artworkSettings{adjust: a.choices.Adjust, smaller: a.choices.Smaller, empty: a.choices.MissingArt}
 	if req.art != nil {
 		initial = *req.art
 	}
@@ -205,7 +206,9 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 			size = -1
 		}
 		q, err := strconv.Atoi(strings.TrimSpace(quality.Get()))
-		if err != nil || q == 0 {
+		if format.Get() != "jpeg" {
+			q = 90
+		} else if err != nil || q == 0 {
 			q = -1
 		}
 		return artworkSettings{adjust: artwork.Adjustments{Longest: size, Quality: q, Format: format.Get(), Square: square.Get()}, input: input.Get(), empty: empty.Get(), smaller: smaller.Get()}
@@ -222,6 +225,12 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 		}
 		return sampleInput{settings, src}
 	}, func(state, _ sampleInput) {
+		o := state.adjust
+		c := &a.choices
+		if o.Longest >= 0 && o.Longest <= 4096 && o.Quality >= 1 && o.Quality <= 100 && (o != c.Adjust || state.empty != c.MissingArt || state.smaller != c.Smaller) {
+			c.Adjust, c.MissingArt, c.Smaller = o, state.empty, state.smaller
+			a.savePrefsSoon()
+		}
 		sub, stop := context.WithCancel(ctx)
 		ui.OnCleanup(stop)
 		if state.image == nil {
@@ -251,8 +260,16 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 				}
 				v.from = coverDescription(raw, true)
 				v.to = coverDescription(out, true)
+				switch {
+				case len(out) < len(raw):
+					v.delta = fmt.Sprintf("减小 %.0f%%", 100*float64(len(raw)-len(out))/float64(len(raw)))
+				case len(out) > len(raw):
+					v.delta = fmt.Sprintf("增大 %.0f%%", 100*float64(len(out)-len(raw))/float64(len(raw)))
+				default:
+					v.delta = "体积不变"
+				}
 				if state.input == nil && state.smaller && len(out) >= len(raw) {
-					v.to += " · 保留原图"
+					v.delta = "保留原图"
 				}
 			}
 			if sub.Err() == nil {
@@ -265,33 +282,49 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 		}()
 	})
 	close := func() { a.work.dialog.Set(nil) }
-	panel.Style(s.Width(708), s.MaxWidth(s.Percent(94)), s.MaxHeight(s.Percent(93)), s.Padding(22), s.Gap(13), s.Radius(13), enter)
-	dialogTitle("image", artworkMode+"  ·  "+count(len(req.ids))+" 首", close)
+	panel.Style(s.Width(744), s.MaxWidth(s.Percent(94)), s.MaxHeight(s.Percent(93)), s.Padding(22), s.Gap(12), s.Radius(13), enter)
+	heading := artworkMode + "  ·  " + count(len(req.ids)) + " 首"
+	sourceTitle, pickTitle := "逐首调整原图", "选择共用图片"
+	if len(req.ids) == 1 {
+		heading = "调整封面"
+		sourceTitle, pickTitle = "当前主图", "选择图片"
+	}
+	dialogTitle("image", heading, close)
+	useFile := func(path string) {
+		if path == "" || pending.Peek() {
+			return
+		}
+		pending.Set(true)
+		go func() {
+			raw, err := media.LoadCover(path)
+			a.c.Post(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				pending.Set(false)
+				if err != nil {
+					a.notice(err)
+					return
+				}
+				input.Set(&artInput{filepath.Base(path), raw})
+				edge.Set("0")
+				format.Set("")
+				square.Set(false)
+			})
+		}()
+	}
+	a.work.dropArt = func(paths []string) {
+		if len(paths) != 1 {
+			a.c.Toast("请拖入一张共用图片，多张图片请用「管理多图」")
+			return
+		}
+		useFile(paths[0])
+	}
+	ui.OnCleanup(func() { a.work.dropArt = nil })
 	ui.Row().Style(s.Gap(8)).Children(func() {
-		action("", "逐首调整原图", ghost, func() { input.Set(nil) }).Style(smallStyle, s.When(func() bool { return input.Get() == nil }, s.TextColor(blue), s.Background(tint)))
-		action("folder-open", "选择共用图片", button, func() {
-			path := a.chooseFile("为选区选择封面", []string{"jpg", "jpeg", "png", "webp", "gif"})
-			if path == "" {
-				return
-			}
-			pending.Set(true)
-			go func() {
-				raw, err := media.LoadCover(path)
-				a.c.Post(func() {
-					if ctx.Err() != nil {
-						return
-					}
-					pending.Set(false)
-					if err != nil {
-						a.notice(err)
-						return
-					}
-					input.Set(&artInput{filepath.Base(path), raw})
-					edge.Set("0")
-					format.Set("")
-					square.Set(false)
-				})
-			}()
+		action("", sourceTitle, ghost, func() { input.Set(nil) }).Style(smallStyle, s.When(func() bool { return input.Get() == nil }, s.TextColor(blue), s.Background(tint)))
+		action("folder-open", pickTitle, button, func() {
+			useFile(a.chooseFile("选择封面", []string{"jpg", "jpeg", "png", "webp", "gif"}))
 		}).Style(smallStyle).Disabled(pending.Get)
 		if cur != nil && len(cur.art()) > 0 && len(req.ids) > 1 {
 			action("", "使用当前歌曲封面", button, func() {
@@ -305,7 +338,10 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 		ui.Show(func() bool { return input.Get() != nil }, func() { ui.Checkbox(empty, "只补缺图") }, func() { ui.Checkbox(smaller, "仅在体积减小时替换") })
 	})
 	ui.DynamicOn(input.Get, func(src *artInput) {
-		line := "逐首读取内嵌主图，忽略缺图曲目。下方仅展示一个样例。"
+		line := "只处理已有主图。可拖入一张图片供选区共用。"
+		if len(req.ids) == 1 {
+			line = "调整后只替换主图，保留其他内嵌图片。也可以拖入新图。"
+		}
 		if src != nil {
 			line = "共用图片    " + src.name
 		}
@@ -322,25 +358,38 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 			return strings.ToUpper(v)
 		}).Style(s.Width(122)).Label("封面输出格式")
 		ui.Text("JPEG 品质").Style(label)
-		ui.TextInput(quality).Label("JPEG 品质").Style(fieldStyle, s.Width(66)).Disabled(func() bool { return format.Get() == "png" })
+		ui.TextInput(quality).Label("JPEG 品质").Style(fieldStyle, s.Width(66)).Disabled(func() bool { return format.Get() != "jpeg" }).Tooltip("选择 JPEG 输出后可调整品质，1–100")
 		ui.Spacer()
 		ui.Checkbox(square, "居中裁方")
 	})
-	ui.Text("最长边为 0 时不缩放。转 JPEG 时透明处填白，动态图转码仅取首帧。").Style(caption)
+	ui.Row().Style(s.Gap(4)).Children(func() {
+		for _, size := range []string{"0", "600", "1200", "2000"} {
+			label := size
+			if size == "0" {
+				label = "原尺寸"
+			}
+			action("", label, ghost, func() { edge.Set(size) }).Style(smallStyle, s.Height(26), s.When(func() bool { return edge.Get() == size }, s.Background(tint), s.TextColor(blue)))
+		}
+		ui.Spacer()
+		ui.Text("不放大。JPEG 以白色填充透明区域，动图转码取首帧。").Style(caption)
+	})
 	ui.DynamicOn(example.Get, func(v *artExample) {
-		ui.Row().Style(s.Height(206), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Gap(30), s.Padding(8, 0), border, s.Radius(9)).Children(func() {
+		ui.Row().Style(s.Height(203), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Gap(12), s.Padding(8, 0), border, s.Radius(9)).Children(func() {
 			if v.problem != "" {
 				ui.Text(v.problem).Style(label, s.MaxLines(2))
 				return
 			}
 			show := func(b *ui.Bitmap, label string) {
-				ui.Column().Style(s.Gap(7), s.Align(s.Center), s.Width(240)).Children(func() {
+				ui.Column().Style(s.Gap(9), s.Align(s.Center), s.Width(266)).Children(func() {
 					containedImage(b, 140)
-					ui.Text(label).Style(caption, figures, s.MaxLines(2))
+					ui.Text(label).Style(caption, figures).Tooltip(label)
 				})
 			}
 			show(v.before, v.from)
-			icon("arrow-right", 20).Style(s.TextColor(blue))
+			ui.Column().Style(s.Align(s.Center), s.Gap(7)).Children(func() {
+				icon("arrow-right", 20).Style(s.TextColor(blue))
+				tag(v.delta, blue, tint)
+			})
 			show(v.after, v.to)
 		})
 	})

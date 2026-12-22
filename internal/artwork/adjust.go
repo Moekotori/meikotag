@@ -92,15 +92,25 @@ func Adjust(ctx context.Context, data []byte, o Adjustments, limit int) ([]byte,
 		box.Max = box.Min.Add(image.Pt(side, side))
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	op := draw.Src
-	if format == "jpeg" && kind != "jpeg" {
-		draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
-		op = draw.Over
-	}
-	if box.Dx() == w && box.Dy() == h {
-		draw.Draw(dst, dst.Bounds(), src, box.Min, op)
+	white := format == "jpeg" && kind != "jpeg"
+	resize := box.Dx() != w || box.Dy() != h
+	// x/image's kernel scratch is 32 bytes per output column per input
+	// row. Switch to scanlines before that buffer would exceed 32 MiB.
+	if resize && w*box.Dy() > 1<<20 {
+		if err = scaleArea(ctx, dst, src, box, white); err != nil {
+			return nil, err
+		}
 	} else {
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, box, op, nil)
+		op := draw.Src
+		if white {
+			draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+			op = draw.Over
+		}
+		if resize {
+			draw.CatmullRom.Scale(dst, dst.Bounds(), src, box, op, nil)
+		} else {
+			draw.Draw(dst, dst.Bounds(), src, box.Min, op)
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err

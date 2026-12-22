@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	Project = "https://github.com/Moekotori/meikotag"
-	Releases = Project + "/releases"
-	latest = "https://api.github.com/repos/Moekotori/meikotag/releases/latest"
-	assetName = "MeikoTag-windows-x64.zip"
+	Project    = "https://github.com/Moekotori/meikotag"
+	Releases   = Project + "/releases"
+	latest     = "https://api.github.com/repos/Moekotori/meikotag/releases/latest"
+	assetName  = "MeikoTag-windows-x64.zip"
 	maxArchive = 128 << 20
 )
 
@@ -28,8 +28,8 @@ var ErrNoRelease = errors.New("GitHub 暂无正式版")
 
 type Release struct {
 	Version string
-	size int64
-	digest [sha256.Size]byte
+	size    int64
+	digest  [sha256.Size]byte
 }
 
 func (r Release) Page() string { return Releases + "/tag/v" + r.Version }
@@ -53,21 +53,29 @@ func newer(tag, current string) bool {
 
 func get(ctx context.Context, url string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("User-Agent", "MeikoTag-Updater")
 	client := http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		host := req.URL.Hostname()
-		if len(via) >= 5 || req.URL.Scheme != "https" || (host != "github.com" && !strings.HasSuffix(host, ".githubusercontent.com")) {
+		sameOrigin := strings.EqualFold(req.URL.Host, via[0].URL.Host)
+		githubAsset := url != latest && (host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com"))
+		if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil || (!sameOrigin && !githubAsset) {
 			return errors.New("更新地址无效")
 		}
 		return nil
 	}}
 	resp, err := client.Do(req)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		if url == latest && resp.StatusCode == http.StatusNotFound { return nil, ErrNoRelease }
-		return nil, fmt.Errorf("GitHub 返回 HTTP %d", resp.StatusCode)
+		if url == latest && resp.StatusCode == http.StatusNotFound {
+			return nil, ErrNoRelease
+		}
+		return nil, fmt.Errorf("%s 返回 HTTP %d", req.URL.Hostname(), resp.StatusCode)
 	}
 	return resp.Body, nil
 }
@@ -76,18 +84,20 @@ func Check(ctx context.Context, current string) (*Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	body, err := get(ctx, latest)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer body.Close()
 	return parseRelease(body, current)
 }
 
 func parseRelease(body io.Reader, current string) (*Release, error) {
 	var info struct {
-		Tag string `json:"tag_name"`
+		Tag               string `json:"tag_name"`
 		Draft, Prerelease bool
-		Assets []struct {
+		Assets            []struct {
 			Name, Digest string
-			Size int64
+			Size         int64
 		}
 	}
 	const limit = 1 << 20
@@ -99,7 +109,9 @@ func parseRelease(body io.Reader, current string) (*Release, error) {
 		return nil, nil
 	}
 	for _, asset := range info.Assets {
-		if asset.Name != assetName { continue }
+		if asset.Name != assetName {
+			continue
+		}
 		digest, ok := strings.CutPrefix(asset.Digest, "sha256:")
 		sum, err := hex.DecodeString(digest)
 		if !ok || err != nil || len(sum) != sha256.Size || asset.Size <= 0 || asset.Size > maxArchive {

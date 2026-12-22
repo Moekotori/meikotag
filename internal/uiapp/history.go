@@ -190,13 +190,18 @@ func (a *App) set(e *editor, k string, values []string) {
 	a.publishEditor(e, k)
 }
 func (e *editor) changeArtwork(add media.Patch) {
-	if add.Pictures==nil&&e.patch.Pictures!=nil{
-		add=e.patch.Pictures.ReplaceMain(add.Cover).Patch()
+	if add.Pictures == nil && e.patch.Pictures != nil {
+		add = e.patch.Pictures.ReplaceMain(add.Cover).Patch()
 	}
-	e.patch.Pictures=add.Pictures
-	e.patch.ChangeCover=add.Pictures!=nil||!bytes.Equal(add.Cover,e.record.Cover)||len(add.Cover)==0&&e.record.HasCover
-	e.patch.Cover=nil
-	if e.patch.ChangeCover{e.patch.Cover=add.Cover}
+	if len(add.Pictures) == 0 && !e.record.HasCover {
+		add.Pictures = nil
+	}
+	e.patch.Pictures = add.Pictures
+	e.patch.ChangeCover = add.Pictures != nil || !bytes.Equal(add.Cover, e.record.Cover) || len(add.Cover) == 0 && e.record.HasCover
+	e.patch.Cover = nil
+	if e.patch.ChangeCover {
+		e.patch.Cover = add.Cover
+	}
 }
 func patchOn(r media.Record, existing, add media.Patch) draft {
 	e := editor{record: r, patch: existing}

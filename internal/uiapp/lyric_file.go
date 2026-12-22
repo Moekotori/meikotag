@@ -199,7 +199,7 @@ func (d *lyricDesk) sourceDialog(panel ui.Element) {
 	ui.Row().Style(s.NoShrink(true), s.Gap(9)).Children(func() {
 		ui.Text(func() string {
 			v := value.Get()
-			return fmt.Sprintf("%s  ·  %d 行", lyrics.Detect(v), strings.Count(v, "\n")+1)
+			return fmt.Sprintf("%s  ·  %d 行", d.a.formatName(lyrics.Detect(v)), strings.Count(v, "\n")+1)
 		}).Style(caption, grow)
 		action("", "另存源文…", ghost, func() {
 			ext := "txt"

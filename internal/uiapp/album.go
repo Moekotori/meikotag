@@ -15,12 +15,12 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 	ctx, cancel := context.WithCancel(a.ctx)
 	ui.OnCleanup(cancel)
 	term := ui.NewSignal(a.albumTerm(w.ids))
-	source, country := ui.NewSignal(match.ITunes), ui.NewSignal("JP")
+	source, country := choice(a, &a.choices.AlbumSource), choice(a, &a.choices.Region)
 	records := ui.NewSignalFunc([]match.Album(nil), nil)
 	selected := ui.NewSignal(-1)
 	info := ui.NewSignal("输入专辑名、艺术家或社团，搜索时发送关键词和所选地区。")
 	cover := ui.NewSignal[*ui.Bitmap](nil)
-	withArt := ui.NewSignal(false)
+	withArt := choice(a, &a.choices.AlbumArt)
 	busy := ui.NewSignal(false)
 	var pic []byte
 	var abort context.CancelFunc
@@ -31,7 +31,6 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 		selected.Set(-1)
 		records.Set(nil)
 		cover.Set(nil)
-		withArt.Set(false)
 		pic = nil
 		info.Set("选择来源和发行地区后搜索。")
 	}
@@ -69,7 +68,6 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 		selected.Set(i)
 		pic = nil
 		cover.Set(nil)
-		withArt.Set(false)
 		artCtx, stop := context.WithCancel(ctx)
 		abort = stop
 		info.Set("正在获取封面…")
@@ -154,7 +152,7 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 			busy.Set(true)
 			info.Set("正在获取完整曲目表…")
 			o := planOptions{mode: albumMode, ids: w.ids, empty: empty.Peek()}
-			if withArt.Peek() {
+			if withArt.Peek() && cover.Peek() != nil {
 				o.cover = pic
 			}
 			go func() {

@@ -66,7 +66,7 @@ func readCompanions(ctx context.Context, files []string, forced, charset string,
 		}
 		kind := lyrics.Detect(doc.Text)
 		if desk != nil {
-			desk.files = append(desk.files, lyricName(key)+"   ·   "+filepath.Base(path)+"   ·   "+kind)
+			desk.files = append(desk.files, lyricName(key)+"   ·   "+filepath.Base(path)+"   ·   "+neutralFormat(kind))
 		}
 		if key == lyrics.Main && kind == lyrics.EchoJSON && (desk == nil || len(files) > 1) {
 			key = "LYRICS:ECHO"
@@ -82,7 +82,7 @@ func readCompanions(ctx context.Context, files []string, forced, charset string,
 	}
 	for k, v := range echoTracks {
 		if len(tags[k]) > 0 && !lyrics.SameTrack(k, tags.First(k), v[0]) {
-			return nil, fmt.Errorf("ECHO 文档和同名文件中的%s不一致，请单独选择", lyricName(k))
+			return nil, fmt.Errorf("多轨文档和同名文件中的%s不一致，请单独选择", lyricName(k))
 		}
 		if desk != nil {
 			delete(tags, k)
@@ -93,7 +93,7 @@ func readCompanions(ctx context.Context, files []string, forced, charset string,
 	if desk != nil {
 		if rich := tags.First("LYRICS:ECHO"); rich != "" {
 			if len(tags[lyrics.Main]) > 0 {
-				return nil, fmt.Errorf("ECHO 文档与原文无法对齐，请单独选择")
+				return nil, fmt.Errorf("多轨文档与原文无法对齐，请单独选择")
 			}
 			tags[lyrics.Main] = []string{rich}
 			delete(tags, "LYRICS:ECHO")

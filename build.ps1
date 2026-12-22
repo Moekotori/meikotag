@@ -29,11 +29,13 @@ try {
         if ($Package) {
             # Keep the portable guide self-contained without bundling the
             # repository's high-DPI screenshots in every Windows download.
-            $guide = Join-Path $PSScriptRoot 'build/README.md'
-            $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'README.md'))
-            $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
-            [IO.File]::WriteAllText($guide,$text,[Text.UTF8Encoding]::new($false))
-            Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,PERFORMANCE.md,LICENSE,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
+            foreach ($name in 'README.md', 'GUIDE.md') {
+                $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))
+                $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
+                $text = $text -replace '(?m)^<p align="center"><img src="internal/uiapp/assets/logo.png".*</p>\r?\n\r?\n',''
+                [IO.File]::WriteAllText((Join-Path $PSScriptRoot "build/$name"),$text,[Text.UTF8Encoding]::new($false))
+            }
+            Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,build/GUIDE.md,PERFORMANCE.md,LICENSE,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
         }
         Get-Item -LiteralPath build/MeikoTag.exe | Select-Object FullName,Length,LastWriteTime
     }

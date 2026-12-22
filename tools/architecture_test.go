@@ -26,7 +26,8 @@ func TestModuleBoundaries(t *testing.T) {
 		"organize":    {"lyrics", "match", "media"},
 		"playlist":    nil,
 		"library":     {"echo", "media", "lyrics", "playlist"},
-		"uiapp":       {"artwork", "audition", "boundedfile", "echo", "library", "lyrics", "match", "media", "organize"},
+		"update":      nil,
+		"uiapp":       {"artwork", "audition", "boundedfile", "echo", "library", "lyrics", "match", "media", "organize", "update"},
 	}
 	root := filepath.Join("..", "internal")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

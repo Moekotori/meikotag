@@ -131,7 +131,7 @@ func lyricName(k string) string {
 	case "LYRICS:KANA":
 		return "假名"
 	case "LYRICS:ECHO":
-		return "ECHO 原稿"
+		return "多轨原稿"
 	case "LYRICS:SOURCE":
 		return "合并前原文"
 	}
@@ -168,44 +168,46 @@ func (a *App) lyricEditor(e *editor) {
 			tool("download", "导出歌词", nil).Menu(func(m *ui.Menu) {
 				export := func(kind string) { a.exportLyrics(e, firstValue(e.values(e.lyricKey.Peek())), kind) }
 				m.Item("原文").OnClick(func() { export("原文") })
-				lyricFormatMenu(m, export)
+				a.lyricFormatMenu(m, export)
 			})
 			tool("ellipsis", "歌词选项", nil).Menu(func(m *ui.Menu) {
 				current := firstValue(e.values(e.lyricKey.Peek()))
 				m.Item("精确偏移…").Subtitle("按毫秒调整当前轨道或全部轨道").OnClick(func() { a.timeEdit.Set(e) })
-				m.Item("合并为 ECHO 歌词…").Subtitle("原文、翻译、罗马音、假名与逐字信息").OnClick(func() {
-					document, err := lyrics.ExportEcho(e.allTags(), e.record.Millis)
-					if err != nil {
-						a.notice(err)
-						return
-					}
-					old := firstValue(e.values("LYRICS"))
-					if document == old {
-						a.c.Toast("原文已经是当前的 ECHO 文档")
-						return
-					}
-					a.ask("将多轨合并到原文？", "ECHO 可从内嵌的 JSON 文档读取多轨。其他播放器可能直接显示 JSON。保留附加轨，保存后生效。", "合并到草稿", func() {
-						tags := media.Tags{"LYRICS": {document}}
-						if old != "" && lyrics.Detect(old) != lyrics.EchoJSON && len(e.values("LYRICS:SOURCE")) == 0 {
-							tags["LYRICS:SOURCE"] = []string{old}
-						}
-						a.apply(e, media.Patch{Tags: tags})
-						e.lyricKey.Set("LYRICS")
-					})
-				})
-				if lyrics.Detect(current) == lyrics.EchoJSON {
-					m.Item("将 ECHO 文档拆成多轨").OnClick(func() {
-						tags, err := lyrics.EchoTracks(current)
+				if !a.hideEcho.Peek() {
+					m.Item("合并为 ECHO 歌词…").Subtitle("原文、翻译、罗马音、假名与逐字信息").OnClick(func() {
+						document, err := lyrics.ExportEcho(e.allTags(), e.record.Millis)
 						if err != nil {
 							a.notice(err)
 							return
 						}
-						a.ask("拆分 ECHO 歌词？", "生成原文、译文和相应附加轨。完整文档会保留在 ECHO 原稿轨中。", "拆分", func() {
-							tags["LYRICS:ECHO"] = []string{current}
+						old := firstValue(e.values("LYRICS"))
+						if document == old {
+							a.c.Toast("原文已经是当前的 ECHO 文档")
+							return
+						}
+						a.ask("将多轨合并到原文？", "ECHO 可从内嵌的 JSON 文档读取多轨。其他播放器可能直接显示 JSON。保留附加轨，保存后生效。", "合并到草稿", func() {
+							tags := media.Tags{"LYRICS": {document}}
+							if old != "" && lyrics.Detect(old) != lyrics.EchoJSON && len(e.values("LYRICS:SOURCE")) == 0 {
+								tags["LYRICS:SOURCE"] = []string{old}
+							}
 							a.apply(e, media.Patch{Tags: tags})
 							e.lyricKey.Set("LYRICS")
 						})
 					})
+					if lyrics.Detect(current) == lyrics.EchoJSON {
+						m.Item("将 ECHO 文档拆成多轨").OnClick(func() {
+							tags, err := lyrics.EchoTracks(current)
+							if err != nil {
+								a.notice(err)
+								return
+							}
+							a.ask("拆分 ECHO 歌词？", "生成原文、译文和相应附加轨。完整文档会保留在 ECHO 原稿轨中。", "拆分", func() {
+								tags["LYRICS:ECHO"] = []string{current}
+								a.apply(e, media.Patch{Tags: tags})
+								e.lyricKey.Set("LYRICS")
+							})
+						})
+					}
 				}
 				m.Submenu("按编码导入", func(sub *ui.Menu) {
 					for _, enc := range lyrics.Charsets() {
@@ -304,7 +306,7 @@ func (a *App) lyricEditor(e *editor) {
 			area.Label("内嵌歌词").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
 			ui.Row().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
 				ui.Text(func() string {
-					return lyrics.Detect(value.Get()) + "  ·  " + strconv.Itoa(strings.Count(value.Get(), "\n")+1) + " 行"
+					return a.formatName(lyrics.Detect(value.Get())) + "  ·  " + strconv.Itoa(strings.Count(value.Get(), "\n")+1) + " 行"
 				}).Style(caption)
 				ui.Spacer()
 				action("captions", "详细编辑", gentle, func() { a.openDesk(e) }).Style(smallStyle).Tooltip("逐行与逐字打轴  ·  Ctrl+L")
@@ -317,7 +319,7 @@ func (a *App) lyricEditor(e *editor) {
 						}
 						a.ask("转换为 "+format+"？", "转换会按行重建时间轴，逐字与排版信息可能丢失。可用原文导出保留一份。", "转换", func() { replace(out) })
 					}
-					lyricFormatMenu(m, convert)
+					a.lyricFormatMenu(m, convert)
 				})
 			})
 		})

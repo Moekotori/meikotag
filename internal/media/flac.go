@@ -3,7 +3,6 @@ package media
 import (
 	"bytes"
 	"errors"
-	"image"
 	"maps"
 	"os"
 	"slices"
@@ -21,21 +20,28 @@ func flacBlock(kind byte, payload []byte) ([]byte, error) {
 	return append(b, payload...), nil
 }
 func newPicture(data []byte) ([]byte, error) {
-	mime, err := CheckCover(data)
+	b, err := (Picture{Kind: 3, Data: data}).flacBlock()
 	if err != nil {
 		return nil, err
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
+	return b[4:], nil
+}
+
+// Only the headers are needed to retain a picture's role and description.
+// Refuse an incomplete header rather than silently discarding its credits.
+func adjustedPicture(header []byte, size int64, data []byte) ([]byte, error) {
+	if len(header) < 12 || be.Uint32(header) > 20 {
+		return nil, errGallery
 	}
-	b := be.AppendUint32(nil, 3)
-	b = be.AppendUint32(b, uint32(len(mime)))
-	b = append(b, mime...)
-	for _, v := range []int{0, cfg.Width, cfg.Height, 0, 0, len(data)} {
-		b = be.AppendUint32(b, uint32(v))
+	i := 8 + int(be.Uint32(header[4:]))
+	if i+4 > len(header) || string(header[8:i]) == "-->" {
+		return nil, errGallery
 	}
-	return append(b, data...), nil
+	end := i + 4 + int(be.Uint32(header[i:]))
+	if end+20 > len(header) || int64(end+20)+int64(be.Uint32(header[end+16:])) != size {
+		return nil, errGallery
+	}
+	return (Picture{Kind: byte(be.Uint32(header)), Description: string(header[i+4 : end]), Data: data}).flacBlock()
 }
 func editComment(b []byte, p Patch) ([]byte, error) {
 	if b == nil {
@@ -120,7 +126,7 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 		if end > old.Size || steps == 0 && (kind != 0 || size != 34) {
 			return nil, errLayout
 		}
-		var data []byte
+		var data, block []byte
 		var change bool
 		switch kind {
 		case 4:
@@ -145,7 +151,11 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			} else if p.ChangeCover && artIndex == old.CoverIndex {
 				change, artDone = true, true
 				if len(p.Cover) > 0 {
-					data, e = newPicture(p.Cover)
+					header, e := readAt(w, pos+4, min(size, 8192))
+					if e != nil {
+						return nil, e
+					}
+					block, e = adjustedPicture(header, size, p.Cover)
 					if e != nil {
 						return nil, e
 					}
@@ -154,7 +164,6 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			artIndex++
 		}
 		if change {
-			var block []byte
 			if data != nil {
 				block, e = flacBlock(kind, data)
 				if e != nil {
@@ -163,7 +172,7 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			}
 			parts = append(parts, splice{pos, end, block})
 		}
-		if !change || data != nil {
+		if !change || block != nil {
 			last = pos
 			lastKind = kind
 		}
@@ -193,11 +202,7 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			parts = append(parts, splice{pos, pos, block})
 		}
 	} else if p.ChangeCover && !artDone && len(p.Cover) > 0 {
-		b, e := newPicture(p.Cover)
-		if e != nil {
-			return nil, e
-		}
-		block, e := flacBlock(6, b)
+		block, e := (Picture{Kind: 3, Data: p.Cover}).flacBlock()
 		if e != nil {
 			return nil, e
 		}

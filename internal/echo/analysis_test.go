@@ -14,7 +14,7 @@ import (
 	"meikotag/internal/analysis"
 )
 
-func analysisFixture(t *testing.T, gpui, decode bool) (Source, *sql.DB, string) {
+func analysisFixture(t testing.TB, gpui, decode bool) (Source, *sql.DB, string) {
 	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "测试 #1.wav")
@@ -85,6 +85,13 @@ func TestAnalysisRoundTrip(t *testing.T) {
 		}
 		if err := db.QueryRow(q).Scan(&bpm, &lufs, &peak, &valid); err != nil || !valid || math.Abs(bpm-120) > .1 || lufs >= -5 || lufs < -35 || peak <= .1 || peak > 1 {
 			t.Fatal(err, bpm, lufs, peak, valid)
+		}
+		if gpui {
+			decoder, _ := analysis.Decoder()
+			standalone, err := analysis.Measure(ctx, decoder, file, false, true)
+			if err != nil || standalone.Loudness == nil || standalone.Loudness.Integrated != lufs || standalone.Loudness.Peak != peak {
+				t.Fatal("combined analysis changed loudness", err, lufs, peak)
+			}
 		}
 		c, err := Open(src)
 		if err != nil {

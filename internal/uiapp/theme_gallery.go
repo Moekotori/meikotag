@@ -34,7 +34,7 @@ func (a *App) appearancePage(back func()) {
 
 func (a *App) themeGallery() {
 	v := a.appearance
-	family := ui.NewSignal("全部")
+	family := choice(a, &a.choices.ThemeFamily)
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
 		ui.Text("主题库").Style(subhead)
 		ui.Spacer()

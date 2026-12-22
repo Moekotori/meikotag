@@ -158,7 +158,7 @@ func (f Filter) Compile() (*Predicate, error) {
 		default:
 			return nil, fmt.Errorf("条件 %d 的比较方式无效", i+1)
 		}
-		p.detail = p.detail || NeedsTags(row.Field)
+		p.detail = p.detail || NeedsTags(row.Field) || row.Field == "ARTIST" && row.Op != "set" && row.Op != "empty"
 		p.tests = append(p.tests, c)
 	}
 	return p, nil
@@ -166,15 +166,22 @@ func (f Filter) Compile() (*Predicate, error) {
 func fold(s string) string           { return strings.ToLower(norm.NFKC.String(s)) }
 func (p *Predicate) NeedsTags() bool { return p != nil && p.detail }
 func (p *Predicate) Match(t media.Summary, tags media.Tags) bool {
+	ok, _ := p.Evaluate(t, tags)
+	return ok
+}
+
+// Evaluate identifies the condition that decided an OR match or an AND
+// rejection. When all conditions agreed, show the first requested field.
+func (p *Predicate) Evaluate(t media.Summary, tags media.Tags) (bool, string) {
 	if p == nil || len(p.tests) == 0 {
-		return true
+		return true, ""
 	}
 	for _, c := range p.tests {
 		if c.match(Values(t, tags, c.Field)) == p.any {
-			return p.any
+			return p.any, c.Field
 		}
 	}
-	return !p.any
+	return !p.any, p.tests[0].Field
 }
 func (c criterion) match(values []string) bool {
 	for _, s := range values {

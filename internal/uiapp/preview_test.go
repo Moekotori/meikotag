@@ -85,6 +85,15 @@ func TestPreview(t *testing.T) {
 		return
 	}
 	shot("welcome")
+	clickControl(t, tt, "偏好设置")
+	shot("settings")
+	tt.SetScale(1)
+	tt.Resize(990, 640)
+	shot("settings-compact")
+	clickControl(t, tt, "完成")
+	tt.Resize(1600, 900)
+	tt.SetScale(scale)
+	tt.Frame()
 	if path := os.Getenv("MEIKOTAG_FILES"); path != "" {
 		var tracks []media.Summary
 		for _, dir := range filepath.SplitList(path) {
@@ -189,12 +198,6 @@ func TestPreview(t *testing.T) {
 			t.Fatal(e)
 		}
 		shot("compact")
-		tt.Resize(990, 640)
-		app.c.Post(func() { app.settings.Set(true) })
-		tt.Frame()
-		shot("settings-compact")
-		app.c.Post(func() { app.settings.Set(false) })
-		tt.Advance(time.Second)
 		tt.Resize(1600, 900)
 		tt.SetScale(scale)
 		tt.Frame()
@@ -211,10 +214,6 @@ func TestPreview(t *testing.T) {
 		app.c.Post(func() { app.openEcho.Set(false); previewMatch(app, match.All) })
 		tt.Frame()
 		shot("match")
-		app.c.Post(func() { app.popMatch.Set(nil); app.settings.Set(true) })
-		tt.Frame()
-		shot("settings")
-		app.c.Post(func() { app.settings.Set(false) })
 		tt.MoveTo(ui.Point{X: 12, Y: 17})
 		app.c.Post(func() { app.popMatch.Set(nil); app.appearance.mode.Set("dark"); app.applyTheme() })
 		tt.Frame()

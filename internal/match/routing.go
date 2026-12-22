@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 
 	"meikotag/internal/media"
 )
@@ -99,19 +100,43 @@ func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result
 	if reason != "" {
 		return out, reason, nil
 	}
-	var notes []string
-	for _, kind := range opt.Routes.categories(scope) {
+	if emptyOnly && r.HasCover {
+		delete(picks, OnlyCover)
+	}
+	if emptyOnly && scope == OnlyLyrics && r.HasLyrics {
+		delete(picks, OnlyLyrics)
+	}
+	// Resolving cover art already loads the recording's album metadata.
+	// Reuse that result for tags when both routes chose this exact item.
+	tags, hasTags := picks[OnlyTags]
+	cover, hasCover := picks[OnlyCover]
+	shared := hasTags && hasCover && tags.Source == cover.Source && tags.ID == cover.ID
+	kinds := opt.Routes.categories(scope)
+	resultsByKind := make(map[string]*Resolved, len(picks))
+	var wg sync.WaitGroup
+	for _, kind := range kinds {
 		x, ok := picks[kind]
-		if !ok {
+		if !ok || shared && kind == OnlyTags {
 			continue
 		}
-		if emptyOnly && (kind == OnlyCover && r.HasCover || kind == OnlyLyrics && scope == OnlyLyrics && r.HasLyrics) {
+		d := new(Resolved)
+		resultsByKind[kind] = d
+		wg.Go(func() { *d = c.ResolveWith(ctx, x, kind, opt) })
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return out, "", err
+	}
+	if shared {
+		resultsByKind[OnlyTags] = &Resolved{Candidate: resultsByKind[OnlyCover].Candidate}
+	}
+	var notes []string
+	for _, kind := range kinds {
+		d := resultsByKind[kind]
+		if d == nil {
 			continue
 		}
-		d := c.ResolveWith(ctx, x, kind, opt)
-		if ctx.Err() != nil {
-			return out, "", ctx.Err()
-		}
+		x := picks[kind]
 		p := d.ForTrack(kind, r, emptyOnly)
 		maps.Copy(out.Tags, p.Tags)
 		if p.ChangeCover {

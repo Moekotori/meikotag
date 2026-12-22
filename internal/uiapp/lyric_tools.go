@@ -85,7 +85,7 @@ func (d *lyricDesk) importDialog(p *lyricImport, panel ui.Element) {
 	for _, name := range p.files {
 		ui.Text(name).Style(label).Tooltip(name)
 	}
-	byIndex := ui.NewSignal(false)
+	byIndex := choice(d.a, &d.a.choices.ByIndex)
 	if len(p.lanes) > 1 || p.lanes[lyrics.Main] == "" {
 		ui.Checkbox(byIndex, "按行号对齐，忽略附加轨的时间")
 		ui.Text("默认按相同时间对齐，纯文本按行号对齐。").Style(caption)
@@ -132,11 +132,14 @@ func (d *lyricDesk) loadLanes(lanes map[string]string, byIndex bool) error {
 }
 
 func (d *lyricDesk) exportMenu(m *ui.Menu) {
-	lyricFormatMenu(m, d.export)
+	d.a.lyricFormatMenu(m, d.export)
 }
 
-func lyricFormatMenu(m *ui.Menu, choose func(string)) {
+func (a *App) lyricFormatMenu(m *ui.Menu, choose func(string)) {
 	for _, kind := range outputKind {
+		if kind == lyrics.EchoJSON && a.hideEcho.Peek() {
+			continue
+		}
 		item := m.Item(kind)
 		if kind == "KRC" || kind == "QRC" {
 			item.Subtitle("明文")
@@ -213,6 +216,8 @@ func (d *lyricDesk) replaceDialog(panel ui.Element) {
 	options := deskLanes[:4]
 	if !d.main() {
 		options = options[:1]
+	} else {
+		key = choice(d.a, &d.a.choices.ReplaceLane)
 	}
 	ui.SelectNamed(key, options, lyricName).Label("替换范围").Style(s.Height(34))
 	find := ui.NewSignal(d.search.Peek())

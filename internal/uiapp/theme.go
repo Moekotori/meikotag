@@ -3,7 +3,6 @@ package uiapp
 import (
 	"fmt"
 	"math"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -12,11 +11,10 @@ import (
 // Each window owns its choices. Palette tokens in existing elements resolve
 // at paint time, so changing colors never rebuilds the editor or its undo stack.
 type appearance struct {
-	mode    *ui.Signal[string]
-	preset  *ui.Signal[*preset]
-	accent  *ui.Signal[s.Color]
-	wall    *wallpaper
-	pending func()
+	mode   *ui.Signal[string]
+	preset *ui.Signal[*preset]
+	accent *ui.Signal[s.Color]
+	wall   *wallpaper
 }
 
 func newAppearance(pref func(string) string) *appearance {
@@ -46,14 +44,8 @@ func hexColor(c s.Color) string {
 	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
 }
 
-// Coalesce changes from sliders and the color well. Shutdown flushes the
-// last position through the same serialized preference writer.
 func (a *App) saveAppearanceSoon() {
-	v := a.appearance
-	if v.pending != nil {
-		v.pending()
-	}
-	v.pending = a.c.After(250*time.Millisecond, a.savePrefs)
+	a.savePrefsSoon()
 }
 
 func rgb(v uint32) s.Color { return s.RGB(byte(v>>16), byte(v>>8), byte(v)) }

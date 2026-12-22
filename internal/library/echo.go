@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -93,6 +94,21 @@ func (s *Store) EchoDetails(ctx context.Context, id int64) []echo.Detail {
 	return out
 }
 func (s *Store) CheckEcho(ctx context.Context, id int64, path string) error {
+	return s.checkEcho(ctx, id, path, false)
+}
+
+// CheckCompletion also covers tracks indexed before game folders were excluded.
+func (s *Store) CheckCompletion(ctx context.Context, t media.Summary, folders *media.RhythmFolders) error {
+	if folders == nil {
+		folders = &media.RhythmFolders{}
+	}
+	if err := folders.Check(ctx, filepath.Dir(t.Path)); err != nil {
+		return err
+	}
+	return s.checkEcho(ctx, t.ID, t.Path, true)
+}
+
+func (s *Store) checkEcho(ctx context.Context, id int64, path string, completion bool) error {
 	refs, e := s.EchoRefs(ctx, id)
 	if e != nil {
 		return e
@@ -105,7 +121,11 @@ func (s *Store) CheckEcho(ctx context.Context, id int64, path string) error {
 		if err != nil {
 			return fmt.Errorf("无法核对 ECHO 曲库 · %w", err)
 		}
-		err = c.Check(ctx, ref)
+		if completion {
+			err = c.CheckCompletion(ctx, ref)
+		} else {
+			err = c.Check(ctx, ref)
+		}
 		c.Close()
 		if err != nil {
 			return err

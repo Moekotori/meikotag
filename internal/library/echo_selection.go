@@ -12,7 +12,7 @@ import (
 // each page before handing any work to the decoder.
 func (s *Store) EchoSelection(ctx context.Context, source string, ids []int64) iter.Seq2[echo.Ref, error] {
 	return func(yield func(echo.Ref, error) bool) {
-		for len(ids) > 0 {
+		for ids := ids; len(ids) > 0; {
 			page := ids[:min(256, len(ids))]
 			ids = ids[len(page):]
 			rows, err := s.db.QueryContext(ctx, "SELECT t.id,t.path,l.echo_id,l.raw_path FROM tracks t JOIN echo_links l ON l.track_id=t.id WHERE l.source=? AND t.id IN (SELECT value FROM json_each(?))", source, idList(page, '[', ']'))

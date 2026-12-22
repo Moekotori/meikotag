@@ -15,8 +15,8 @@ import (
 )
 
 var fields = map[string]string{
-	"MUSICBRAINZ_RELEASETRACKID":"MusicBrainz 发行曲目 ID",
-	"ORIGINALTITLE": "原曲", "MIXER": "混音",
+	"MUSICBRAINZ_RELEASETRACKID": "MusicBrainz 发行曲目 ID",
+	"ORIGINALTITLE":              "原曲", "MIXER": "混音",
 	"BWF_DESCRIPTION": "广播描述", "BWF_ORIGINATOR": "制作机构", "BWF_DATE": "录音日期",
 	"TITLE": "曲名", "ARTIST": "艺术家", "ALBUM": "专辑", "ALBUMARTIST": "专辑艺术家", "TRACKNUMBER": "音轨号", "DISCNUMBER": "碟号", "DATE": "发行日期", "GENRE": "流派", "COMPOSER": "作曲", "BPM": "BPM", "COMMENT": "备注", "LYRICIST": "作词", "LABEL": "发行厂牌", "ISRC": "ISRC", "COPYRIGHT": "版权", "RELEASEDATE": "发布日", "TITLESORT": "曲名排序", "ARTISTSORT": "艺术家排序", "ALBUMSORT": "专辑排序", "ALBUMARTISTSORT": "专辑艺术家排序", "LYRICS": "歌词", "LANGUAGE": "语言", "CONDUCTOR": "指挥", "ARRANGER": "编曲", "MOOD": "情绪", "INITIALKEY": "调性", "GROUPING": "分组", "CATALOGNUMBER": "目录编号", "BARCODE": "条形码", "TRACKTOTAL": "总音轨数", "DISCTOTAL": "总碟数", "ENCODEDBY": "编码者", "SUBTITLE": "副标题", "ENCODING": "编码工具", "RELEASECOUNTRY": "发行地", "MUSICBRAINZ_TRACKID": "MusicBrainz 录音 ID", "MUSICBRAINZ_ALBUMID": "MusicBrainz 专辑 ID", "MUSICBRAINZ_ARTISTID": "艺人 ID", "MUSICBRAINZ_ALBUMARTISTID": "专辑艺人 ID", "MUSICBRAINZ_RELEASEGROUPID": "发行组 ID", "COMPILATION": "合辑", "PERFORMER": "演奏者",
 }
@@ -56,10 +56,13 @@ func (a *App) apply(e *editor, p media.Patch) {
 	if a.current.Peek() != e || a.writing.Peek() {
 		return
 	}
-	if p.ChangeCover && e.patch.Pictures!=nil && p.Pictures==nil{
-		p.Pictures=e.patch.Pictures.ReplaceMain(p.Cover)
-		p.Cover=p.Pictures.Patch().Cover
-		if err:=p.Pictures.Validate();err!=nil{a.notice(err);return}
+	if p.ChangeCover && e.patch.Pictures != nil && p.Pictures == nil {
+		p.Pictures = e.patch.Pictures.ReplaceMain(p.Cover)
+		p.Cover = p.Pictures.Patch().Cover
+		if err := p.Pictures.Validate(); err != nil {
+			a.notice(err)
+			return
+		}
 	}
 	for k, v := range p.Tags {
 		e.changeField(k, v)
@@ -94,9 +97,9 @@ func (a *App) pickCover(e *editor) {
 	a.readArt(e, a.chooseFile("选择封面", []string{"jpg", "jpeg", "png", "webp", "gif"}))
 }
 func (a *App) exportCover(e *editor) {
-	a.exportPicture(e,e.art(),"cover")
+	a.exportPicture(e, e.art(), "cover")
 }
-func (a *App) exportPicture(e *editor,b []byte, stem string) {
+func (a *App) exportPicture(e *editor, b []byte, stem string) {
 	mime, err := media.CheckCover(b)
 	if err != nil {
 		a.notice(err)

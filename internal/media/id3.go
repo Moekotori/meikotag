@@ -132,10 +132,11 @@ type idFrame struct {
 	raw []byte
 }
 type idTag struct {
-	version   byte
-	frames    []idFrame
-	unsafe    bool
-	coverKind byte
+	version      byte
+	frames       []idFrame
+	unsafe       bool
+	coverKind    byte
+	primaryFrame int // one-based, kept separate from user-defined TXXX keys
 }
 
 func parseID3(data []byte, r *Record, full bool) (idTag, error) {
@@ -201,12 +202,7 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 						if len(art) <= MaxCover {
 							r.Cover = art
 						}
-						for i := range t.frames {
-							if t.frames[i].key == "$PIC" {
-								t.frames[i].key = ""
-							}
-						}
-						key = "$PIC"
+						t.primaryFrame = len(t.frames) + 1
 					}
 				}
 			case id == "UFID" && bytes.HasPrefix(b, []byte(mbOwner)):
@@ -285,15 +281,27 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 	// A descriptor can occur once per language. Replace in place so the
 	// first (default) lyric and its language do not switch on a round trip.
 	replaced := make(map[string]bool)
-	for _, f := range t.frames {
+	for i, f := range t.frames {
 		if p.Pictures != nil && string(f.raw[:4]) == "APIC" {
+			continue
+		}
+		if p.ChangeCover && i+1 == t.primaryFrame {
+			if len(p.Cover) > 0 {
+				pic, err := readAPIC(f.raw, t.version)
+				if err != nil {
+					return nil, err
+				}
+				pic.Data, pic.raw = p.Cover, nil
+				out, err = pic.appendAPIC(out, t.version, enc)
+				if err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		vs, change := p.Tags[f.key]
 		if !change {
-			if !p.ChangeCover || f.key != "$PIC" {
-				out = append(out, f.raw...)
-			}
+			out = append(out, f.raw...)
 			continue
 		}
 		if replaced[f.key] || len(vs) == 0 || len(f.raw) < 14 {
@@ -373,20 +381,18 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 	}
 	if p.Pictures != nil {
 		for _, pic := range p.Pictures {
-			frame, err := pic.apic(t.version, enc)
+			var err error
+			out, err = pic.appendAPIC(out, t.version, enc)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, frame...)
 		}
-	} else if p.ChangeCover && len(p.Cover) > 0 {
-		mime, err := CheckCover(p.Cover)
+	} else if p.ChangeCover && t.primaryFrame == 0 && len(p.Cover) > 0 {
+		var err error
+		out, err = (Picture{Kind: 3, Data: p.Cover}).appendAPIC(out, t.version, enc)
 		if err != nil {
 			return nil, err
 		}
-		b := append([]byte{0}, mime...)
-		b = append(b, 0, 3, 0)
-		push("APIC", append(b, p.Cover...))
 	}
 	if len(out) > maxBlock-10 {
 		return nil, errLayout

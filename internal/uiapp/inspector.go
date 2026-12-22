@@ -40,7 +40,7 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 			stale := func() bool { return a.current.Get() != e }
 			ui.Column().Style(grow).AccessHidden(stale).IgnoreInput(func() bool { return stale() || a.writing.Get() }).Children(func() {
 				a.trackHero(e)
-				a.tabs(e)
+				ui.DynamicOn(func() bool { e.version.Get(); return len(e.echo) > 0 }, func(bool) { a.tabs(e) })
 				previous := tabIndex(a.tab.Peek())
 				ui.DynamicOn(func() string { return a.tab.Get() + "#" + strconv.Itoa(e.version.Get()) }, func(_ string) {
 					next := tabIndex(a.tab.Peek())
@@ -478,13 +478,14 @@ func (a *App) artEditor(e *editor) {
 				action("image", "嵌入目录封面", primary, func() { a.apply(e, media.Patch{ChangeCover: true, Cover: e.external.Data}) }).Tooltip(e.external.Path)
 			}, func() {
 				action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
-				action("trash-2", "移除", ghost, func() { a.apply(e, media.Patch{ChangeCover: true}) }).Style(s.TextColor(danger)).Disabled(func() bool { return e.cover.Get() == nil })
+				busy := ui.NewSignal(false)
+				action("trash-2", "移除", ghost, func() { a.removeMainPicture(e, busy) }).Style(s.TextColor(danger)).Tooltip("移除当前主图，保存前可撤销").Disabled(func() bool { return busy.Get() || e.cover.Get() == nil || a.writing.Get() || e.stale })
 			})
 		})
-		ui.Row().Style(s.Gap(9)).Children(func(){
-			action("sliders-horizontal","调整图片",button,func(){a.singleArt(e)})
-			if e.record.CanManagePictures(){
-				action("image","管理多图",gentle,func(){a.work.pictures.Set(e)})
+		ui.Row().Style(s.Gap(9)).Children(func() {
+			action("sliders-horizontal", "调整图片", button, func() { a.singleArt(e) })
+			if e.record.CanManagePictures() {
+				action("image", "管理多图", gentle, func() { a.work.pictures.Set(e) })
 			}
 		})
 		ui.Text("JPG、PNG、WebP、GIF  ·  最大 20 MiB").Style(caption)

@@ -54,10 +54,13 @@ type lyricDesk struct {
 func newDesk(a *App, e *editor, book *lyrics.Sheet) *lyricDesk {
 	d := &lyricDesk{a: a, e: e, book: book,
 		current: ui.NewSignal(0), word: ui.NewSignal(0), tick: ui.NewSignal(0), redraw: ui.NewSignal(0), playing: ui.NewSignal(-1),
-		mode: ui.NewSignal("line"), search: ui.NewSignal(""), loop: ui.NewSignal(false), follow: ui.NewSignal(false),
+		mode: ui.NewSignal(first(a.choices.LyricMode, "line")), search: ui.NewSignal(""), loop: ui.NewSignal(false), follow: ui.NewSignal(a.choices.Follow),
 		adjust: ui.NewSignal(false), replace: ui.NewSignal(false), sourceOpen: ui.NewSignal(false), importing: ui.NewSignal[*lyricImport](nil), invalid: map[string]bool{},
 	}
 
+	if !d.main() && d.mode.Peek() == "voice" {
+		d.mode.Set("line")
+	}
 	return d
 }
 func (a *App) openDesk(e *editor) {

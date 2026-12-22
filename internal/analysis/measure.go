@@ -78,8 +78,8 @@ func Measure(ctx context.Context, decoder, path string, bpm, loud bool) (Result,
 	if bpm {
 		r.BPM, r.Confidence, r.OffsetMS = beats.estimate()
 	}
-	if r.BPM == 0 && r.Loudness == nil {
-		return r, errors.New("未测得可靠节拍或有效响度")
+	if loud && !meter.summary && r.BPM == 0 {
+		return Result{}, errors.New("FFmpeg 未返回响度摘要")
 	}
 	return r, nil
 }

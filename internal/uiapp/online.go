@@ -50,7 +50,7 @@ func (p *matchPanel) track() media.Record {
 
 func candidateKey(c match.Candidate) string { return c.Source + "|" + c.ID }
 func (a *App) matchCurrentTab() {
-	scope := match.All
+	scope := first(a.choices.MatchScope, match.All)
 	switch a.tab.Peek() {
 	case "lyrics", "preview":
 		scope = match.OnlyLyrics
@@ -168,6 +168,7 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 		p.manual = p.selected.Peek() != ""
 	}
 	p.automatic = false
+	track := p.editor.record.Summary
 	receive := func(r match.Result) {
 		if a.popMatch.Peek() != p || p.seq != seq {
 			return
@@ -192,6 +193,15 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 		}
 	}
 	go func() {
+		if err := a.db.CheckCompletion(ctx, track, nil); err != nil {
+			a.c.Post(func() {
+				if ctx.Err() == nil && a.popMatch.Peek() == p && p.seq == seq {
+					a.popMatch.Set(nil)
+					a.notice(err)
+				}
+			})
+			return
+		}
 		r := a.online.SearchWith(ctx, q, scope, opt, prior, func(r match.Result) { a.c.Post(func() { receive(r) }) })
 		if r.Total == 0 && ctx.Err() == nil {
 			a.c.Post(func() { receive(r) })
@@ -353,6 +363,8 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 		} else {
 			tabStrip(scopes, p.scope.Get, func(id string) {
 				if p.scope.Peek() != id {
+					a.choices.MatchScope = id
+					a.savePrefsSoon()
 					p.scope.Set(id)
 					submit()
 				}

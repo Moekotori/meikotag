@@ -70,6 +70,23 @@ func (p *reviewPlan) suggestOrder() {
 }
 
 func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
+	workbench := p.opt.mode == actionsMode || p.opt.mode == artworkMode
+	if workbench && len(p.rows) == 1 {
+		a.singleReview(p, panel)
+		return
+	}
+	which := ui.NewSignal(0)
+	var totals [3]int
+	if workbench {
+		totals = p.reviewTotals()
+		if tab := a.choices.ReviewTab; tab > 0 && tab < len(totals) && totals[tab] > 0 {
+			which.Set(tab)
+		}
+		remember(a, which, &a.choices.ReviewTab)
+	} else {
+		p.onlyProblems.Set(a.choices.OnlyProblems)
+		remember(a, p.onlyProblems, &a.choices.OnlyProblems)
+	}
 	panel.Style(s.Width(1080), s.MaxWidth(s.Percent(94)), s.Height(716), s.MaxHeight(s.Percent(91)), s.Padding(22), s.Gap(13), s.Radius(13), enter)
 	close := func() { a.plan.Set(nil) }
 	dialogTitle("table-2", p.opt.mode+"  ·  核对差异", close)
@@ -110,13 +127,16 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 				p.rev.Update(inc)
 			}).Style(smallStyle).Tooltip("对整张曲目表互换，重新配对并重置手动调整")
 		}
-		if p.opt.backTo!=nil{
-			action("arrow-left","返回调整",ghost,func(){close();a.work.dialog.Set(p.opt.backTo)}).Style(smallStyle)
+		if p.opt.backTo != nil {
+			action("arrow-left", "返回调整", ghost, func() { close(); a.work.dialog.Set(p.opt.backTo) }).Style(smallStyle)
+		} else if p.opt.batch != nil && p.opt.batch.form != nil {
+			action("arrow-left", "返回调整", ghost, func() { close(); a.batch.Set(&p.opt.batch.batchPanel) }).Style(smallStyle)
 		}
+		p.reviewChoices(a)
 		action("check-check", "勾选可用项", ghost, func() {
 			for i := range p.rows {
 				r := &p.rows[i]
-				r.selected = r.ready() && r.caution=="" && r.rename.Warning == "" && (len(p.links) == 0 || p.links[i].Trusted)
+				r.selected = r.ready() && r.caution == "" && r.rename.Warning == "" && (len(p.links) == 0 || p.links[i].Trusted)
 			}
 			p.rev.Update(inc)
 		}).Style(smallStyle).Tooltip("跳过有冲突和配对不确定的行")
@@ -130,18 +150,33 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 	ui.Row().Style(grow, border, s.Radius(8), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
 		ui.Column().Style(s.Width(s.Percent(43)), s.Background(mist), s.BorderWidth(0, 1, 0, 0), s.BorderColor(line)).Children(func() {
 			ui.Row().Style(s.Height(41), s.NoShrink(true), s.Padding(0, 12), rowline).Children(func() {
-				ui.Text("本地文件").Style(caption, grow)
-				ui.Checkbox(p.onlyProblems, "仅看待核对").Tooltip("显示无法处理、未配对或不确定的行")
+				if workbench {
+					reviewTabs(which, totals)
+				} else {
+					ui.Text("本地文件").Style(caption, grow)
+					ui.Checkbox(p.onlyProblems, "仅看待核对").Tooltip("显示无法处理、未配对或不确定的行")
+				}
 			})
-			ui.DynamicOn(p.onlyProblems.Get, func(only bool) {
+			ui.DynamicOn(func() int {
+				if workbench {
+					return which.Get()
+				}
+				if p.onlyProblems.Get() {
+					return 2
+				}
+				return 0
+			}, func(show int) {
 				var ids []int
 				for i, r := range p.rows {
-					if !only || r.problem != "" || r.caution!="" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted || !r.ready() {
+					if show == 0 || show == 1 && !r.proposal.Empty() && r.problem == "" || show == 2 && (r.needsReview() || len(p.links) > 0 && !p.links[i].Trusted || !workbench && !r.ready()) {
 						ids = append(ids, i)
 					}
 				}
 				if len(ids) == 0 {
 					ui.Text("没有待核对项").Style(caption, s.Padding(18))
+					if workbench {
+						p.focus.Set(-1)
+					}
 					return
 				}
 				if !slices.Contains(ids, p.focus.Peek()) {
@@ -152,16 +187,24 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 					name := filepath.Base(r.original.Path)
 					ui.Row().Style(s.Height(62), s.Padding(0, 11), s.Gap(9), rowline, s.When(row.Selected, s.Background(tint)), s.Hover(s.Background(hover))).Children(func() {
 						selected := ui.NewSignal(r.selected)
-						ui.Watch(func() bool { p.rev.Get(); return r.selected }, func(v, _ bool) { selected.Set(v) })
+						ui.Watch(func() bool { p.rev.Get(); p.editing.Get(); return r.selected && r.ready() }, func(v, _ bool) { selected.Set(v) })
 						ui.Checkbox(selected, "").Label("勾选文件 " + name).OnChange(func() { p.choose(i, selected.Peek()) }).Disabled(func() bool { p.rev.Get(); p.editing.Get(); return !r.ready() })
 						ui.Column().Style(grow, s.Gap(4)).Children(func() {
 							ui.Text(name).Style(label).Tooltip(r.original.Path)
 							tip := func() string {
 								p.rev.Get()
 								p.editing.Get()
-								if r.caution!=""{return r.caution}
+								if r.caution != "" {
+									return r.caution
+								}
 								if r.problem != "" {
 									return r.problem
+								}
+								if p.opt.mode == actionsMode && !r.proposal.Empty() {
+									return r.ruleHint()
+								}
+								if p.opt.mode == artworkMode {
+									return first(r.note, "无差异")
 								}
 								if len(p.links) > 0 && p.links[i].Index >= 0 {
 									return r.note + "  ·  " + first(r.proposal.Tags.First("TITLE"), p.opt.tracks[p.links[i].Index].Tags.First("TITLE"))
@@ -179,7 +222,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 							}
 							ui.Text(tip).Style(caption, s.When(func() bool {
 								p.rev.Get()
-								return r.problem != "" || r.caution!="" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
+								return r.problem != "" || r.caution != "" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
 							}, s.TextColor(amber))).Tooltip(tip)
 						})
 						icon("chevron-right", 14).Style(s.TextColor(muted))
@@ -220,7 +263,12 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 
 func (a *App) planDetails(p *reviewPlan, i int) {
 	r := &p.rows[i]
-	ui.Text(filepath.Base(r.original.Path)).Style(subhead).Tooltip(r.original.Path)
+	workbench := p.opt.mode == actionsMode || p.opt.mode == artworkMode
+	if workbench && r.problem == "" {
+		a.reviewSong(r, p.opt.mode == actionsMode)
+	} else {
+		ui.Text(filepath.Base(r.original.Path)).Style(subhead).Tooltip(r.original.Path)
+	}
 	if r.problem != "" {
 		ui.Text(r.problem).Style(label, s.TextColor(amber), s.MaxLines(4)).Tooltip(r.problem)
 		return
@@ -285,13 +333,15 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 		ui.Text(first(r.note, "没有可应用的差异")).Style(caption, s.MaxLines(3))
 		return
 	}
-	if r.caution!=""{ui.Text(r.caution).Style(label,s.TextColor(amber),s.MaxLines(2))}
+	if r.caution != "" {
+		ui.Text(r.caution).Style(label, s.TextColor(amber), s.MaxLines(2))
+	}
 	local := r.local()
 	saving := p.opt.mode == saveMode
 	if saving {
 		local = r.original
 	}
-	if len(p.links) == 0 && r.note != "" {
+	if !workbench && len(p.links) == 0 && r.note != "" {
 		ui.Text(r.note).Style(caption, s.MaxLines(2)).Tooltip(r.note)
 	}
 	ui.Row().Style(s.Gap(9), rowline, s.Height(31), s.NoShrink(true)).Children(func() {
@@ -311,11 +361,15 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 			if k == coverChange {
 				name = "封面"
 				old = coverDescription(local.Cover, local.HasCover)
-				if len(local.Cover)==0&&local.HasCover&&r.coverInfo!=""{old=r.coverInfo}
+				if len(local.Cover) == 0 && local.HasCover && r.coverInfo != "" {
+					old = r.coverInfo
+				}
 				next = coverDescription(r.proposal.Cover, false)
-				if r.proposal.Pictures!=nil{next=gallerySummary(r.proposal.Pictures)}
-			} else if len(r.proposal.Tags[k])==0 {
-				next="清除字段"
+				if r.proposal.Pictures != nil {
+					next = gallerySummary(r.proposal.Pictures)
+				}
+			} else if len(r.proposal.Tags[k]) == 0 {
+				next = "清除字段"
 			}
 			ui.Row().Style(s.Gap(9), s.NoShrink(true), s.MinHeight(38)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Width(108), s.NoShrink(true)).Children(func() {
@@ -326,12 +380,19 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 								r.omitted = map[string]bool{}
 							}
 							r.omitted[k] = !on.Peek()
-							p.choose(i, r.selected || on.Peek())
+							if workbench {
+								if len(p.rows) == 1 {
+									r.selected = r.ready()
+								}
+								p.rev.Update(inc)
+							} else {
+								p.choose(i, r.selected || on.Peek() && r.caution == "")
+							}
 						})
 					}
 					ui.Text(name).Style(label, grow).Tooltip(k)
 				})
-				ui.Text(old).Style(caption, grow, s.MaxLines(3)).Tooltip(old)
+				ui.Text(old).Style(caption, grow, s.SingleLine(false), s.MaxLines(3)).Tooltip(old)
 				if !saving && len(p.links) > 0 && k != coverChange && !media.IsLyrics(k) {
 					val := ui.NewSignal(fieldText(k, r.proposal.Tags[k]))
 					ui.TextInput(val).Label("调整"+name).Style(fieldStyle, grow, s.Height(33)).OnChange(func() {
@@ -344,10 +405,14 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 						p.editing.Update(inc)
 					})
 				} else {
-					ui.Text(next).Style(label, grow, s.TextColor(blue), s.MaxLines(3)).Tooltip(next)
+					ui.Text(next).Style(label, grow, s.TextColor(blue), s.SingleLine(false), s.MaxLines(3)).Tooltip(next)
 				}
 			})
 			if k == coverChange && len(r.proposal.Cover) > 0 {
+				if p.opt.mode == artworkMode {
+					a.comparePictures(r, local, len(p.rows) == 1)
+					continue
+				}
 				ctx, cancel := context.WithCancel(a.ctx)
 				ui.OnCleanup(cancel)
 				pic := ui.NewSignal[*ui.Bitmap](nil)

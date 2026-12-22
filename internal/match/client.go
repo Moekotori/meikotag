@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +30,14 @@ const (
 )
 
 type Client struct {
-	http  *http.Client
-	mu    sync.Mutex
-	last  map[string]time.Time
-	cache map[string]entry
+	http    *http.Client
+	mu      sync.Mutex
+	last    map[string]time.Time
+	lanes   map[string]*hostLane
+	slots   chan struct{}
+	pending map[requestKey]*pendingRead
+	cache   map[string]entry
+	covers  []coverEntry
 }
 type entry struct {
 	until time.Time
@@ -47,7 +50,11 @@ func NewClient() *Client {
 			return errors.New("无效的服务重定向")
 		}
 		return nil
-	}}, last: map[string]time.Time{}, cache: map[string]entry{}}
+	}},
+		last: make(map[string]time.Time), lanes: make(map[string]*hostLane),
+		slots: make(chan struct{}, maxRequests), pending: make(map[requestKey]*pendingRead),
+		cache: make(map[string]entry),
+	}
 }
 func allowed(host string) bool {
 	switch host {
@@ -58,35 +65,7 @@ func allowed(host string) bool {
 	}
 	return strings.HasSuffix(host, ".archive.org") || strings.HasSuffix(host, ".music.126.net") || strings.HasSuffix(host, ".mzstatic.com")
 }
-func (c *Client) wait(ctx context.Context, host string) error {
-	var wait time.Duration
-	switch host {
-	case "musicbrainz.org":
-		wait = 1100 * time.Millisecond
-	case "itunes.apple.com":
-		wait = 3100 * time.Millisecond
-	case "music.163.com":
-		wait = 300 * time.Millisecond
-	default:
-		wait = 180 * time.Millisecond
-	}
-	for {
-		c.mu.Lock()
-		left := wait - time.Since(c.last[host])
-		if left <= 0 {
-			c.last[host] = time.Now()
-			c.mu.Unlock()
-			return nil
-		}
-		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(left):
-		}
-	}
-}
-func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, error) {
+func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if e != nil {
 		return nil, e
@@ -94,9 +73,10 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, err
 	if req.URL.Scheme != "https" || !allowed(req.URL.Hostname()) || req.URL.Hostname() == "raw.githubusercontent.com" && !strings.HasPrefix(req.URL.Path, "/amll-dev/amll-ttml-db/refs/heads/main/") {
 		return nil, errors.New("无效的数据地址")
 	}
-	if e = c.wait(ctx, req.URL.Hostname()); e != nil {
+	if e = c.admit(ctx, req.URL.Hostname()); e != nil {
 		return nil, e
 	}
+	defer func() { <-c.slots }()
 	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
 	if req.URL.Host == "music.163.com" {
 		req.Header.Set("Referer", "https://music.163.com/")
@@ -143,21 +123,51 @@ type Result struct {
 }
 type provider func(context.Context, Query) ([]Candidate, error)
 
+// Retain typical catalog replies, never a provider's multi-MiB lyric dump.
+// searchSource only ranges over this slice, scoring separate value copies.
+func cacheable(list []Candidate) bool {
+	if len(list) == 0 || len(list) > 128 {
+		return false
+	}
+	budget := 256 << 10
+	for i := range list {
+		x := &list[i]
+		budget -= len(x.ID) + len(x.Title) + len(x.Artist) + len(x.Album) + len(x.ISRC) + len(x.ArtURL)
+		budget -= len(x.Lyrics) + len(x.Translation) + len(x.Romanization) + len(x.WordLyrics)
+		for k, values := range x.Tags {
+			budget -= len(k)
+			for _, v := range values {
+				budget -= len(v)
+			}
+		}
+		if budget < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) lookup(ctx context.Context, name string, q Query, fn provider) ([]Candidate, error) {
 	key := name + "\x00" + q.Title + "\x00" + q.Artist + "\x00" + q.Album + "\x00" + q.ISRC
 	c.mu.Lock()
 	v, ok := c.cache[key]
 	c.mu.Unlock()
 	if ok && v.until.After(time.Now()) {
-		return slices.Clone(v.list), nil
+		return v.list, nil
 	}
 	list, err := fn(ctx, q)
-	if err == nil && len(list) != 0 {
+	if err == nil && cacheable(list) {
 		c.mu.Lock()
-		if len(c.cache) >= 48 {
-			clear(c.cache)
+		if _, exists := c.cache[key]; !exists && len(c.cache) >= 48 {
+			var oldest string
+			for k, v := range c.cache {
+				if oldest == "" || v.until.Before(c.cache[oldest].until) {
+					oldest = k
+				}
+			}
+			delete(c.cache, oldest)
 		}
-		c.cache[key] = entry{time.Now().Add(10 * time.Minute), slices.Clone(list)}
+		c.cache[key] = entry{time.Now().Add(10 * time.Minute), list}
 		c.mu.Unlock()
 	}
 	return list, err

@@ -34,7 +34,7 @@ type Item struct {
 	Ref     Ref
 	Summary media.Summary
 }
-type Stats struct{ Seen, Local, Remote, Cue, Hidden, Unsupported int }
+type Stats struct{ Seen, Local, Remote, Cue, Hidden, Game, Unsupported int }
 
 func fileJSON(path string, dst any) bool {
 	f, err := os.Open(path)
@@ -255,6 +255,13 @@ func (c *Catalog) column(name, alt string) string {
 	}
 	return alt
 }
+
+func (c *Catalog) gameFlag() string {
+	if !c.columns["scan_game"] {
+		return "0"
+	}
+	return "trim(coalesce(t.scan_game,''))<>''"
+}
 func (c *Catalog) constraint(scope Scope) (string, []any, error) {
 	var args []any
 	constraint := "1"
@@ -319,6 +326,7 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 	}
 	hidden := "(" + col("missing", "0") + " OR " + col("library_hidden", "0") + " OR " + col("cue_hidden", "0") + ")"
 	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(" + size + ",0)", "coalesce(" + mtime + ",0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, col("cue_file", "''") + "<>''", hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
+	fields = append(fields, c.gameFlag())
 	return "SELECT " + strings.Join(fields, ",") + " FROM tracks t WHERE " + constraint + " ORDER BY t.id", args, nil
 }
 
@@ -338,9 +346,9 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 	for rows.Next() {
 		var item Item
 		var seconds float64
-		var remote, cue, hidden bool
+		var remote, cue, hidden, game bool
 		r := &item.Summary
-		if e = rows.Scan(&item.Ref.ID, &item.Ref.RawPath, &r.Size, &r.Modified, &r.Title, &r.Artist, &r.Album, &seconds, &r.HasLyrics, &r.HasCover, &remote, &cue, &hidden, &r.Rate, &r.Bits, &r.Kbps); e != nil {
+		if e = rows.Scan(&item.Ref.ID, &item.Ref.RawPath, &r.Size, &r.Modified, &r.Title, &r.Artist, &r.Album, &seconds, &r.HasLyrics, &r.HasCover, &remote, &cue, &hidden, &r.Rate, &r.Bits, &r.Kbps, &game); e != nil {
 			return stats, e
 		}
 		stats.Seen++
@@ -354,6 +362,9 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 			continue
 		case hidden:
 			stats.Hidden++
+			continue
+		case game || media.RhythmPath(filepath.Dir(Canonical(path))):
+			stats.Game++
 			continue
 		}
 		r.Path = filepath.Clean(Canonical(path))
@@ -377,17 +388,25 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 }
 
 func (c *Catalog) Check(ctx context.Context, ref Ref) error {
-	return c.check(ctx, c.db, ref)
+	return c.check(ctx, c.db, ref, false)
+}
+
+func (c *Catalog) CheckCompletion(ctx context.Context, ref Ref) error {
+	return c.check(ctx, c.db, ref, true)
 }
 
 type queryer interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func (c *Catalog) check(ctx context.Context, db queryer, ref Ref) error {
+func (c *Catalog) check(ctx context.Context, db queryer, ref Ref, completion bool) error {
 	var path string
-	if err := db.QueryRowContext(ctx, "SELECT path FROM tracks WHERE id=?", ref.ID).Scan(&path); err != nil || path != ref.RawPath {
+	var game bool
+	if err := db.QueryRowContext(ctx, "SELECT path,"+c.gameFlag()+" FROM tracks t WHERE id=?", ref.ID).Scan(&path, &game); err != nil || path != ref.RawPath {
 		return errors.New("ECHO 曲目已移动或移除，请重新导入")
+	}
+	if completion && game {
+		return media.ErrRhythmGame
 	}
 	check := func(sql string, args ...any) error {
 		var found bool

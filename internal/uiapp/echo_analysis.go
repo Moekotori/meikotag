@@ -12,7 +12,7 @@ import (
 )
 
 func (a *App) analyzeSelected() {
-	if !a.canWrite() {
+	if a.hideEcho.Peek() || !a.canWrite() {
 		return
 	}
 	ids := a.selectedIDs()
@@ -30,11 +30,11 @@ func (a *App) analyzeSelected() {
 }
 
 func (a *App) confirmAnalysis(src echo.Source, scope echo.Scope, ids []int64) {
-	if !a.canWrite() {
+	if a.hideEcho.Peek() || !a.canWrite() {
 		return
 	}
 	a.ask("分析并回传 ECHO？", scope.Name+"\n"+src.Path+"\n\n仅补全缺失的 BPM 和响度，不修改音乐文件。节拍不可靠时留空。已回传的结果在停止后保留。", "开始分析", func() {
-		if !a.canWrite() {
+		if a.hideEcho.Peek() || !a.canWrite() {
 			return
 		}
 		ctx, cancel := context.WithCancel(a.ctx)
@@ -64,6 +64,8 @@ func (a *App) confirmAnalysis(src echo.Source, scope echo.Scope, ids []int64) {
 				msg := fmt.Sprintf("回传 BPM %d 首、响度 %d 首 · 跳过 %d · 未测全 %d · 失败 %d", p.BPM, p.Loudness, p.Skipped, p.Uncertain, p.Failed)
 				if p.LastError != "" {
 					msg += "\n" + p.LastError
+				} else if p.Uncertain > 0 {
+					msg += "\n节拍不可靠或响度无效的字段已留空"
 				}
 				if p.Seen > 0 && p.Skipped == p.Seen {
 					msg += "\n已有结果或没有符合条件的关联曲目"
@@ -87,17 +89,7 @@ func (a *App) refreshEchoDetail(source string) {
 		if d.Ref.Source != source {
 			continue
 		}
-		id := e.record.ID
-		go func() {
-			details := a.db.EchoDetails(a.ctx, id)
-			a.c.Post(func() {
-				if e == a.current.Peek() && len(details) > 0 {
-					e.echo = details
-					e.version.Set(e.version.Peek() + 1)
-					e.fields.Set(e.fields.Peek() + 1)
-				}
-			})
-		}()
+		a.reloadEchoDetails(e)
 		return
 	}
 }

@@ -62,7 +62,7 @@ func TestPreferencesPersistOnClose(t *testing.T) {
 	if err := tt.Click("完成"); err != nil {
 		t.Fatal(err)
 	}
-	if app.settings.Peek() {
+	if app.page.Peek() != workspacePage {
 		t.Fatal("settings still open")
 	}
 	app.shutdown()

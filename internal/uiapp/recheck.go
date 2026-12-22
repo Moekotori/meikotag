@@ -14,7 +14,7 @@ func (a *App) checkIndex(ids []int64) {
 	if len(ids) == 0 || !a.canWrite() {
 		return
 	}
-	a.ask("核对 "+count(len(ids))+" 首歌曲的文件标签？", "读取实际文件，更新本地索引和缺失统计。已核对且没有变化的文件会跳过。可以随时停止，音乐和 ECHO 曲库保持原样。", "开始核对", func() {
+	a.ask("核对 "+count(len(ids))+" 首歌曲的文件标签？", "读取实际文件，更新本地索引和缺失统计。已核对且没有变化的文件会跳过。可以随时停止，音乐和外部曲库保持原样。", "开始核对", func() {
 		if !a.canWrite() {
 			return
 		}

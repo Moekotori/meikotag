@@ -78,7 +78,7 @@ func (d *lyricDesk) top() {
 		ui.Column().Style(grow, s.Gap(3)).Children(func() {
 			if d.file != nil {
 				ui.Text(d.file.name()).Style(subhead, s.FontSize(17)).Tooltip(d.file.path)
-				ui.Text(d.file.encoding + "  ·  " + d.book.Source).Style(caption)
+				ui.Text(func() string { return d.file.encoding + "  ·  " + d.a.formatName(d.book.Source) }).Style(caption)
 				return
 			}
 			ui.Text(e.track().DisplayTitle()).Style(subhead, s.FontSize(17)).Tooltip(e.record.Path)
@@ -103,10 +103,13 @@ func (d *lyricDesk) top() {
 			return
 		}
 		ui.Button("").Style(button, s.Gap(7)).Label("内嵌格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
-			ui.Text(func() string { d.tick.Get(); return d.book.Mode }).Style(s.NoWrap(true))
+			ui.Text(func() string { d.tick.Get(); return d.a.formatName(d.book.Mode) }).Style(s.NoWrap(true))
 			icon("chevron-down", 14)
 		}).Menu(func(m *ui.Menu) {
 			for _, kind := range []string{lyrics.Separated, "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT"} {
+				if kind == lyrics.EchoJSON && d.a.hideEcho.Peek() {
+					continue
+				}
 				hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "内嵌完整多轨，其他播放器可能显示 JSON", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
 				m.Item(kind).Subtitle(hint).Radio(kind == d.book.Mode).OnClick(func() {
 					if kind == d.book.Mode {
@@ -295,6 +298,8 @@ func (d *lyricDesk) bottom() {
 			d.loop.Set(!d.loop.Peek())
 		}).Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
 		ui.Checkbox(d.follow, "跟随播放").OnChange(func() {
+			d.a.choices.Follow = d.follow.Peek()
+			d.a.savePrefsSoon()
 			if d.follow.Peek() {
 				d.loop.Set(false)
 			}

@@ -50,6 +50,18 @@ func TestGalleryRoundTrip(t *testing.T) {
 			if err != nil || !orig.Equal(pics) {
 				t.Fatal("initial read", err)
 			}
+			// Adjusting the primary cover must retain its position, credits
+			// and the exact payloads of every other picture.
+			updated := cover(t)
+			r, _, err = Save(t.Context(), r, Patch{ChangeCover: true, Cover: updated, Tags: Tags{"$PIC": {"private"}}}, true)
+			if err != nil {
+				t.Fatal("primary edit", err)
+			}
+			edited, err := ReadPictures(t.Context(), r)
+			if err != nil || r.Tags.First("$PIC") != "private" || !pics.ReplaceMain(updated).Equal(edited) ||
+				!bytes.Equal(pics[0].raw, edited[0].raw) || !bytes.Equal(pics[2].raw, edited[2].raw) {
+				t.Fatal("primary edit lost an adjacent frame or picture credit", err)
+			}
 			swapped := PictureList{pics[2], pics[0], pics[1]}
 			swapped[1].Description = "写真"
 			swapped[1].Kind = 5

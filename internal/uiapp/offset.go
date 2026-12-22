@@ -37,7 +37,7 @@ func (a *App) offsetDialog(e *editor, panel ui.Element) {
 	panel.Style(s.Width(418), s.Padding(22), s.Gap(15), s.Radius(14), enter)
 	dialogTitle("clock-3", "调整歌词时间", func() { a.timeEdit.Set(nil) })
 	delta := ui.NewSignal("0")
-	all := ui.NewSignal(false)
+	all := choice(a, &a.choices.OffsetAll)
 	key := e.lyricKey.Peek()
 	ui.Text("当前轨道 · " + lyricName(key)).Style(label)
 	parse := func() (int64, bool) {

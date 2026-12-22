@@ -31,7 +31,7 @@ func (a *App) numberWidth() s.Length {
 	return s.Px(max(25, min(58, float32(len(strconv.Itoa(a.ids.Get().Len())))*8)))
 }
 func (a *App) trackHeadings() {
-	ui.DynamicOn(a.columnSlice,a.columnHeadings)
+	ui.DynamicOn(a.columnSlice, a.columnHeadings)
 }
 func (a *App) columnHeadings(p columnPart) {
 	ui.Row().Style(columns, rowline, s.Height(36), s.Margin(0, 0, 4, 0), s.NoShrink(true)).Children(func() {
@@ -58,7 +58,7 @@ func (a *App) columnHeadings(p columnPart) {
 				if alignEnd {
 					arrow()
 				}
-				ui.Text(name).Style(s.SingleLine(true),s.MinWidth(0))
+				ui.Text(name).Style(s.SingleLine(true), s.MinWidth(0))
 				if !alignEnd {
 					arrow()
 				}
@@ -66,8 +66,14 @@ func (a *App) columnHeadings(p columnPart) {
 		}
 		ui.Text("#").Style(caption, s.Width(a.numberWidth), s.TextAlign(s.Center), s.NoShrink(true))
 		heading("title", "曲名", grow, false)
-		if p.layout!=nil{
-			for _,k:=range p.layout.keys[p.start:p.end]{heading("field/"+k,displayField(k),colStyle(k),false)}
+		if p.layout != nil {
+			for _, k := range p.layout.keys[p.start:p.end] {
+				name := displayField(k)
+				if k == "@TIME" {
+					name = "时长"
+				}
+				heading("field/"+k, name, colStyle(k), false)
+			}
 			return
 		}
 		ui.Show(a.albumColumn, func() { heading("album", "专辑", albumCol, false) })
@@ -77,7 +83,7 @@ func (a *App) columnHeadings(p columnPart) {
 	})
 }
 
-func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element,p columnPart) {
+func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, p columnPart) {
 	id := t.ID
 	dirty := func() bool { return a.dirty.Has(id) }
 	selected := func() bool { return a.selectAll.Get() != a.checked.Has(id) }
@@ -140,7 +146,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element,p
 				})
 				a.cellView(id, "ARTIST", hits, s.Width(s.Fill), func() ui.Element {
 					return ui.Text(func() string {
-						if p.layout!=nil||a.albumColumn() {
+						if p.layout != nil || a.albumColumn() {
 							return first(artist(), "未知艺术家")
 						}
 						return subtitle()
@@ -148,8 +154,8 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element,p
 				})
 			})
 		})
-		if p.layout!=nil{
-			a.extraCells(t,p.layout.keys[p.start:p.end],hits)
+		if p.layout != nil {
+			a.extraCells(t, p.layout.keys[p.start:p.end], hits)
 			return
 		}
 		ui.Show(a.albumColumn, func() {
@@ -196,7 +202,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element,p
 		}).Get
 		tip := func() string {
 			if t.Modified < 0 {
-				return "ECHO 歌词状态，打开后核对文件"
+				return "曲库中的歌词状态，打开后核对文件"
 			}
 			if hasLyrics() {
 				return "编辑歌词"

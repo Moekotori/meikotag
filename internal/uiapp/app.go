@@ -99,7 +99,12 @@ type question struct {
 	run                    func()
 }
 type App struct {
-	work *tagWorkbench
+	choices         toolChoices
+	prefPending     func()
+	prefSaved       map[string]string // prefLock protects the last successful snapshot
+	updates         *updatePanel
+	hideEcho        *ui.Signal[bool]
+	work            *tagWorkbench
 	qq, amll, smart *ui.Signal[bool]
 	cell            *ui.Signal[cellTarget]
 	plan            *ui.Signal[*reviewPlan]
@@ -148,7 +153,8 @@ type App struct {
 	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
 	threshold                                            *ui.Signal[int]
 	appearance                                           *appearance
-	settings, help, quit                                 *ui.Signal[bool]
+	page                                                 *ui.Signal[appPage]
+	help, quit                                           *ui.Signal[bool]
 	prompt                                               *ui.Signal[*question]
 	popMatch                                             *ui.Signal[*matchPanel]
 	batch                                                *ui.Signal[*batchPanel]
@@ -170,6 +176,7 @@ func New(db *library.Store, args []string) *App {
 		threshold = 96
 	}
 	a := &App{db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
+		page:      ui.NewSignal(workspacePage),
 		studio:    ui.NewSignal[*lyricDesk](nil),
 		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
@@ -179,10 +186,13 @@ func New(db *library.Store, args []string) *App {
 		appearance: newAppearance(db.Preference), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
 		pinyin:       b(db.Preference("preferPinyin") == "true"),
 		reduceMotion: b(db.Preference("reduceMotion") == "true"),
-		threshold:    ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
+		threshold:    ui.NewSignal(threshold), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
 		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
 	}
 	a.work = newWorkbench(db.Preference(viewSettingsKey))
+	a.updates = newUpdatePanel(db.Preference)
+	a.hideEcho = b(db.Preference("hideEcho") == "true")
+	a.restoreChoices()
 	a.plan = ui.NewSignal[*reviewPlan](nil)
 	a.organizer = ui.NewSignal[*organizer](nil)
 	a.cell = ui.NewSignal(cellTarget{})
@@ -193,6 +203,15 @@ func New(db *library.Store, args []string) *App {
 }
 func (a *App) Attach(w *mygo.Window) {
 	a.win = w
+	w.OnReadyToShow(func() {
+		a.c.Post(func() {
+			a.c.After(3*time.Second, func() {
+				if a.ctx.Err() == nil && a.updates.auto.Peek() && !a.updates.checked {
+					a.checkUpdate(true)
+				}
+			})
+		})
+	})
 	if a.pinyin.Peek() {
 		// TSF needs the window's text services to be initialized. Apply the
 		// preference once, so manual switches during editing always win.
@@ -205,6 +224,11 @@ func (a *App) Attach(w *mygo.Window) {
 		})
 	}
 	w.OnClose(func(e *mygo.CloseEvent) {
+		if a.updates.phase.Peek() == installing {
+			e.PreventDefault()
+			a.c.Toast("正在安装更新，请稍候或在「关于」中取消")
+			return
+		}
 		if a.allowClose {
 			return
 		}
@@ -224,7 +248,7 @@ func (a *App) Attach(w *mygo.Window) {
 	w.OnClosed(a.shutdown)
 }
 func (a *App) shutdown() {
-	if a.appearance.pending != nil {
+	if a.prefPending != nil {
 		a.savePrefs()
 	}
 	a.close()
@@ -244,6 +268,7 @@ func (a *App) ask(title, detail, confirm string, fn func()) {
 
 func (a *App) connect() {
 	a.c = ui.Current()
+	a.watchChoices()
 	a.syncMotion()
 	a.applyTheme()
 	a.appearance.wall.surface = ui.NewMemo(a.wallSurface)
@@ -299,9 +324,17 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.queryCancel = cancel
 	q := library.Query{Text: a.search.Peek(), Filter: a.filter.Peek(), Sort: a.sort.Peek(), Desc: a.desc.Peek()}
-	scope:=a.work.scope.Peek()
+	scope := a.work.scope.Peek()
+	if scope != nil && target != 0 && scope.ids.Index(target) < 0 {
+		a.work.scope.Set(nil)
+		a.work.selectScope = nil
+		a.clearChecks()
+		scope = nil
+	}
 	var sortedSource fieldSource
-	if strings.HasPrefix(q.Sort,"field/"){sortedSource=a.fieldSource()}
+	if strings.HasPrefix(q.Sort, "field/") {
+		sortedSource = a.fieldSource()
+	}
 	var dirty []int64
 	if q.Filter == "dirty" {
 		dirty = a.dirty.PeekKeys()
@@ -316,9 +349,11 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 		}
 		result, err := a.db.QueryWithDrafts(ctx, q, dirty)
-		if err==nil&&scope!=nil{result.IDs,err=result.IDs.Restrict(ctx,scope.ids)}
-		if err==nil&&sortedSource.db!=nil{
-			result.IDs,err=sortedSource.orderByField(ctx,result.IDs,strings.TrimPrefix(q.Sort,"field/"),q.Desc)
+		if err == nil && scope != nil {
+			result.IDs, err = result.IDs.Restrict(ctx, scope.ids)
+		}
+		if err == nil && sortedSource.db != nil {
+			result.IDs, err = sortedSource.orderByField(ctx, result.IDs, strings.TrimPrefix(q.Sort, "field/"), q.Desc)
 		}
 		if ctx.Err() != nil {
 			return
@@ -373,11 +408,11 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				a.selectedAnchor = -1
 			}
 			a.ids.Set(result.IDs)
-			if scope!=nil&&a.work.selectScope==scope{
-				a.work.selectScope=nil
+			if scope != nil && a.work.selectScope == scope {
+				a.work.selectScope = nil
 				a.clearChecks()
 				a.multi.Set(true)
-				a.selectAll.Set(result.IDs.Len()>0)
+				a.selectAll.Set(result.IDs.Len() > 0)
 			}
 			a.epoch.Update(inc)
 			a.snapshots.Set(result.HasSnapshots)
@@ -486,6 +521,7 @@ func (a *App) load(id int64) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.loadCancel = cancel
 	d, edited := a.drafts[id]
+	withEcho := !a.hideEcho.Peek()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -527,7 +563,9 @@ func (a *App) load(id int64) {
 				receipt = media.Receipt{}
 			}
 			if ctx.Err() == nil {
-				details = a.db.EchoDetails(ctx, id)
+				if withEcho {
+					details = a.db.EchoDetails(ctx, id)
+				}
 				if ctx.Err() == nil && t.Stamp != r.Stamp {
 					summary := r.Summary
 					updated = a.db.UpdateProbe(ctx, t, summary) == nil
@@ -556,7 +594,9 @@ func (a *App) load(id int64) {
 			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && d.stamp != r.Stamp}
 			e.sidecarCtx = ctx
 			e.lyricKey = ui.NewSignal(e.initialLyricKey())
-			e.echo = details
+			if !a.hideEcho.Peek() {
+				e.echo = details
+			}
 			if edited && !d.lyricsKnown {
 				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
 				stored := d
@@ -565,6 +605,9 @@ func (a *App) load(id int64) {
 			}
 			a.thumbs.showActive(e)
 			a.current.Set(e)
+			if !withEcho && !a.hideEcho.Peek() {
+				a.reloadEchoDetails(e)
+			}
 			if a.player.auditionID == id {
 				a.player.auditionID = 0
 				if a.studio.Peek() == nil {
@@ -616,6 +659,10 @@ func (a *App) importSources(paths []string, startup bool) {
 	if len(paths) == 0 {
 		return
 	}
+	if a.work.dropArt != nil && !startup {
+		a.work.dropArt(paths)
+		return
+	}
 	if d := a.studio.Peek(); d != nil {
 		d.drop(paths)
 		return
@@ -635,6 +682,10 @@ func (a *App) importSources(paths []string, startup bool) {
 		}
 		ext := strings.ToLower(filepath.Ext(paths[0]))
 		if ext == ".tsv" || ext == ".csv" {
+			if a.hideEcho.Peek() {
+				a.c.Toast("已在偏好设置中关闭标签表导入")
+				return
+			}
 			a.tableFile(paths[0], false, false)
 			return
 		}
@@ -690,7 +741,9 @@ func (a *App) importSources(paths []string, startup bool) {
 				return
 			}
 			summary := fmt.Sprintf("已索引 %s 首，跳过 %s 首", count(p.Stored), count(p.Skipped))
-			if p.Seen == 0 {
+			if p.Blocked > 0 {
+				summary = fmt.Sprintf("已索引 %s 首，已屏蔽 %s 个音游路径", count(p.Stored), count(p.Blocked))
+			} else if p.Seen == 0 {
 				summary = "没有找到支持的音乐文件"
 			}
 			if errors.Is(err, context.Canceled) {

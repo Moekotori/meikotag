@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/library"
 	"meikotag/internal/media"
+	"meikotag/internal/organize"
 )
 
 var batchFieldPairs = [][2]string{{"ARTIST", "ALBUMARTIST"}, {"ALBUM", "GENRE"}, {"DATE", "DISCNUMBER"}, {"COMPOSER", "LYRICIST"}, {"LABEL", "COPYRIGHT"}}
@@ -18,6 +19,56 @@ type sharedValue struct {
 	values           []string
 	different        bool
 	present, missing int
+}
+
+// Preserve the spelling a user entered while navigating back. Converting
+// to steps is allowed only when it yields exactly the same field values.
+type batchForm struct {
+	text  map[string]string
+	empty bool
+}
+
+func captureBatch(fields map[string]*ui.Signal[string], empty bool) *batchForm {
+	f := &batchForm{text: map[string]string{}, empty: empty}
+	for k, v := range fields {
+		f.text[k] = v.Peek()
+	}
+	return f
+}
+func (f *batchForm) rules() (organize.Rules, error) {
+	op := "set"
+	if f.empty {
+		op = "fill"
+	}
+	var rules organize.Rules
+	expected := media.Tags{}
+	for _, pair := range batchFieldPairs {
+		for _, k := range pair {
+			vs := fieldValues(k, f.text[k])
+			if len(vs) == 0 {
+				continue
+			}
+			expected[k] = vs
+			rules.Steps = append(rules.Steps, organize.Action{Field: k, Op: op, From: strings.Join(vs, "；")})
+		}
+	}
+	if len(rules.Steps) == 0 {
+		return rules, nil
+	}
+	p, err := rules.Compile()
+	if err != nil {
+		return rules, err
+	}
+	check, _, err := p.Apply(media.Summary{}, nil)
+	if err != nil {
+		return rules, err
+	}
+	for k, values := range expected {
+		if !slices.Equal(values, check.Tags[k]) {
+			return rules, fmt.Errorf("「%s」包含会改变原意的分隔符或空格，请在批量编辑里预览", fieldName(k))
+		}
+	}
+	return rules, nil
 }
 
 func (v *sharedValue) add(values []string) {
@@ -154,21 +205,44 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 				a.c.Toast("每次可预览 10,000 首，请先缩小选区")
 				return
 			}
+			input := captureBatch(fields, empty.Peek())
+			rules, err := input.rules()
+			if err != nil {
+				a.notice(err)
+				return
+			}
 			a.openSheet(actionsMode)
-			if a.work.dialog.Peek() != nil {
+			if next := a.work.dialog.Peek(); next != nil {
+				req := *next
+				req.backBatch = &batchPanel{ids: p.ids, form: input}
+				if len(rules.Steps) > 0 {
+					req.initial = recipe{Mode: actionsMode, Rules: rules}
+				}
+				a.work.dialog.Set(&req)
 				a.batch.Set(nil)
 			}
-		}).Style(smallStyle)
+		}).Style(smallStyle).Tooltip("把已填内容转为可调整的规则，预览后再暂存")
 	})
 	ui.ScrollView().Style(grow, s.Gap(9), s.Padding(0, 6, 4, 0)).Children(func() {
 		for _, pair := range batchFieldPairs {
 			ui.Row().Style(s.Gap(16), s.NoShrink(true)).Children(func() {
 				for _, k := range pair {
-					v := ui.NewSignal("")
+					var initial string
+					if p.form != nil {
+						initial = p.form.text[k]
+					}
+					v := ui.NewSignal(initial)
 					fields[k] = v
 					ui.Column().Style(grow, s.Gap(4)).Children(func() {
 						ui.Row().Style(s.Height(23), s.Gap(6)).Children(func() {
-							ui.Text(fieldName(k)).Style(label, grow)
+							ui.Text(fieldName(k)).Style(label, s.NoShrink(true))
+							value := func() string {
+								if info := state.Get(); info != nil && info.checked > 0 {
+									return info.fields[k].text(k)
+								}
+								return ""
+							}
+							ui.Text(value).Style(caption, grow, s.TextColor(blue)).Tooltip(value)
 							ui.DynamicOn(state.Get, func(info *sharedSummary) {
 								if info == nil || info.checked == 0 {
 									return
@@ -185,7 +259,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 										}
 										v.Set(shared)
 										empty.Set(true)
-									}).Style(smallStyle, s.Height(23), s.TextColor(blue), s.Padding(0, 5)).Tooltip("填入「" + shared + "」并开启仅填空")
+									}).Style(smallStyle, s.Height(24), s.TextColor(blue), s.Background(tint), s.Padding(0, 6)).Tooltip("填入「" + shared + "」并开启仅填空")
 								}
 							})
 						})

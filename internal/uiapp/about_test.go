@@ -1,0 +1,100 @@
+package uiapp
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/echo"
+	"meikotag/internal/library"
+	"meikotag/internal/match"
+	"meikotag/internal/update"
+)
+
+func TestAboutEchoVisibility(t *testing.T) {
+	db, err := library.Open(filepath.Join(t.TempDir(), "about.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := New(db, nil)
+	tt := ui.NewTester(a.View, 1600, 900)
+	tt.SetScale(1.6)
+	defer tt.Close()
+	eventually(t, tt, func() bool { return tt.HasText("ECHO 曲库") })
+	click := func(name string) {
+		t.Helper()
+		if err := tt.Click(name); err != nil {
+			t.Fatal(name, err, tt.Texts())
+		}
+		tt.Advance(time.Second)
+	}
+	click("使用指南")
+	click("关于 MeikoTag")
+	if !tt.HasText("Moekotori") || !tt.HasText("ECHO 音乐播放器") || !tt.HasText("检查更新") {
+		t.Fatal(tt.Texts())
+	}
+	a.c.Post(func() { a.updates.release.Set(&update.Release{Version: "0.2.0"}) })
+	tt.Frame()
+	if !tt.HasText("下载并安装") {
+		t.Fatal(tt.Texts())
+	}
+	click("启动时自动检查更新")
+	click("关闭")
+	click("偏好设置")
+	click("屏蔽 ECHO 相关内容")
+	click("关于 MeikoTag")
+	if !tt.HasText("Moekotori") || tt.HasText("ECHO 音乐播放器") || tt.HasText("ECHO 曲库") {
+		t.Fatal(tt.Texts())
+	}
+	click("返回偏好设置")
+	click("完成")
+	if tt.HasText("ECHO 曲库") || !tt.HasText("打开音乐") {
+		t.Fatal(tt.Texts())
+	}
+	a.prefWrites.Wait()
+	again := New(db, nil)
+	defer again.close()
+	if !again.hideEcho.Peek() || again.updates.auto.Peek() {
+		t.Fatal("settings lost")
+	}
+	click("偏好设置")
+	click("屏蔽 ECHO 相关内容")
+	click("完成")
+	if !tt.HasText("ECHO 曲库") {
+		t.Fatal(tt.Texts())
+	}
+}
+
+func TestEchoVisibilityWhileEditing(t *testing.T) {
+	a, tt := newTestView(t, tempWave(t))
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	e := a.current.Peek()
+	a.c.Post(func() {
+		a.set(e, "TITLE", []string{"草稿"})
+		e.echo = []echo.Detail{{Name: "测试源库"}}
+		e.version.Update(inc)
+		a.tab.Set("echo")
+	})
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("测试源库") {
+		t.Fatal(tt.Texts())
+	}
+	for _, label := range []string{"偏好设置", "屏蔽 ECHO 相关内容", "完成"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(label, err)
+		}
+		tt.Advance(time.Second)
+	}
+	if tt.HasText("ECHO") || tt.HasText("ECHO 曲库") || a.tab.Peek() != "tags" || len(e.echo) != 0 || e.track().Title != "草稿" || a.current.Peek() != e {
+		t.Fatal(tt.Texts())
+	}
+	a.c.Post(func() { a.batchMatch(match.All) })
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("同名歌词") || tt.HasText("ECHO 曲库") {
+		t.Fatal(tt.Texts())
+	}
+}

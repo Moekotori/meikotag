@@ -113,7 +113,7 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 			ui.Text(fmt.Sprintf("%d / %d", p.num+1, pages)).Style(caption)
 			tool("arrow-right", "下一页", func() { sel.Set(page{p.state, p.num + 1}) }).Disabled(p.num+1 >= pages)
 			ui.Spacer()
-			action("list-checks","选中这组曲目",gentle,func(){a.selectReport(r,p.state,names[p.state])}).Disabled(sizes[p.state]==0).Style(smallStyle).Tooltip("选中当前分组的全部页面，文件写入前仍需核对")
+			action("list-checks", "选中这组曲目", gentle, func() { a.selectReport(r, p.state, names[p.state]) }).Disabled(sizes[p.state] == 0).Style(smallStyle).Tooltip("选中当前分组的全部页面，文件写入前仍需核对")
 			action("", "完成", primary, func() { a.report.Set(nil) })
 		})
 	})

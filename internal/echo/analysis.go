@@ -32,14 +32,26 @@ func (t *target) scan(row interface{ Scan(...any) error }) error {
 
 type analyzer struct {
 	*Catalog
+	folders media.RhythmFolders
 	query   string
 	args    []any
 	dbFile  os.FileInfo
 	measure func(context.Context, string, bool, bool) (analysis.Result, error)
 }
 
+// On Windows os.Stat may defer the file ID lookup until SameFile is called.
+// Capture the identity from a handle before starting a long measurement.
+func identity(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
+}
+
 func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
-	dbFile, err := os.Stat(src.Path)
+	dbFile, err := identity(src.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -57,9 +69,13 @@ func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
 		fields = "t.file_size,t.modified_ms,coalesce(t.bpm,0)<=0,t.tagged_integrated_lufs IS NULL AND NOT EXISTS(SELECT 1 FROM local_track_loudness l WHERE l.track_id=t.id)"
 		eligible = "t.cue_hidden=0 AND t.cue_file IS NULL AND t.cue_start IS NULL AND t.cue_end IS NULL AND NOT EXISTS(SELECT 1 FROM remote_tracks r WHERE r.track_id=t.id)"
 	} else if !c.GPUI && c.tables["replay_gain_measurements"] {
-		fields = "t.size_bytes,t.mtime_ms,coalesce(t.bpm,0)<=0 AND coalesce(json_extract(t.field_sources_json,'$.bpm'),'') NOT IN ('manual','embedded')," +
-			"t.replay_gain_integrated_lufs IS NULL AND coalesce(t.replay_gain_source,'')<>'tag' AND NOT EXISTS(SELECT 1 FROM replay_gain_measurements l WHERE l.track_id=t.id)"
-		eligible = "t.missing=0 AND t.analysis_status<>'analyzing' AND t.replay_gain_status<>'analyzing'"
+		fields = `t.size_bytes,t.mtime_ms,coalesce(t.bpm,0)<=0 AND t.beat_offset_ms IS NULL
+			AND CASE WHEN json_valid(t.field_sources_json) THEN json_type(t.field_sources_json)='object'
+			AND coalesce(json_extract(t.field_sources_json,'$.bpm'),'') NOT IN ('manual','embedded') ELSE 0 END,
+			t.replay_gain_integrated_lufs IS NULL AND t.replay_gain_track_gain_db IS NULL
+			AND t.replay_gain_track_peak IS NULL AND coalesce(t.replay_gain_source,'')<>'tag'
+			AND NOT EXISTS(SELECT 1 FROM replay_gain_measurements l WHERE l.track_id=t.id)`
+		eligible = "t.missing=0 AND coalesce(t.analysis_status,'')<>'analyzing' AND coalesce(t.replay_gain_status,'')<>'analyzing'"
 	} else {
 		c.Close()
 		return nil, errors.New("此 ECHO 曲库缺少分析表，请先用新版 ECHO 打开曲库")
@@ -203,15 +219,22 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 		return skip(nil)
 	}
 	ref := Ref{Source: a.Path, ID: t.id, RawPath: t.raw}
-	if err := a.Check(ctx, ref); err != nil {
+	if err := a.CheckCompletion(ctx, ref); errors.Is(err, media.ErrRhythmGame) {
+		return skip(nil)
+	} else if err != nil {
 		return skip(err)
 	}
-	fi, err := os.Stat(path)
+	if err := a.folders.Check(ctx, filepath.Dir(path)); errors.Is(err, media.ErrRhythmGame) {
+		return skip(nil)
+	} else if err != nil {
+		return skip(err)
+	}
+	fi, err := identity(path)
 	if err != nil {
 		return skip(err)
 	}
 	m := fi.ModTime()
-	if !fi.Mode().IsRegular() || fi.Size() != t.size || t.size <= 0 || (m.UnixMilli() != t.modified && m.Round(time.Millisecond).UnixMilli() != t.modified) {
+	if !fi.Mode().IsRegular() || fi.Size() != t.size || t.size <= 0 || m.Round(time.Millisecond).UnixMilli() != t.modified {
 		return skip(errors.New("文件与 ECHO 索引不一致，请先增量扫描"))
 	}
 	r, err := a.measure(ctx, path, t.bpm, t.loud)
@@ -220,6 +243,9 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	}
 	if ctx.Err() != nil {
 		return skip(ctx.Err())
+	}
+	if r.BPM == 0 && r.Loudness == nil {
+		return false, false, true, nil
 	}
 	current, err := os.Stat(a.Path)
 	if err != nil || !os.SameFile(a.dbFile, current) {
@@ -234,7 +260,7 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	if err != nil || now.raw != t.raw || now.modified != t.modified || now.size != t.size {
 		return skip(errors.New("ECHO 曲目已变化，请刷新后重试"))
 	}
-	if err = a.check(ctx, tx, ref); err != nil {
+	if err = a.check(ctx, tx, ref, true); err != nil {
 		return skip(err)
 	}
 	bpm := t.bpm && now.bpm && r.BPM > 0 && r.Confidence >= 0.68
@@ -250,6 +276,10 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	}
 	if err != nil {
 		return skip(fmt.Errorf("回传失败 · %w", err))
+	}
+	verified, err := a.lookup(ctx, tx, t.id)
+	if err != nil || verified.raw != t.raw || verified.modified != t.modified || verified.size != t.size || bpm && verified.bpm || loud && verified.loud {
+		return skip(errors.New("回传校验失败，已撤销该曲的写入"))
 	}
 	end, err := os.Stat(path)
 	if err != nil || !os.SameFile(fi, end) || end.Size() != fi.Size() || !end.ModTime().Equal(m) {

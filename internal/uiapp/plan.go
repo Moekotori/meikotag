@@ -29,9 +29,10 @@ const (
 )
 
 type planOptions struct {
-	rules *organize.Program
-	backTo *sheetRequest
-	artwork *artworkJob
+	folders               *media.RhythmFolders
+	rules                 *organize.Program
+	backTo                *sheetRequest
+	artwork               *artworkJob
 	mode                  string
 	ids                   []int64
 	pending               changeset
@@ -45,10 +46,10 @@ type planOptions struct {
 	batch                 *job
 }
 type planFile struct {
-	caution string
+	caution   string
 	coverInfo string
-	original media.Record
-	before   draft
+	original  media.Record
+	before    draft
 	// proposal is retained separately so a skipped field can be re-enabled.
 	proposal      media.Patch
 	omitted       map[string]bool
@@ -85,7 +86,7 @@ func (r *planFile) patch() media.Patch {
 		if k == coverChange {
 			p.ChangeCover = false
 			p.Cover = nil
-			p.Pictures=nil
+			p.Pictures = nil
 		} else {
 			delete(p.Tags, k)
 		}
@@ -143,8 +144,15 @@ func (a *App) preparePlan(o planOptions) {
 		o.pending = maps.Clone(a.drafts)
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	a.jobCancel = cancel
-	a.status.Set("正在准备预览…")
+	a.jobCancel = func() {
+		cancel()
+		a.status.Set("正在停止预览…")
+	}
+	if o.batch != nil && o.batch.networkMatch() {
+		a.status.Set("联网匹配 0 / " + count(len(o.ids)))
+	} else {
+		a.status.Set("正在准备预览…")
+	}
 	a.writing.Set(true)
 	go func() {
 		defer cancel()
@@ -153,11 +161,16 @@ func (a *App) preparePlan(o planOptions) {
 			err = ctx.Err()
 		}
 		a.c.Post(func() {
+			a.jobCancel = nil
 			a.status.Set("")
 			a.writing.Set(false)
 			if err != nil {
+				if o.backTo != nil && a.ctx.Err() == nil {
+					a.work.dialog.Set(o.backTo)
+				} else if o.batch != nil && o.batch.form != nil && a.ctx.Err() == nil {
+					a.batch.Set(&o.batch.batchPanel)
+				}
 				if !errors.Is(err, context.Canceled) {
-					if o.backTo!=nil{a.work.dialog.Set(o.backTo)}
 					if o.mode == pasteMode || o.mode == renameMode {
 						a.organizer.Set(&organizer{mode: o.mode, ids: o.ids, text: o.text, empty: o.empty, playlistDir: o.playlistDir})
 					}
@@ -178,6 +191,9 @@ func (a *App) preparePlan(o planOptions) {
 // and load only proposed images, sharing one buffer per directory/album.
 func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) {
 	var err error
+	if o.batch != nil && o.batch.completes() || o.mode == albumMode || o.mode == "专辑封面" || o.mode == folderMode {
+		o.folders = &media.RhythmFolders{}
+	}
 	if o.mode == pasteMode && len(o.tracks) == 0 {
 		o.tracks, err = organize.Parse(o.text)
 		if err != nil {
@@ -188,13 +204,16 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		return nil, errors.New("请分组预览，整专配对每次至多 2,000 首，其他预览至多 10,000 首")
 	}
 	p := &reviewPlan{opt: o, rows: make([]planFile, len(o.ids))}
+	if o.batch != nil {
+		return a.makeBatchPlan(ctx, p)
+	}
 	files := make([]media.Record, len(o.ids))
 	art := make(map[string]organize.Artwork)
 	artErrors := make(map[string]error)
 	var requests []library.RenameRequest
 	var renameRows []int
 	last := time.Time{}
-	budget := 128 << 20
+	budget := previewLimit
 	for i, id := range o.ids {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -205,64 +224,35 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			a.c.Post(func() { a.status.Set(message) })
 		}
 		row := &p.rows[i]
-		row.before = o.pending[id]
-		row.original.ID = id
-		t, e := a.db.Track(id)
-		if e != nil {
-			row.problem = e.Error()
-			continue
-		}
-		row.original.Summary = t
+		t, r, e := a.readPlanFile(ctx, o, id, row)
 		files[i].Summary = t
-		r, e := media.Read(t.Path)
 		if e != nil {
 			row.problem = e.Error()
 			continue
 		}
-		r.ID = id
-		if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && row.before.stamp != r.Stamp {
-			row.problem = media.ErrChanged.Error()
-			continue
-		}
-		if o.mode != renameMode {
-			if err := a.db.CheckEcho(ctx, id, t.Path); err != nil {
-				row.problem = err.Error()
-				continue
-			}
-		}
-		for k, vs := range r.Tags {
-			budget -= len(k)
-			for _, v := range vs {
-				budget -= len(v)
-			}
-		}
+		budget -= previewTagBytes(r.Tags)
 		if budget < 0 {
-			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
-		}
-		row.original = r
-		if len(r.Cover)>0{row.coverInfo=coverDescription(r.Cover,r.HasCover)}
-		row.original.Cover = nil
-		// A shared album image may already be the embedded cover. Reuse the
-		// proposed bytes for comparisons without retaining one copy per file.
-		if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
-			row.original.Cover = o.cover
+			return nil, errPreviewLimit
 		}
 		local := row.local()
 		files[i] = local
-		if o.mode == saveMode {
-			local = r
-		}
 		switch o.mode {
 		case actionsMode:
-			row.proposal,row.note,e=o.rules.Apply(local.Summary,local.Tags)
-			for k,vs:=range row.proposal.Tags{
-				if len(vs)==0{row.caution="将清除标签，请核对后勾选"}
-				budget-=len(k)
-				for _,v:=range vs{budget-=len(v)}
+			row.proposal, row.note, e = o.rules.Apply(local.Summary, local.Tags)
+			for k, vs := range row.proposal.Tags {
+				if len(vs) == 0 {
+					row.caution = clearWarning
+				}
+				budget -= len(k)
+				for _, v := range vs {
+					budget -= len(v)
+				}
 			}
 		case artworkMode:
-			if !row.before.patch.ChangeCover{local.Cover=r.Cover}
-			row.proposal,row.note,e=o.artwork.propose(ctx,local,&budget)
+			if !row.before.patch.ChangeCover {
+				local.Cover = r.Cover
+			}
+			row.proposal, row.note, e = o.artwork.propose(ctx, local, &budget)
 		case renameMode:
 			if !row.before.patch.Empty() {
 				row.problem = "请先保存或撤销此曲草稿"
@@ -313,40 +303,22 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		case pasteMode, albumMode, numberMode:
 			continue
 		default:
-			if o.batch == nil {
-				return nil, errors.New("缺少批量处理设置")
-			}
-			if !row.before.patch.ChangeCover {
-				local.Cover = r.Cover
-			}
-			if !o.batch.drafts && !row.before.patch.Empty() {
-				row.note = "已有草稿，已跳过"
-				continue
-			}
-			row.proposal, row.note, e = a.batchPatch(ctx, local, *o.batch)
-			if !o.batch.drafts {
-				budget -= len(row.proposal.Cover)
-				for _, vs := range row.proposal.Tags {
-					for _, v := range vs {
-						budget -= len(v)
-					}
-				}
-			}
+			return nil, errors.New("缺少批量处理设置")
 		}
 		if budget < 0 {
-			return nil, errors.New("预览内容超过 128 MiB，请分批处理")
+			return nil, errPreviewLimit
 		}
 		if e != nil {
 			row.problem = e.Error()
 		}
-		row.selected = row.ready()&&row.caution==""
+		row.selected = row.ready() && row.caution == ""
 	}
-	if o.rules!=nil{
-		for i,warning:=range o.rules.CreditWarnings(files){
-			row:=&p.rows[i]
-			if warning!=""&&len(row.proposal.Tags["ALBUMARTIST"])>0{
-				row.caution=warning
-				row.selected=false
+	if o.rules != nil {
+		for i, warning := range o.rules.CreditWarnings(files) {
+			row := &p.rows[i]
+			if warning != "" && len(row.proposal.Tags["ALBUMARTIST"]) > 0 {
+				row.caution = warning
+				row.selected = false
 			}
 		}
 	}

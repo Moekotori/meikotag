@@ -71,7 +71,9 @@ func canonical(s string) string {
 
 var instrumentalPattern = regexp.MustCompile(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`)
 
-func Instrumental(title string) bool { return instrumentalPattern.MatchString(title) }
+func Instrumental(title string) bool {
+	return instrumentalPattern.MatchString(strings.ReplaceAll(title, "_", " "))
+}
 
 var variations = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
@@ -207,6 +209,10 @@ func Rank(q Query, list []Candidate) {
 	for i := range list {
 		list[i].Score = Compare(q, list[i].Query)
 	}
+	sortScored(list)
+}
+
+func sortScored(list []Candidate) {
 	slices.SortStableFunc(list, func(a, b Candidate) int {
 		if n := cmp.Compare(b.Score.Total, a.Score.Total); n != 0 {
 			return n

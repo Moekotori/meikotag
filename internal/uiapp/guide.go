@@ -20,6 +20,12 @@ func (a *App) guideMenu(m *ui.Menu) {
 		m.Item(label).Subtitle("点序号勾选，按住 Shift 连选").Shortcut(ui.Cmd, ui.KeyA).
 			Disabled(n == 0 || a.querying.Peek()).OnClick(a.toggleAll)
 		off := a.organizeDisabled()
+		m.Submenu("筛选与批量整理", func(sub *ui.Menu) {
+			sub.Item(filtersMode+"…").Subtitle("按缺失字段、文字或数值范围找歌").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
+			sub.Item(actionsMode+"…").Subtitle("先试算，再逐首核对并暂存").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
+			sub.Item(columnsMode+"…").Subtitle("显示碟号、音轨、厂牌或自定义标签").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
+			sub.Item(artworkMode + "…").Subtitle("统一主图或逐首压缩已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
+		})
 		m.Item("粘贴曲目表…").Subtitle("按列表顺序填入曲名、艺术家等标签").Shortcut(ui.Cmd, ui.KeyI).
 			Disabled(off).OnClick(func() { a.organize(pasteMode) })
 		m.Item("整专匹配…").Subtitle("搜索专辑，核对曲序和标签差异").Shortcut(ui.Cmd|ui.Shift, ui.KeyM).
@@ -29,4 +35,5 @@ func (a *App) guideMenu(m *ui.Menu) {
 	}
 	m.Separator()
 	m.Item("快捷键").Shortcut(0, ui.KeyF1).OnClick(func() { a.help.Set(true) })
+	m.Item("关于 MeikoTag").Subtitle("版本、更新与作者").OnClick(a.showAbout)
 }

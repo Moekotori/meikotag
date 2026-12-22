@@ -309,18 +309,18 @@ func resizeASF(ctx context.Context, f *os.File, from, end, delta int64) error {
 	if delta == 0 {
 		return nil
 	}
-	buf := bufPool.Get().(*[]byte)
-	defer bufPool.Put(buf)
+	buf := borrowBlock()
+	defer buf.release()
 	for left := end - from; left > 0; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n := min(left, int64(len(*buf)))
+		n := min(left, int64(len(buf)))
 		pos := end - left
 		if delta > 0 {
 			pos = from + left - n
 		}
-		part := (*buf)[:n]
+		part := buf[:n]
 		if _, err := f.ReadAt(part, pos); err != nil {
 			return err
 		}

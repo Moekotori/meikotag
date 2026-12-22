@@ -17,7 +17,13 @@ func (d *lyricDesk) side() {
 			tabs = append(tabs, scopeChoice{"voice", "演唱信息"})
 		}
 		tabs = append(tabs, scopeChoice{"preview", "预览"})
-		tabStrip(tabs, d.mode.Get, func(id string) { d.mode.Set(id); clear(d.invalid); d.group = "" }, 73)
+		tabStrip(tabs, d.mode.Get, func(id string) {
+			d.mode.Set(id)
+			d.a.choices.LyricMode = id
+			d.a.savePrefsSoon()
+			clear(d.invalid)
+			d.group = ""
+		}, 73)
 		ui.Spacer()
 		tool("chevron-up", "上一行", func() { d.selectRow(d.current.Peek()-1, true, true) }).Disabled(func() bool { return d.current.Get() == 0 })
 		tool("chevron-down", "下一行", func() { d.selectRow(d.current.Peek()+1, true, true) }).Disabled(func() bool { d.tick.Get(); return d.current.Get()+1 >= len(d.book.Cues) })
@@ -138,7 +144,7 @@ func (d *lyricDesk) vocals(i int) {
 		d.textField(i, "agent", "演唱者 ID", "例如 v1")
 		d.textField(i, "part", "歌曲段落", "例如 verse 或 chorus")
 		d.textField(i, "backing", "和声", "第一条和声，保留其他声部")
-		ui.Text("演唱信息保存在 ECHO 歌词中。使用分轨时会保留 ECHO 文档。改写和声文字会清除该声部原有的逐字时间。").Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.65))
+		ui.Text("演唱信息保存在多轨 JSON 中。使用分轨时会保留完整文档。改写和声文字会清除该声部原有的逐字时间。").Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.65))
 	})
 }
 

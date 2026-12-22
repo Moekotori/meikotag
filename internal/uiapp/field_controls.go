@@ -135,7 +135,14 @@ func fieldControl(key *ui.Signal[string], readOnly bool, labelText string, style
 			fieldMenu(key, readOnly, custom, m)
 		}
 		ui.Show(custom, func() {
-			ui.TextInput(key).Label(labelText+"标签名").Style(fieldStyle, grow, s.Height(33), s.FontSize(13), s.Padding(4, 7)).Placeholder("自定义标签名")
+			input := ui.TextInput(key).Label(labelText+"标签名").Style(fieldStyle, grow, s.Height(33), s.FontSize(13), s.Padding(4, 7)).Placeholder("自定义标签名")
+			if key.Peek() == "" {
+				ui.Current().Post(func() {
+					if input.Valid() {
+						input.Focus()
+					}
+				})
+			}
 			tool("chevron-down", labelText+"选项", nil).Style(s.Width(24)).Menu(open)
 		}, func() {
 			ui.Button("").Label(labelText).Style(button, grow, s.Height(33), s.Justify(s.Start), s.Padding(0, 9)).Menu(open).Children(func() {
@@ -147,10 +154,18 @@ func fieldControl(key *ui.Signal[string], readOnly bool, labelText string, style
 }
 
 func (a *App) recipeBar(mode string, name *ui.Signal[string], current func() recipe, load func(recipe)) {
-	ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
-		action("list-music", "载入预设", button, nil).Menu(func(m *ui.Menu) {
+	editing := ui.NewSignal(false)
+	previous := ui.NewSignal[*recipe](nil)
+	use := func(item recipe) {
+		last := current()
+		previous.Set(&last)
+		load(item)
+		editing.Set(false)
+	}
+	ui.Row().Style(s.NoShrink(true), s.Height(37), s.Gap(7)).Children(func() {
+		action("list-music", "全部预设", button, nil).Style(smallStyle).Menu(func(m *ui.Menu) {
 			for _, item := range builtins(mode) {
-				m.Item(item.Name).OnClick(func() { load(item) })
+				m.Item(item.Name).OnClick(func() { use(item) })
 			}
 			var own []recipe
 			for _, v := range a.work.config.Saved {
@@ -163,7 +178,7 @@ func (a *App) recipeBar(mode string, name *ui.Signal[string], current func() rec
 			}
 			m.Separator()
 			for _, v := range own {
-				m.Item(v.Name).OnClick(func() { load(v) })
+				m.Item(v.Name).OnClick(func() { use(v) })
 			}
 			m.Separator()
 			m.Submenu("移除我的预设", func(sub *ui.Menu) {
@@ -177,18 +192,52 @@ func (a *App) recipeBar(mode string, name *ui.Signal[string], current func() rec
 				}
 			})
 		})
-		ui.TextInput(name).Label("预设名称").Placeholder("输入预设名称，下次可以直接使用").Style(fieldStyle, grow, s.FontSize(13))
-		action("save", "保存预设", gentle, func() {
-			v := current()
-			v.Name = strings.TrimSpace(name.Peek())
-			for _, saved := range a.work.config.Saved {
-				if saved.Mode == v.Mode && strings.EqualFold(saved.Name, v.Name) {
-					a.ask("更新同名预设？", fmt.Sprintf("替换「%s」的现有设置，不写入音频文件。", saved.Name), "更新", func() { a.saveRecipe(v) })
-					return
+		ui.Show(editing, func() {
+			save := func() {
+				v := current()
+				v.Name = strings.TrimSpace(name.Peek())
+				for _, saved := range a.work.config.Saved {
+					if saved.Mode == v.Mode && strings.EqualFold(saved.Name, v.Name) {
+						a.ask("更新同名预设？", fmt.Sprintf("替换「%s」的现有设置，不写入音频文件。", saved.Name), "更新", func() {
+							if a.saveRecipe(v) {
+								editing.Set(false)
+							}
+						})
+						return
+					}
+				}
+				if a.saveRecipe(v) {
+					editing.Set(false)
 				}
 			}
-			a.saveRecipe(v)
-		}).Disabled(func() bool { return strings.TrimSpace(name.Get()) == "" })
+			input := ui.TextInput(name).OnSubmit(save).Label("预设名称").Placeholder("为这组设置命名").Style(fieldStyle, grow, s.Height(32), s.FontSize(13))
+			a.c.Post(func() {
+				if input.Valid() {
+					input.Focus()
+				}
+			})
+			action("save", "保存预设", gentle, save).Style(smallStyle).Disabled(func() bool { return strings.TrimSpace(name.Get()) == "" })
+			tool("x", "取消命名", func() { editing.Set(false) })
+		}, func() {
+			items := builtins(mode)
+			limit := 3
+			if mode == columnsMode {
+				limit = 2
+			}
+			for _, item := range items[:min(limit, len(items))] {
+				action("", item.Name, ghost, func() { use(item) }).Style(smallStyle, s.Background(mist), s.When(func() bool { return name.Get() == item.Name }, s.TextColor(blue), s.Background(tint)))
+			}
+			ui.Spacer()
+			ui.Show(func() bool { return previous.Get() != nil }, func() {
+				tool("undo-2", "撤销载入预设", func() {
+					if v := previous.Peek(); v != nil {
+						load(*v)
+						previous.Set(nil)
+					}
+				})
+			})
+			action("save", "存为预设", gentle, func() { editing.Set(true) }).Style(smallStyle)
+		})
 	})
 }
 func builtins(mode string) []recipe {

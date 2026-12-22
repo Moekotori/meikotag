@@ -2,13 +2,26 @@
 
 2026-12-22 · Windows 桌面版 · 核对基线为 `c15542f` 和调研时的本地改动
 
+**本地实现进度**　下文记录改动前的缺口和复现。P0、P1 已在 Windows 工作区实现，操作入口见[使用手册](../GUIDE.md#筛选与批量规则)，[交互核对](tag-workbench.md)包含实际界面和验证边界。
+
+| 优先级 | 已落实的改动 | 检查方式 |
+| --- | --- | --- |
+| P0 | MP3 的录音、发行标识兼容，冲突时交给用户选择 | [ID3v2.3、v2.4 读写、TagLib 交叉回读与备份检查](../internal/media/musicbrainz_test.go) |
+| P0 | 组合筛选、可复用规则和自定义列，筛选后直接处理结果 | [规则和专辑署名保护](../internal/organize/rules_test.go)与[列表、预览、暂存、整组撤销](../internal/uiapp/workbench_test.go) |
+| P1 | 旧编码修复、繁简转换、共用封面、逐首缩放转码和多图管理 | [图片处理](../internal/artwork/adjust_test.go)与[图片顺序、描述、主图和音频保留](../internal/media/gallery_test.go) |
+| P1 | 选区共同值只补空、跳过伴奏歌词、按报告整组重选 | [返回不丢输入、清除确认和报告重选](../internal/uiapp/workbench_review_test.go)，[歌词请求检查](../internal/match/instrumental_test.go) |
+
+查重、缺轨清单、声纹查询等列在「继续补齐的工作流」中，未计入本轮 P0、P1。
+
+## 调研时的判断
+
 **先修 MP3 的 MusicBrainz 标识兼容问题。新功能优先做条件筛选、可复用的批量操作和自定义列。** 这三项能让用户直接在列表里找出问题，按每首歌的原值生成修改，再用已有的差异预览核对。
 
 例如，选中几张专辑后，筛出「有艺术家、缺专辑艺术家」的曲目。对整张专辑艺人一致的歌曲，一次填入各自的艺人。合集、多人合作和只选了部分曲目的专辑留给用户核对。下一批文件可以复用同一套规则。
 
 对照对象包括 Mp3tag、MusicBrainz Picard、Kid3、TagScanner、音乐标签 PC 版、Music Tag Web、beets 和 One Tagger。优先级按能省多少重复操作、写入风险和现有能力能否复用判断。竞品依据来自开发者文档、项目说明和注明出处的社区示例，未逐个安装。MeikoTag 依据本地代码和文档，其中 MP3 标识问题做了短测。没有使用真实曲库或向外部服务提交音频。
 
-## 先修一处已复现的互操作问题
+## 改动前复现的互操作问题
 
 [Mp3tag 的字段映射](https://docs.mp3tag.de/mapping/)和 [Picard 的字段映射](https://picard-docs.musicbrainz.org/en/latest/appendices/tag_mapping.html)对这两个标识的 MP3 写法一致。当前 MeikoTag 的原生 ID3 路径会把同一含义当成不同字段。
 
@@ -27,9 +40,9 @@
 
 **验收建议**　兼容读取通行写法和 MeikoTag 旧写法。已有值时仅填空应产生零项 ID 修改。遇到两套不同的值要提示冲突，显式替换后每种标识只有一个有效值。修改曲名时保留原标识、其他来源的 UFID 和未知帧。
 
-## 下一版值得优先做的功能
+## 最初列出的五项优先功能
 
-| 顺序 | 用户想完成的事 | MeikoTag 现状 | 建议的首版范围与竞品依据 |
+| 顺序 | 用户想完成的事 | 改动前的 MeikoTag | 建议的首版范围与竞品依据 |
 | --- | --- | --- | --- |
 | 1 | 找到有特定问题的一批歌 | [关键词搜索和固定筛选](../internal/library/store.go)可叠加。「标签不全」只查曲名、艺术家和专辑。 | 用字段、条件、值组成筛选行，支持缺失、包含、相等、数值范围、全部或任一满足。常用条件可收藏。参考 [Mp3tag 筛选](https://docs.mp3tag.de/filter/)。 |
 | 2 | 按每首歌的原值批量改标签 | [普通批量编辑](../internal/uiapp/batch.go)提供 10 个固定字段，留空表示保留。[快速整理](../internal/uiapp/tools.go)可单曲清空格、转半角、复制艺术家。歌词查找替换不能直接用在整批标签上。 | 支持扩展和自定义字段，明确区分保留、填空、覆盖、清除。加入字段复制、前后缀、文本或正则替换、多值拆分与去重，按顺序保存成预设。参考 [Mp3tag 动作组](https://docs.mp3tag.de/actions/)、[扩展标签](https://docs.mp3tag.de/extended-tags/)和[音乐标签 PC 版](https://www.cnblogs.com/vinlxc/p/11347744.html)。 |

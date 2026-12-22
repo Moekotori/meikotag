@@ -8,17 +8,19 @@
 
 | 包 | 主要入口与职责 | 允许依赖 |
 | --- | --- | --- |
-| [uiapp](internal/uiapp/) | `app.go`、`workspace.go` 组织界面，`plan.go` 构建预览，`history.go` 管理草稿历史，`edit.go`、`batch.go` 编排保存任务，`playback.go` 控制试听 | artwork、audition、boundedfile、echo、library、lyrics、match、media、organize |
+| [uiapp](internal/uiapp/) | `app.go`、`workspace.go` 组织界面，`plan.go` 构建预览，`history.go` 管理草稿历史，`edit.go`、`batch.go` 编排保存任务，`playback.go` 控制试听，`about.go`、`updates.go` 管理关于与更新状态 | artwork、audition、boundedfile、echo、library、lyrics、match、media、organize、update |
+| [update](internal/update/) | 歌曲匹配不处理程序发布和替换。`github.go` 查询固定仓库的正式版，`install.go` 流式下载、校验便携包并备份、替换程序，不接触界面、曲库和音频 | 无 |
 | [audition](internal/audition/) | `open.go` 将按需解码器接到 MyGo 试听播放器。`packets.go` 处理 Ogg 与 Matroska 的音频包，复用 MyGo 的 FLAC、AAC 接口，使用 Pion 补足 Opus 解码。文件读写端无需依赖播放器或窗口 | media |
 | [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调音频、备份、歌词和歌单的联动更名，`query_ids.go`、`order.go` 管理查询结果和顺序，`pages.go` 按用途读取摘要或文件状态，`report.go` 记录批次结果 | echo、media、lyrics、playlist |
 | [playlist](internal/playlist/) | 歌单有各自的路径、转义和编码规则，无法用音频标签或歌词解析器代替。`rewrite.go` 只对传入的文本和已确认的路径映射做转换，不读写磁盘，不接触数据库 | 无 |
-| [echo](internal/echo/) | `catalog.go`、`detail.go` 读取 ECHO 源库，`table.go` 转换标签表 | lyrics、media |
+| [echo](internal/echo/) | `catalog.go`、`detail.go` 只读浏览，`table.go` 转换标签表，`analysis.go`、`analysis_write.go` 核对目标并按 GPUI 或 Community 结构回传缺失的测量值 | analysis、lyrics、media |
+| [analysis](internal/analysis/) | 试听解码器可能提前混音，无法提供原声道真峰值。仅分析时调用 FFmpeg，`measure.go` 控制单次解码和取消，`meter.go` 读取 EBU R128 与直方图，`tempo.go` 从有限的节拍包络估计 BPM。不访问曲库或播放器 | 无 |
 | [match](internal/match/) | `client.go`、`additional.go` 请求各来源，`search.go` 补搜与重试，`album.go` 查询整专，`score.go` 评分，`routing.go`、`resolve.go` 生成候选变更 | media |
-| [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件 | lyrics、match、media |
+| [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件。`filter.go`、`rules.go` 编译和应用标签条件与操作，`rule_review.go` 核对整专署名，`charset.go`、`han_windows.go` 转换文字 | lyrics、match、media |
 | [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复。`caf.go`、`matroska*.go`、`mobile_audio.go` 处理容器，`pcm.go`、`ogg_audio.go`、`matroska_audio.go` 提供可定位的音频读取接口，`adts.go` 统计 AAC 帧 | boundedfile |
 | [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对同名分轨，`midi.go` 只读提取。格式解析汇入 `sheet.go` 的行与词，`timing.go` 调度偏移与转换，`sheet_output.go`、`extra_output.go`、`portable_output.go` 生成目标格式 | boundedfile |
 | [boundedfile](internal/boundedfile/) | 封面、歌词和壁纸都要按长度限额读取普通文件。`os.ReadFile` 无读取上限，`io.ReadAll` 需要分段扩容。`read.go` 从同一文件句柄检查大小并一次分配，检测读取时的长度变化，内容校验由调用方负责 | 无 |
-| [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现 | 无 |
+| [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现。`adjust.go` 控制裁切、方向及有界转码，`area.go` 逐行缩小大图 | 无 |
 
 ### 文件与接口
 
@@ -31,20 +33,31 @@
 
 | 要改的行为 | 从这里追踪 |
 | --- | --- |
-| Windows 持续集成与打包 | [ci.yml](.github/workflows/ci.yml) 校验依赖 → [build.ps1](build.ps1) 用 MyGo 原生副本运行测试、构建并打包程序、文档、`LICENSE` 和第三方许可 → 用同一份 `native.mod` 执行 `go vet` → 上传便携 ZIP。CI 的 Go 缓存路径与 [with-build-env.ps1](tools/with-build-env.ps1) 保持一致。 |
-| 单曲打开、目录扫描 | `uiapp/app.go` → `library/scan.go` 的 `OpenForEdit` → 单曲优先用 `media.Read`，其余交给 `Scan` 按需调用 `media.Probe` → 索引 |
-| 单曲、批量保存 | [edit.go](internal/uiapp/edit.go) 的 `save` 或 [batch.go](internal/uiapp/batch.go) 的 `process` → `CheckEcho` → `media.Save` → `Store.RecordSave` |
+| 偏好设置 | `uiapp/workspace.go` 通过页面状态切换保留首页、曲库或歌词工作区，`settings.go` 显示独立设置页及主题、关于子页。返回或 Esc 回上一级，完成回到原工作区。`choices.go` 按曲库恢复并校验工具选项，排除选区、草稿和操作确认。`preferences.go` 合并连续修改，按最后成功快照筛出变化的键，异步交给 `Store.SetPreferences`，退出前提交末次值并等待写入。 |
+| 更新下载源 | 偏好设置和关于页共用 `uiapp/about.go` 的选择控件。`update/source.go` 在开始安装时按选择为固定资产 URL 加 HTTPS 镜像前缀。镜像只提供 ZIP，版本、长度和摘要始终由 `update/github.go` 向 GitHub 官方 API 查询。 |
+| 关于与更新 | `uiapp/app.go` 窗口就绪后延迟检查，或从使用指南、偏好设置进入「关于」。`uiapp/updates.go` 串行检查、安装和重启。仅接受发布工作流生成的正式版标签与固定资产名，按 GitHub 返回的长度和 SHA-256 校验 ZIP，只解压根目录的 MeikoTag.exe，核对构建信息和原文件状态后同目录替换，失败尝试回退。 |
+| 屏蔽 ECHO | `uiapp/echo_visibility.go` 按索引保存偏好，联动首页、侧栏、详情、关于和批量工具。取消可选的源库读取与补全回退。已经导入的内容、歌词格式和 `CheckEcho` 写前检查保持有效。 |
+| ECHO 分析与回传 | `uiapp/echo_analysis.go` 确认曲库与范围 → `echo.Analyze` 每次读取 128 条，选曲时由 `library.EchoSelection` 分页核对源库关联 → 关闭读取游标，核对文件、待写任务并在事务外执行 `analysis.Measure` → 单曲短事务复核范围、缺失项、待写任务和文件身份，再一起提交 BPM、响度与缓存。停止保留已提交曲目。普通导入、详情和标签保存不取得源库写权限。 |
+| Windows 持续集成与打包 | [ci.yml](.github/workflows/ci.yml) 校验依赖 → [build.ps1](build.ps1) 用 MyGo 原生副本运行测试、构建并打包程序、文档、`LICENSE` 和第三方许可 → 用同一份 `native.mod` 执行 `go vet` → 上传便携 ZIP。[首页](README.md) 与[使用手册](GUIDE.md) 一起打包，离线副本省略徽标和截图。CI 的 Go 缓存路径与 [with-build-env.ps1](tools/with-build-env.ps1) 保持一致。 |
+| 单曲打开、目录扫描 | `uiapp/app.go` → `library/scan.go` 的 `OpenForEdit` → 单曲优先用 `media.Read`，其余交给 `Scan` 按需调用 `media.Probe` → 索引。原生 FLAC、MPEG、分块音频等用同一文件句柄取得状态和解析数据，`media/window_pool.go` 最多保留 8 个 8 KiB 头部缓冲。`library/pages.go` 复查时只取编号、路径、大小和修改时间。 |
+| 单曲、批量保存 | [edit.go](internal/uiapp/edit.go) 的 `save` 或 [batch.go](internal/uiapp/batch.go) 的 `process` → `CheckEcho` 或补全专用的 `CheckCompletion` → `media.Save` → `Store.RecordSave`。`media/save.go` 的 `copySections` 合并相邻小块，`stream_block.go` 通过弱引用复用 512 KiB 缓冲。单曲保存后 `load` 重新核对索引、路径和磁盘状态，通过后复用已校验的记录。`updateSavedRow` 仅在无筛选、排序值不变且已有目标页时更新单行。 |
+| 批量调度与预览 | `uiapp/batch_workers.go` 供 `batch.go` 和 `plan_batch.go` 共用。联网仅标签、仅歌词各最多并行 4 首，含封面和本地写入最多并行 3 首，导出仍逐项执行，重命名保留整批事务。进度按完成数刷新，结果窗口最多为工作线程数的两倍，预览和报告按选区顺序收集。取消后收齐已提交结果，只清理已落盘的草稿。预览总预算 128 MiB，共用封面只计一次。 |
 | 整理与导入 | `uiapp/organizer.go` 获取按屏幕顺序排列的选区，`organize` 独立处理剪贴板、文件命名规则、专辑配对和编号。这些操作需要跨多首曲目核对，单首候选评分无法保证一对一分配。`uiapp/plan.go` 生成差异，`plan_view.go` 核对后按组暂存。 |
+| 组合筛选、自定义列和报告重选 | `uiapp/workbench.go` 载入预设与列布局，`scope.go` 在后台分页合并摘要和同版本草稿。`library/fields.go` 最多并行读取两首，按路径和文件状态缓存 512 份小文本，主动操作复核缓存。`media/text_fields.go` 优先跳过原生 MP3 与 FLAC 的图片。`columns.go` 只加载可见行，`column_sort.go` 对扩展列排序。`library/restrict.go` 将关键词结果与筛选快照求交，核对报告批次后按整组重选。 |
+| 共同值、批量规则与审阅 | `uiapp/common_fields.go` 排除草稿并核对共同值，转为规则时验证值不变。`rule_form.go`、`rule_sample.go` 每组六首试算，`organize` 只生成差异。`plan.go` 对全选区重新读盘，`plan_compare.go` 提供逐字段取舍及清除确认，整组进入 `history.go`。自动补词由 `batch.go` 和 `match.Instrumental` 控制，手动搜索仍可用。 |
+| 图片调整和多图保存 | `uiapp/cover_batch.go` 调用 `artwork.Adjust`，相同图片在同一批共享结果。`pictures.go`、`picture_view.go` 按需打开原生图片列表。`media/gallery.go` 定义有序的 `PictureList`，nil 只按原路径处理主图，非 nil 空列表明确删除全部。`id3.go`、`flac.go` 保留未改图块，`save.go` 在替换前回读多图顺序、类型、描述和内容。 |
+| MusicBrainz 标识 | `media/musicbrainz.go` 归一旧 TXXX 和标准 ID3 键，录音 ID 通过指定所有者的 UFID 保存。其他所有者的帧不动。`match/resolve.go` 和规则均保护冲突值，`uiapp/inspector.go` 在扩展页提供明确选择。 |
 | 表格编辑与撤销 | `uiapp/cell.go` 从实际标签初始化输入，`history.go` 按组发布不可变草稿快照。同一字段连续输入只替换当前步骤的终点，复用其他字段的只读值。保存或移除曲目后从历史中剔除对应 ID，部分失败不清除其他文件的草稿。 |
-| 多来源补全 | `uiapp/online.go` 和 `sources.go` 保存每个字段的显式选择。批量按类别指定来源时，由 `match/routing.go` 检查每个候选和跨来源录音的一致性。 |
+| 音游目录保护 | `media/rhythm.go` 按完整目录名、谱面与游戏数据文件识别音游目录。`library/scan.go` 在发出音频任务前检查目录，单曲和直接指定的子目录也检查上级路径。ECHO 快照只读路径和可选的 `scan_game`，不遍历磁盘。旧索引的单曲、批量补全和整专预览经 `library.CheckCompletion` 核对磁盘目录及关联源库，ECHO 分析也跳过音游。同目录共享检查，跨目录并行读取。缓存仅在任务内复用，最多 1,024 项。手动编辑和恢复保留原有校验。 |
+| 多来源补全 | `uiapp/online.go` 和 `sources.go` 保存每个字段的显式选择。批量按类别指定来源时，由 `match/routing.go` 检查每个候选和跨来源录音的一致性。`match/search.go` 为每首曲目独立打分，`resolve.go` 并发获取互不依赖的歌词、逐字歌词与封面。同一录音的标签和封面共用详情。`match/requests.go` 按主机排队，保留各平台请求间隔，每个客户端最多 8 个在途 HTTP 请求。相同地址与大小限制共享请求，已校验的封面最多保留 4 张、合计 4 MiB。 |
 | 模板重命名 | `organize/template.go` 生成同目录文件名。`library/rename_links.go` 按目录汇总歌词和本地歌单，复用 `lyrics` 的后缀规则和 `playlist.Rewrite` 的路径解析。确认时只重算勾选的映射，核对文件身份、内容和目标占用，在事务前为每份歌单准备并回读一份临时文件。`library/rename.go` 在一次 SQLite 事务内更新路径、搜索文档与恢复记录，独占移动音频、备份、外置歌词及歌单。失败时按相反顺序回退。歌单原件留在歌单目录的 `.meikotag-backups`，音频和外置歌词不改写内容。 |
 | 恢复原文件 | `uiapp/edit.go` 的 `undo` → `media.Restore` → `Store.RecordSave` 刷新摘要与恢复记录 |
 | 歌词导入、导出 | `lyrics.FindSidecars` 与 `uiapp/offline.go` 校验分轨，详细编辑和批量导入共用配对逻辑。工作台显式导出使用 `Sheet.Render` 和 `lyrics.Export`。批量导出经 `organize.ExportAs` 保留原始分轨或由 `organize/lyrics.go` 选择唯一原文，和单曲共用 `lyrics.ExportTrack`、`lyrics.Suffix`。内嵌歌词走音频保存流程 |
 | 音频与附件保存 | Matroska 只移动标签与附件，保留音频块偏移并修正索引。各格式统一交给 `media.Save` 回读校验、备份和替换。Windows 替换与恢复遇到文件短暂占用时最多重试三次，重试前核对两端状态 |
 | 检索与列表 | `uiapp/catalog.go` 处理搜索、多选和焦点 → `library/store.go`、`query_ids.go`、`membership.go` 在同一快照内分批读取命中编号 → `pages.go` 加载目标页 → `uiapp/cache.go`、`track_row.go` 只重建摘要变化的行 |
 | 核对与还原草稿 | `uiapp/inspector.go` 的「已修改」打开 `review.go` → 核对歌曲与草稿版本 → 仅还原勾选项，更新草稿和「未保存」列表。写入仍由保存操作发起 |
-| 主题与背景 | `uiapp/dialogs.go` → `theme_gallery.go`、`wallpaper_controls.go`。配色由 `presets.go` 和 `theme.go` 映射到窗口主题。背景由 `wallpaper.go` 在后台单任务按文件长度限量读取，交给 `decodeFor` 复用 `media.CoverInfo` 校验和缩放。`wallpaper_effects.go` 管理效果预设，`wallpaper_surface.go` 统一计算各区域的透明度，`backdrop.go` 叠加壁纸与底色。原生构建通过 `tools/mygo/wallpaper.go.txt` 复用位图缩小层级，按模糊半径在源图上过滤，每个视图仅保留最近的过滤结果和一份最多 131,072 像素的合成结果。普通 Go 构建使用 MyGo 自带图层。设置按曲库保存，连续调节合并写入偏好，退出时提交末次值。 |
-| 切歌与动效 | `uiapp/playback.go` 按当前结果切歌，`app.go` 核对加载序号和试听目标。`workspace.go` 短暂保留旧布局时禁用旧控件，`motion.go` 负责过渡和减少动态效果 |
+| 主题与背景 | `uiapp/settings.go` → `theme_gallery.go`、`wallpaper_controls.go`。配色由 `presets.go` 和 `theme.go` 映射到窗口主题。背景由 `wallpaper.go` 在后台单任务按文件长度限量读取，交给 `decodeFor` 复用 `media.CoverInfo` 校验和缩放。`wallpaper_effects.go` 管理效果预设，`wallpaper_surface.go` 统一计算各区域的透明度，`backdrop.go` 叠加壁纸与底色。原生构建通过 `tools/mygo/wallpaper.go.txt` 复用位图缩小层级，按模糊半径在源图上过滤，每个视图仅保留最近的过滤结果和一份最多 131,072 像素的合成结果。普通 Go 构建使用 MyGo 自带图层。设置按曲库保存，连续调节合并写入偏好，退出时提交末次值。 |
+| 切歌与动效 | `uiapp/playback.go` 按当前结果切歌，`app.go` 核对加载序号和试听目标。`workspace.go` 短暂保留旧布局时禁用旧控件，`motion.go` 负责过渡和减少动态效果。`thumbnail_queue.go` 延迟加载可见行，移出视野就取消，同时最多读取两张列表封面。选中歌曲单独加载，歌词编辑、预览和精调通过 `lyrics.go` 按需查找同名文件。 |
 | 试听与打轴 | `uiapp/playback.go` 限制并发打开并负责释放，`playback_clock.go` 为进度和歌词共用一次计时，窗口隐藏只保留行循环所需的唤醒。`seekbar.go` 松手提交跳转，打轴直接读取播放器位置。原生包在 `tools/mygo-overlay.ps1` 校验上游源码后为每个 FLAC 解码器复用一块立体声缓冲。 |
 | 歌词查找与微调 | `uiapp/lyric_view.go` → `lyric_desk.go` 查找匹配行，查找不定位音频。逐字微调和拖动共用 `lyric_timeline.go` 的边界约束，松开才提交一次拖动 |
 
@@ -54,7 +67,7 @@
 2. **控制复制。** 音频原始数据按段或按流复制，复用有上限的缓冲区。禁止为修改标签将完整音频装入内存。新增格式复用 [save.go](internal/media/save.go) 的提交逻辑，禁止自行覆盖原件。
 3. **保留完整校验。** 保存前检查变更和原文件状态。同目录写临时文件，回读核对标签、未改字段、封面与音频参数，完成同步。按用户设置保留备份，替换前再次检查取消和文件变化。禁止为提速擅自关闭备份、跳过同步或削弱冲突检测。
 4. **失败可恢复。** 替换前失败或取消须保住原件与上次可用备份，清理临时文件。文件替换成功后用返回的摘要和回执更新索引。索引失败必须单独提示，禁止盲目重写已成功的音频。
-5. **限制并发。** 当前 `Save` 与 `Restore` 共用写锁。同一文件的保存、恢复必须互斥。跨文件并发优化须限制并发数，验证路径冲突、取消和恢复。禁止为每首歌无限创建 goroutine，禁止在数据库写事务中等待网络或音频复制。
+5. **限制并发。** `media/write_gate.go` 为 `Save` 和 `Restore` 共用，最多同时处理 3 个文件。同路径或文件身份重叠的原件、备份必须互斥。排队可取消，获准后仍须核对文件状态。变动时验证路径冲突、取消和恢复。禁止为每首歌无限创建 goroutine，禁止在数据库写事务中等待网络或音频复制。
 
 ## 性能与验收
 

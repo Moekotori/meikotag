@@ -11,14 +11,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
 
 const BackupFolder = ".meikotag-backups"
 
-var writeLock sync.Mutex
 var ErrChanged = errors.New("文件已被其他程序更改，请重新读取后再编辑")
 
 type Receipt struct {
@@ -42,28 +40,64 @@ func (c cancellable) Read(b []byte) (int, error) {
 	return c.Reader.Read(b)
 }
 
-var bufPool = sync.Pool{New: func() any { b := make([]byte, 512<<10); return &b }}
-
+// Fill one shared output block across splice boundaries. Small headers,
+// tags and the start of the next audio span now use a single write. Large
+// replacement blocks can go directly to disk without another image copy.
 func copySections(ctx context.Context, dst, src *os.File, size int64, parts []splice) error {
-	buf := bufPool.Get().(*[]byte)
-	defer bufPool.Put(buf)
+	block := borrowBlock()
+	defer block.release()
+	buf := block[:]
+	used := 0
 	pos := int64(0)
-	for _, p := range append(parts, splice{size, size, nil}) {
+	for i := 0; i <= len(parts); i++ {
+		p := splice{start: size, end: size}
+		if i < len(parts) {
+			p = parts[i]
+		}
 		if p.start < pos || p.end < p.start || p.end > size {
 			return errLayout
 		}
-		section := io.NewSectionReader(src, pos, p.start-pos)
-		n, e := io.CopyBuffer(struct{ io.Writer }{dst}, cancellable{ctx, section}, *buf)
-		if e != nil {
-			return e
-		}
-		if n != p.start-pos {
-			return io.ErrUnexpectedEOF
-		}
-		if _, e = dst.Write(p.data); e != nil {
-			return e
+		data := p.data
+		for pos < p.start || len(data) > 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			switch {
+			case pos < p.start:
+				n := min(p.start-pos, int64(len(buf)-used))
+				if _, err := src.ReadAt(buf[used:used+int(n)], pos); err != nil {
+					if err == io.EOF {
+						return io.ErrUnexpectedEOF
+					}
+					return err
+				}
+				pos += n
+				used += int(n)
+			case used == 0 && len(data) >= len(buf):
+				if _, err := dst.Write(data[:len(buf)]); err != nil {
+					return err
+				}
+				data = data[len(buf):]
+			default:
+				n := copy(buf[used:], data)
+				used += n
+				data = data[n:]
+			}
+			if used == len(buf) {
+				if _, err := dst.Write(buf); err != nil {
+					return err
+				}
+				used = 0
+			}
 		}
 		pos = p.end
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if used != 0 {
+		_, err := dst.Write(buf[:used])
+		return err
 	}
 	return nil
 }
@@ -128,8 +162,6 @@ func verify(old, after Record, p Patch) error {
 // Save always prepares and verifies a sibling file before the final rename.
 // A .bak is the exact previous file, not a reconstructed map of its tags.
 func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receipt, error) {
-	writeLock.Lock()
-	defer writeLock.Unlock()
 	fail := func(e error) (Record, Receipt, error) { return Record{}, Receipt{}, e }
 	if p.Empty() {
 		return old, Receipt{}, nil
@@ -144,10 +176,12 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 	if !Supported(path) {
 		return fail(errLayout)
 	}
-	fi, err := os.Lstat(path)
+	claim, err := writes.acquire(ctx, path, backup)
 	if err != nil {
 		return fail(err)
 	}
+	defer writes.release(claim)
+	fi := claim.file
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0200 == 0 {
 		return fail(errors.New("请选择可写的普通音频文件"))
 	}
@@ -276,17 +310,17 @@ func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
 				return e
 			}
 			previous = f.Name()
-			slot,statErr:=f.Stat()
+			slot, statErr := f.Stat()
 			f.Close()
-			if statErr!=nil{
+			if statErr != nil {
 				os.Remove(previous)
 				return statErr
 			}
 			// A scanner can also briefly hold the old backup during a
 			// sequence of saves. Guard both stamps throughout the retry.
-			prevStamp:=Stamp{info.Size(),info.ModTime().UnixNano()}
-			slotStamp:=Stamp{slot.Size(),slot.ModTime().UnixNano()}
-			if err = renameVerified(ctx,r.Backup,previous,prevStamp,slotStamp,os.Rename); err != nil {
+			prevStamp := Stamp{info.Size(), info.ModTime().UnixNano()}
+			slotStamp := Stamp{slot.Size(), slot.ModTime().UnixNano()}
+			if err = renameVerified(ctx, r.Backup, previous, prevStamp, slotStamp, os.Rename); err != nil {
 				os.Remove(previous)
 				return fmt.Errorf("无法保留上一版备份 · %w", err)
 			}
@@ -410,11 +444,14 @@ func makeBackup(ctx context.Context, path, dest string, size int64) error {
 }
 
 func Restore(receipt Receipt) (Record, error) {
-	writeLock.Lock()
-	defer writeLock.Unlock()
 	if receipt.Backup == "" || receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
 		return Record{}, errors.New("没有可用备份")
 	}
+	claim, err := writes.acquire(context.Background(), receipt.Path, true)
+	if err != nil {
+		return Record{}, err
+	}
+	defer writes.release(claim)
 	if err := sameFile(receipt.Path, receipt.After); err != nil {
 		return Record{}, err
 	}

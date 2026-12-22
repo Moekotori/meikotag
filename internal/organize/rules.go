@@ -139,7 +139,11 @@ func (p *Program) Apply(t media.Summary, input media.Tags) (media.Patch, string,
 			if cmd.Op == "fill" && len(before) > 0 {
 				continue
 			}
-			values = splitValues(cmd.From, "；")
+			if key == "COMMENT" || strings.HasPrefix(key, "COMMENT:") {
+				values = []string{cmd.From}
+			} else {
+				values = splitValues(cmd.From, "；")
+			}
 			if cmd.Op == "append" {
 				values = uniqueValues(append(slices.Clone(before), values...))
 			}
@@ -217,9 +221,13 @@ func (cmd instruction) transform(vs []string) ([]string, error) {
 		return nil, err
 	}
 	if cmd.Op == "join" {
+		if (len(vs)-1)*len(cmd.From) > ruleTextLimit {
+			return nil, errors.New("合并结果过长")
+		}
 		return []string{strings.Join(vs, cmd.From)}, nil
 	}
 	out := make([]string, 0, len(vs))
+	remaining := ruleTextLimit
 	var err error
 	for _, v := range vs {
 		switch cmd.Op {
@@ -236,7 +244,7 @@ func (cmd instruction) transform(vs []string) ([]string, error) {
 		case "suffix":
 			v += cmd.From
 		case "replace":
-			if len(v)+strings.Count(v, cmd.From)*(len(cmd.To)-len(cmd.From)) > ruleTextLimit {
+			if len(v)+strings.Count(v, cmd.From)*(len(cmd.To)-len(cmd.From)) > remaining {
 				return nil, errors.New("替换结果过长")
 			}
 			v = strings.ReplaceAll(v, cmd.From, cmd.To)
@@ -255,6 +263,10 @@ func (cmd instruction) transform(vs []string) ([]string, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		remaining -= len(v)
+		if remaining < 0 {
+			return nil, errors.New("处理后的字段超过 512 KiB")
 		}
 		out = append(out, v)
 	}

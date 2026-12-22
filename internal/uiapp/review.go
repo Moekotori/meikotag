@@ -25,7 +25,7 @@ func coverDescription(raw []byte, embedded bool) string {
 		return "无封面"
 	}
 	if mime, cfg, err := media.CoverInfo(raw); err == nil {
-		return fmt.Sprintf("%s  ·  %d × %d\n%s", strings.ToUpper(strings.TrimPrefix(mime, "image/")), cfg.Width, cfg.Height, bytesLabel(int64(len(raw))))
+		return fmt.Sprintf("%s  ·  %d × %d  ·  %s", strings.ToUpper(strings.TrimPrefix(mime, "image/")), cfg.Width, cfg.Height, bytesLabel(int64(len(raw))))
 	}
 	return bytesLabel(int64(len(raw)))
 }
@@ -130,7 +130,9 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 				name = "封面"
 				old = coverDescription(e.record.Cover, e.record.HasCover)
 				next = coverDescription(e.art(), false)
-				if e.patch.Pictures!=nil{next=gallerySummary(e.patch.Pictures)}
+				if e.patch.Pictures != nil {
+					next = gallerySummary(e.patch.Pictures)
+				}
 			} else {
 				old, next = compareText(fieldText(key, e.record.Tags[key]), fieldText(key, e.patch.Tags[key]))
 			}

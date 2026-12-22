@@ -27,8 +27,8 @@ func (a *App) organizeDisabled() bool {
 
 func (a *App) organizeMenu(m *ui.Menu) {
 	off := a.organizeDisabled()
-	m.Item(actionsMode+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(ui.Cmd,ui.KeyH).Disabled(off).OnClick(func(){a.openSheet(actionsMode)})
-	m.Item(artworkMode+"…").Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func(){a.openSheet(artworkMode)})
+	m.Item(actionsMode+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
+	m.Item(artworkMode + "…").Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
 	m.Separator()
 	for _, name := range []string{pasteMode, albumMode, folderMode, numberMode, extractMode, renameMode, exportMode} {
 		if name == numberMode || name == exportMode {
@@ -64,13 +64,28 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	dialogTitle("album", w.mode, close)
 	ui.Text(fmt.Sprintf("按列表顺序处理 %d 首歌曲", len(w.ids))).Style(subhead)
 	empty := ui.NewSignal(w.mode == folderMode || w.empty)
+	c := &a.choices
+	switch w.mode {
+	case albumMode:
+		empty = choice(a, &c.AlbumEmpty)
+	case folderMode:
+		empty = choice(a, &c.FolderEmpty)
+	case pasteMode:
+		empty = choice(a, &c.PasteEmpty)
+	case extractMode:
+		empty = choice(a, &c.ExtractEmpty)
+	}
 	if w.mode == albumMode {
 		a.albumSearch(w, panel, empty)
 		return
 	}
 	if w.mode == exportMode {
-		words, art := ui.NewSignal(true), ui.NewSignal(true)
-		format := ui.NewSignal("原文")
+		words, art := choice(a, &c.ExportWords), choice(a, &c.ExportArt)
+		format := ui.NewSignal(c.ExportFormat)
+		if a.hideEcho.Peek() && neutralFormat(c.ExportFormat) != c.ExportFormat {
+			format.Set("原文")
+		}
+		remember(a, format, &c.ExportFormat)
 		ui.Text("使用音频中已保存的内容。重名自动追加序号，保留已有文件。").Style(label, s.MaxLines(2))
 		ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
 			ui.Checkbox(words, "歌词")
@@ -85,7 +100,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 			}).Menu(func(m *ui.Menu) {
 				m.Item("原始分轨").Subtitle("保留所有歌词轨道").OnClick(func() { format.Set("原文") })
 				m.Separator()
-				lyricFormatMenu(m, func(kind string) { format.Set(kind) })
+				a.lyricFormatMenu(m, func(kind string) { format.Set(kind) })
 			})
 			ui.Checkbox(art, "主封面")
 		})
@@ -102,7 +117,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 			ui.Spacer()
 			action("", "取消", button, close)
 			action("download", "选择目录并导出", primary, func() {
-				dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择导出文件夹", Directory: true})
+				dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择导出文件夹", Directory: true, DefaultPath: c.ExportDir})
 				if err != nil {
 					a.notice(err)
 					return
@@ -110,6 +125,8 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 				if len(dirs) == 0 || !a.canWrite() {
 					return
 				}
+				c.ExportDir = dirs[0]
+				a.savePrefsSoon()
 				close()
 				kind := format.Peek()
 				if !words.Peek() {
@@ -122,8 +139,8 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	}
 	text := ui.NewSignal(w.text)
 	playlistDir := ui.NewSignal(w.playlistDir)
-	firstTrack, disc := ui.NewSignal("1"), ui.NewSignal("1")
-	autoDisc, totals := ui.NewSignal(true), ui.NewSignal(false)
+	firstTrack, disc := ui.NewSignal(c.Start), ui.NewSignal(c.Disc)
+	autoDisc, totals := ui.NewSignal(c.ByDisc), ui.NewSignal(c.Totals)
 	switch w.mode {
 	case pasteMode:
 		ui.Text("粘贴官网曲目、Markdown 表格或多行署名。支持 DISC、Vocal、作曲、原曲和編曲等字段。").Style(caption, s.MaxLines(2))
@@ -132,10 +149,15 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 		ui.Text("按 cover、folder、front、album 查找同目录图片。CD1、Disc 2 等目录还会查找上一级。仅预览不会改动音频。").Style(label, s.MaxLines(3), s.LineHeight(1.6))
 	case extractMode, renameMode:
 		pattern := "{音轨号:02} - {艺术家} - {曲名}"
+		last := &c.ExtractPattern
 		if w.mode == renameMode {
 			pattern = "{艺术家} - {曲名}"
+			last = &c.RenamePattern
+			playlistDir.Set(first(w.playlistDir, c.PlaylistDir))
+			remember(a, playlistDir, &c.PlaylistDir)
 		}
-		text.Set(first(w.text, pattern))
+		text.Set(first(w.text, first(*last, pattern)))
+		rememberValid(a, text, last, func(pattern string) bool { return len(pattern) <= 4096 })
 		ui.TextInput(text).Label("文件名模板").Style(fieldStyle).AutoFocus()
 		ui.Text("可用 {曲名}、{艺术家}、{专辑}、{音轨号:02}、{碟号}、{年份} 等，省略扩展名。").Style(caption, s.MaxLines(2))
 		ui.Row().Style(s.Gap(6)).Children(func() {
@@ -161,9 +183,19 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 					tool("x", "移除额外歌单目录", func() { playlistDir.Set("") })
 				})
 			})
-			ui.Text("跳过重名、已有草稿和 ECHO 关联文件。预览后确认才会改名。").Style(caption, s.TextColor(amber), s.MaxLines(2))
+			ui.Text("跳过重名、已有草稿和外部曲库关联文件。预览后确认才会改名。").Style(caption, s.TextColor(amber), s.MaxLines(2))
 		}
 	case numberMode:
+		remember(a, autoDisc, &c.ByDisc)
+		remember(a, totals, &c.Totals)
+		rememberNumber := func(s *ui.Signal[string], dest *string, minValue int) {
+			rememberValid(a, s, dest, func(value string) bool {
+				n, err := strconv.Atoi(strings.TrimSpace(value))
+				return err == nil && n >= minValue && n <= 9999 && len(value) <= 16
+			})
+		}
+		rememberNumber(firstTrack, &c.Start, 0)
+		rememberNumber(disc, &c.Disc, 1)
 		ui.Row().Style(s.Gap(12)).Children(func() {
 			ui.Text("起始音轨").Style(label)
 			ui.TextInput(firstTrack).Label("起始音轨").Style(fieldStyle, grow)

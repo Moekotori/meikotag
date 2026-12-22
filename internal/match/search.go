@@ -14,6 +14,9 @@ import (
 type Options struct {
 	Routes          Routes
 	QQ, Smart, AMLL bool
+	// An automatic fill may need the full candidate pool, but never an
+	// image that would be discarded by the empty-fields-only policy.
+	SkipCover bool
 }
 type SourceReport struct {
 	Name     string
@@ -57,6 +60,9 @@ func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Q
 			log.Error = err.Error()
 			return
 		}
+		if out == nil && len(values) > 0 {
+			out = make([]Candidate, 0, min(36, len(values)))
+		}
 		for _, v := range values {
 			if seen[v.ID] || v.Title == "" || v.ID == "" {
 				continue
@@ -70,6 +76,9 @@ func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Q
 			if evidence.Title >= 90 && (q.Artist == "" || evidence.Artist >= 80) && !variant(q.Title, v.Title) {
 				good = true
 			}
+			// Keep the evidence for this query on the value copy. Cached
+			// provider results must not inherit a different track's score.
+			v.Score = evidence
 			out = append(out, v)
 			if len(out) >= 36 {
 				good = true
@@ -123,6 +132,7 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 		// supplemental lookup failed. Retry may fail before returning any.
 		for _, v := range retry.List {
 			if providers[v.Source] != nil {
+				v.Score = Compare(q, v.Query)
 				out.List = append(out.List, v)
 			}
 		}
@@ -148,6 +158,9 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 	for range providers {
 		select {
 		case <-ctx.Done():
+			if update == nil {
+				sortScored(out.List)
+			}
 			return out
 		case p := <-jobs:
 			out.Finished++
@@ -172,12 +185,18 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 			if p.report.Error != "" {
 				out.Problems = append(out.Problems, p.report.Name+" · "+p.report.Error)
 			}
+			if out.List == nil && len(p.values) > 0 {
+				out.List = make([]Candidate, 0, len(p.values)*len(providers))
+			}
 			out.List = append(out.List, p.values...)
-			Rank(q, out.List)
 			if update != nil {
+				sortScored(out.List)
 				update(Result{List: slices.Clone(out.List), Problems: slices.Clone(out.Problems), Finished: out.Finished, Total: out.Total, Reports: slices.Clone(out.Reports)})
 			}
 		}
+	}
+	if update == nil {
+		sortScored(out.List)
 	}
 	return out
 }
@@ -208,19 +227,4 @@ func Group(list []Candidate) [][]Candidate {
 		}
 	}
 	return out
-}
-
-func (c *Client) ResolveWith(ctx context.Context, x Candidate, scope string, opt Options) Resolved {
-	d := c.Resolve(ctx, x, scope)
-	if opt.AMLL && (scope == All || scope == OnlyLyrics) && (x.Source == NetEase || x.Source == QQ || x.Source == ITunes) {
-		word, err := c.FetchAMLL(ctx, x)
-		if err == nil {
-			d.Candidate.WordLyrics = word
-			d.WordSource = AMLL
-			d.Problems = slices.DeleteFunc(d.Problems, func(v string) bool { return v == "此版本没有可用歌词" })
-		} else if ctx.Err() == nil {
-			d.Problems = append(d.Problems, "AMLL · "+err.Error())
-		}
-	}
-	return d
 }

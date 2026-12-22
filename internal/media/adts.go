@@ -35,9 +35,9 @@ func (l *layout) adts(start int64) error {
 	}
 	w := window{f: l.src}
 	if limit > 1 && end-start > 8192 {
-		buf := bufPool.Get().(*[]byte)
-		defer bufPool.Put(buf)
-		w.b = (*buf)[:0:min(int64(cap(*buf)), limit)]
+		buf := borrowBlock()
+		defer buf.release()
+		w.b = buf[:0:min(int64(cap(buf)), limit)]
 	}
 	var h [7]byte
 	rates := [...]int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}

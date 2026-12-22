@@ -20,6 +20,7 @@ import (
 
 type Progress struct {
 	Seen, Stored, Skipped, Failed int
+	Blocked                       int
 	LastError, Path               string
 	FirstID                       int64
 }
@@ -41,7 +42,7 @@ func ignoredName(name string) bool {
 
 // enumerate emits bounded batches even when a single directory holds a
 // million files. No sorting, following symlinks or list of all paths.
-func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- candidate) error {
+func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- candidate, folders *media.RhythmFolders) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -59,6 +60,9 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 			return send(candidate{path: path, err: err})
 		}
 		entry = fs.FileInfoToDirEntry(fi)
+		if err := folders.Check(ctx, filepath.Dir(path)); err != nil {
+			return send(candidate{path: path, err: err})
+		}
 	}
 	if entry.Type()&os.ModeSymlink != 0 || ignoredName(entry.Name()) {
 		return nil
@@ -76,15 +80,42 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 		}
 		return send(candidate{path: path, stamp: media.Stamp{Size: fi.Size(), Modified: fi.ModTime().UnixNano()}})
 	}
+	if media.RhythmDirName(entry.Name()) {
+		return send(candidate{path: path, err: media.ErrRhythmGame})
+	}
 	d, e := os.Open(path)
 	if e != nil {
 		return send(candidate{path: path, err: e})
 	}
+	// Never queue audio before checking the last chart in this directory.
+	// Reuse the first page for small folders, reopen only large ones.
+	files, e := d.ReadDir(256)
+	if e != nil && !errors.Is(e, io.EOF) {
+		d.Close()
+		return send(candidate{path: path, err: e})
+	}
+	for _, file := range files {
+		if !file.IsDir() && media.RhythmMarker(file.Name()) {
+			d.Close()
+			return send(candidate{path: path, err: media.ErrRhythmGame})
+		}
+	}
+	if len(files) == 256 {
+		e = media.CheckRhythmMarkers(ctx, d)
+		d.Close()
+		if e != nil {
+			return send(candidate{path: path, err: e})
+		}
+		d, e = os.Open(path)
+		if e != nil {
+			return send(candidate{path: path, err: e})
+		}
+		files = nil
+	}
 	defer d.Close()
 	for {
-		files, e := d.ReadDir(256)
 		for _, file := range files {
-			if err := enumerate(ctx, filepath.Join(path, file.Name()), file, ch); err != nil {
+			if err := enumerate(ctx, filepath.Join(path, file.Name()), file, ch, folders); err != nil {
 				return err
 			}
 		}
@@ -94,6 +125,7 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 		if e != nil {
 			return send(candidate{path: path, err: e})
 		}
+		files, e = d.ReadDir(256)
 	}
 }
 
@@ -112,6 +144,12 @@ func (s *Store) OpenForEdit(ctx context.Context, paths []string, report func(Pro
 		return Progress{}, nil, err
 	}
 	if path := singleAudioFile(paths); path != "" {
+		var folders media.RhythmFolders
+		if err := folders.Check(ctx, filepath.Dir(path)); errors.Is(err, media.ErrRhythmGame) {
+			return Progress{Blocked: 1, Path: path}, nil, nil
+		} else if err != nil {
+			return Progress{}, nil, err
+		}
 		if r, err := media.Read(path); err == nil {
 			return s.indexOpened(ctx, r)
 		}
@@ -207,10 +245,11 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 				}
 			}
 		}
+		var folders media.RhythmFolders
 		for _, path := range paths {
 			abs, e := filepath.Abs(path)
 			if e == nil {
-				if enumerate(ctx, abs, nil, jobs) != nil {
+				if enumerate(ctx, abs, nil, jobs, &folders) != nil {
 					return
 				}
 			}
@@ -297,6 +336,10 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 				}
 				err := flush()
 				return p, err
+			}
+			if errors.Is(a.err, media.ErrRhythmGame) {
+				p.Blocked++
+				continue
 			}
 			p.Seen++
 			p.Path = a.path

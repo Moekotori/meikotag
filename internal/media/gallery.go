@@ -67,7 +67,7 @@ func (ps PictureList) ReplaceMain(data []byte) PictureList {
 	} else if i < 0 {
 		out = append(out, Picture{Kind: 3, Data: data})
 	} else {
-		out[i] = Picture{Kind: 3, Description: out[i].Description, Data: data}
+		out[i] = Picture{Kind: out[i].Kind, Description: out[i].Description, Data: data}
 	}
 	return out
 }
@@ -232,10 +232,10 @@ func readFLACGallery(ctx context.Context, f *os.File, size int64) (PictureList, 
 	return nil, errLayout
 }
 
-func (p Picture) apic(version, enc byte) ([]byte, error) {
+func (p Picture) appendAPIC(b []byte, version, enc byte) ([]byte, error) {
 	if p.version == version && p.raw != nil {
 		if old, err := readAPIC(p.raw, version); err == nil && old.equal(p) {
-			return p.raw, nil
+			return append(b, p.raw...), nil
 		}
 	}
 	mime, err := CheckCover(p.Data)
@@ -247,7 +247,7 @@ func (p Picture) apic(version, enc byte) ([]byte, error) {
 	}
 	desc := encodeText(enc, p.Description, true)
 	n := len(mime) + 3 + len(desc) + len(p.Data)
-	b := make([]byte, 0, 10+n)
+	b = slices.Grow(b, 10+n)
 	b = append(b, "APIC"...)
 	if version == 4 {
 		b = append(b, syncBytes(n)...)

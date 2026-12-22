@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"meikotag/internal/media"
@@ -113,42 +114,71 @@ type Resolved struct {
 // Resolve only the scope that the user requested. No artwork is downloaded
 // by a lyrics search, and catalog lookups never send a local path or audio.
 func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Resolved {
-	cand.Tags = cand.Tags.Copy()
-	r := Resolved{}
-	if cand.Source == QQ && (scope == OnlyLyrics || scope == All) {
-		if e := c.qqLyrics(ctx, &cand); e != nil {
-			r.Problems = append(r.Problems, e.Error())
-		}
+	return c.ResolveWith(ctx, cand, scope, Options{})
+}
+
+func (c *Client) ResolveWith(ctx context.Context, x Candidate, scope string, opt Options) Resolved {
+	cand := x
+	cand.Tags = x.Tags.Copy()
+	wantLyrics := scope == OnlyLyrics || scope == All
+	wantCover := !opt.SkipCover && (scope == OnlyCover || scope == All || scope == TagsAndCover)
+	wantDetail := x.Source == NetEase && scope != OnlyLyrics
+	wantAMLL := opt.AMLL && wantLyrics && (x.Source == NetEase || x.Source == QQ || x.Source == ITunes)
+
+	// Independent requests use separate results. The metadata lookup owns
+	// the tag map and determines the final artwork URL for NetEase.
+	var wg sync.WaitGroup
+	var word string
+	var wordErr, lyricsErr error
+	if wantAMLL {
+		wg.Go(func() { word, wordErr = c.FetchAMLL(ctx, x) })
 	}
-	if cand.Source == NetEase {
-		if scope != OnlyLyrics {
-			if e := c.detail(ctx, &cand); e != nil {
-				r.Problems = append(r.Problems, e.Error())
-			}
-		}
-		if scope == OnlyLyrics || scope == All {
-			if e := c.lyric(ctx, &cand); e != nil {
-				r.Problems = append(r.Problems, e.Error())
-			}
-		}
-	}
-	if scope == OnlyCover || scope == All || scope == TagsAndCover {
-		if cand.ArtURL != "" {
-			b, e := c.get(ctx, cand.ArtURL, media.MaxCover)
-			if e == nil {
-				_, e = media.CheckCover(b)
-			}
-			if e != nil {
-				r.Problems = append(r.Problems, "封面 · "+e.Error())
+	words := x
+	if wantLyrics && (x.Source == NetEase || x.Source == QQ) {
+		load := func() {
+			if x.Source == NetEase {
+				lyricsErr = c.lyric(ctx, &words)
 			} else {
-				r.Cover = b
+				lyricsErr = c.qqLyrics(ctx, &words)
 			}
-		} else if scope == OnlyCover {
-			r.Problems = append(r.Problems, "此来源没有封面")
+		}
+		if wantDetail || wantCover && cand.ArtURL != "" {
+			wg.Go(load)
+		} else {
+			load()
 		}
 	}
-	if scope == OnlyLyrics && cand.Lyrics == "" && len(r.Problems) == 0 {
-		r.Problems = append(r.Problems, "此版本没有可用歌词")
+	var r Resolved
+	if wantDetail {
+		if err := c.detail(ctx, &cand); err != nil {
+			r.Problems = append(r.Problems, err.Error())
+		}
+	}
+	var coverErr error
+	if wantCover && cand.ArtURL != "" {
+		r.Cover, coverErr = c.cover(ctx, cand.ArtURL)
+	}
+	wg.Wait()
+	cand.Lyrics, cand.Translation = words.Lyrics, words.Translation
+	cand.Romanization, cand.WordLyrics = words.Romanization, words.WordLyrics
+	if lyricsErr != nil {
+		r.Problems = append(r.Problems, lyricsErr.Error())
+	}
+	if coverErr != nil {
+		r.Problems = append(r.Problems, "封面 · "+coverErr.Error())
+	} else if wantCover && scope == OnlyCover && cand.ArtURL == "" {
+		r.Problems = append(r.Problems, "此来源没有封面")
+	}
+	if wantAMLL && wordErr == nil {
+		cand.WordLyrics = word
+		r.WordSource = AMLL
+	} else {
+		if scope == OnlyLyrics && cand.Lyrics == "" && len(r.Problems) == 0 {
+			r.Problems = append(r.Problems, "此版本没有可用歌词")
+		}
+		if wordErr != nil && ctx.Err() == nil {
+			r.Problems = append(r.Problems, "AMLL · "+wordErr.Error())
+		}
 	}
 	r.Candidate = cand
 	return r
