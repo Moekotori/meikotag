@@ -89,16 +89,25 @@ func (a *App) wallFill(part wallPart, base s.Color) s.Attr {
 
 func (a *App) wallBorder() s.Attr {
 	return s.BorderColor(func() s.Color {
-		v := a.appearance.wall.surface.Get()
-		if v.active {
-			return line.Alpha(v.alpha[wallBorder])
+		surface := a.appearance.wall.surface.Get()
+		if !surface.active {
+			return line
 		}
-		return line
+		return line.Alpha(surface.alpha[wallBorder])
 	})
 }
 
 func (a *App) rowFill(on func() bool, normal, overlay s.Color) s.Attr {
-	return s.Of(s.When(on, s.Background(normal)), s.When(func() bool { return on() && a.appearance.wall.active() }, s.Background(overlay)))
+	plain, translucent := s.Background(normal), s.Background(overlay)
+	return s.Dynamic(func() s.Attr {
+		if !on() {
+			return s.Attr{}
+		}
+		if a.appearance.wall.active() {
+			return translucent
+		}
+		return plain
+	})
 }
 
 // The small preview uses the same surface coefficients as the workspace.

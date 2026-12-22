@@ -105,7 +105,6 @@ type App struct {
 	recoveryReady   *ui.Signal[bool]
 	initErr         error
 	draftSeq        uint64
-	guide           *ui.Signal[bool]
 	qq, amll, smart *ui.Signal[bool]
 	cell            *ui.Signal[cellTarget]
 	plan            *ui.Signal[*reviewPlan]
@@ -209,7 +208,6 @@ func New(db *library.Store, args []string) *App {
 	a.qq = b(db.Preference("qq") == "true")
 	a.amll = b(db.Preference("amll") == "true")
 	a.smart = b(db.Preference("smart") == "true")
-	a.guide = b(len(args) == 0 && db.Preference("guideDone") != "true")
 	return a
 }
 func (a *App) Attach(w *mygo.Window) {

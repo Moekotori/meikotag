@@ -257,6 +257,7 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 				a.notice(err)
 				return
 			}
+			a.forgetHistory([]int64{id})
 			if a.active.Peek() == id {
 				a.load(id)
 			}

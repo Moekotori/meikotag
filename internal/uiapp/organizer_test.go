@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"bytes"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
+	"meikotag/internal/organize"
 )
 
 func TestOrganizeClipboardWorkflow(t *testing.T) {
@@ -144,6 +146,67 @@ func TestTableCellAndHistory(t *testing.T) {
 	if len(a.drafts) != 0 {
 		t.Fatal("undo")
 	}
+	eventually(t, tt, func() bool { return a.current.Peek() != nil })
+	a.c.Post(func() {
+		e := a.current.Peek()
+		a.set(e, "TITLE", []string{"风"})
+		a.set(e, "TITLE", nil)
+	})
+	tt.Frame()
+	if len(a.past) != 0 || len(a.drafts) != 0 {
+		t.Fatal("typing then erasing produced an empty undo step")
+	}
+}
+
+func TestOrganizeRenameThenRestore(t *testing.T) {
+	file := tempWave(t)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, file)
+	eventually(t, tt, func() bool { return !a.scanning.Peek() && !a.querying.Peek() && a.current.Peek() != nil })
+	id := a.current.Peek().record.ID
+	a.c.Post(func() {
+		a.backup.Set(true)
+		a.apply(a.current.Peek(), media.Patch{Tags: media.Tags{"TITLE": {"夜航"}, "TRACKNUMBER": {"3"}}})
+		a.save()
+	})
+	tt.Frame()
+	eventually(t, tt, func() bool {
+		return !a.writing.Peek() && a.current.Peek() != nil && a.current.Peek().receipt.Backup != ""
+	})
+	pattern, err := organize.Compile("{音轨号:02} - {曲名}", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.c.Post(func() { a.preparePlan(planOptions{mode: renameMode, ids: []int64{id}, pattern: pattern}) })
+	eventually(t, tt, func() bool { return a.plan.Peek() != nil })
+	tt.Advance(time.Second)
+	dest := filepath.Join(filepath.Dir(file), "03 - 夜航.wav")
+	if row := a.plan.Peek().rows[0]; row.rename.To != dest || !row.selected {
+		t.Fatal(row.rename.To, row.problem)
+	}
+	if err := tt.Click("确认重命名"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	eventually(t, tt, func() bool { return a.report.Peek() != nil && a.current.Peek() != nil })
+	e := a.current.Peek()
+	if a.report.Peek().Written != 1 || e.record.ID != id || e.record.Path != dest || e.receipt.Path != dest {
+		t.Fatal(a.report.Peek(), e.record.Path, e.receipt)
+	}
+	a.c.Post(func() {
+		a.report.Set(nil)
+		a.undo(id, e.receipt)
+	})
+	tt.Frame()
+	eventually(t, tt, func() bool { return !a.writing.Peek() && a.current.Peek() != nil })
+	if data, err := os.ReadFile(dest); err != nil || !bytes.Equal(data, raw) {
+		t.Fatal("restored bytes differ", err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("restore should keep the new path", err)
+	}
 }
 
 func TestSourceMix(t *testing.T) {
@@ -154,6 +217,8 @@ func TestSourceMix(t *testing.T) {
 		p = previewMatch(a, match.All)
 		d := match.Resolved{Candidate: match.Candidate{Source: match.QQ, ID: "b", Translation: "[00:01]译文"}}
 		p.chooseField(&d, d.ForTrack(match.All, p.track(), false), "LYRICS:TRANSLATION", true)
+		p.manual = true
+		a.selectDefaults(p)
 		p.detail.Set(&d)
 		a.acceptOnline(p, false)
 	})

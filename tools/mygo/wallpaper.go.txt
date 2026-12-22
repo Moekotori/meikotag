@@ -1,0 +1,128 @@
+package ui
+
+import (
+	"encoding/binary"
+
+	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
+)
+
+// MeikoWallpaper draws a static bitmap. Keep just the last filtered mip
+// per view. The preview and window can use different device scales.
+func (b *Bitmap) MeikoWallpaper() func(*Painter, Rect, float32, float32, style.Color) {
+	var last, filtered *scene.Image
+	var weight int
+	type composite struct {
+		image       *scene.Image
+		paper, mask style.Color
+		opacity     float32
+	}
+	var key composite
+	var flat *scene.Image
+	return func(p *Painter, box Rect, blur, opacity float32, mask style.Color) {
+		d := p.snap(box)
+		if d.W <= 0 || d.H <= 0 {
+			return
+		}
+		if opacity <= 0 {
+			p.Fill(box, mask, 0)
+			return
+		}
+		// Base filtering on the logical size. Adjacent tiles can snap
+		// to different widths but must use exactly the same image.
+		width, height := box.W*p.scale, box.H*p.scale
+		ratio := min(float32(b.w)/width, float32(b.h)/height)
+		sigma := blur * p.scale
+		// Average 2x2 blocks until the remaining blur fits a three-tap
+		// kernel. Subtract the box filter variance at this mip level.
+		im := b.smaller(ratio * max(1, sigma*2.5))
+		r := sigma * min(float32(im.W)/width, float32(im.H)/height)
+		k := float32(im.W) / float32(b.w)
+		w := min(64, int(128*(r*r-(1-k*k)/12)+0.5))
+		if w <= 0 {
+			last, filtered = nil, nil
+		} else {
+			if im != last || weight != w {
+				filtered = softenWallpaper(im, uint64(w))
+				last, weight = im, w
+			}
+			im = filtered
+		}
+		// Precomposite only small images. Larger ones stay on the
+		// renderer to avoid source-sized uploads on opacity changes.
+		base := p.Theme().Background
+		if im.W*im.H <= 128*1024 && base.A == 255 && (mask.A != 0 || opacity < 1) {
+			next := composite{im, base, mask, opacity}
+			if next != key {
+				flat = flattenWallpaper(im, base, mask, opacity)
+				key = next
+			}
+			im, opacity, mask = flat, 1, style.Transparent
+		} else {
+			key, flat = composite{}, nil
+		}
+		p.add(scene.Op{Kind: scene.OpImage, Rect: d, Image: im, Opacity: opacity,
+			Src: scene.Rect{W: float32(im.W), H: float32(im.H)}})
+		if mask.A != 0 {
+			p.Fill(box, mask, 0)
+		}
+	}
+}
+
+// The canvas starts on paper. Blend premultiplied source pixels before
+// bilinear scaling, which is linear in all four channels.
+func flattenWallpaper(im *scene.Image, paper, mask style.Color, opacity float32) *scene.Image {
+	src := im.Pixels()
+	dst := make([]byte, 4*im.W*im.H)
+	m := float32(mask.A) / 255
+	f := (1 - m) * opacity
+	for i := 0; i < len(dst); i += 4 {
+		p, q := src[i:i+4], dst[i:i+4]
+		b := 1 - m - f*float32(p[3])/255
+		channel := func(c, base, shade byte) byte {
+			return byte(f*float32(c) + b*float32(base) + m*float32(shade) + .5)
+		}
+		q[0] = channel(p[0], paper.R, mask.R)
+		q[1] = channel(p[1], paper.G, mask.G)
+		q[2] = channel(p[2], paper.B, mask.B)
+		q[3] = 255
+	}
+	return scene.NewImageRGBA(im.W, im.H, dst)
+}
+
+// Filter premultiplied RGBA with replicated edges. Two 8-bit channels
+// fit in separate 16-bit lanes, including rounding, on each pass.
+func wallpaperTap(a, b, c uint32, w uint64) uint32 {
+	const mask = 0x00ff00ff00ff00ff
+	lanes := func(v uint32) uint64 { return (uint64(v) | uint64(v)<<24) & mask }
+	x := ((lanes(a)+lanes(c))*w + lanes(b)*(256-2*w) + 0x0080008000800080) >> 8 & mask
+	return uint32(x | x>>24)
+}
+
+func softenWallpaper(im *scene.Image, w uint64) *scene.Image {
+	width, height := im.W, im.H
+	src := im.Pixels()
+	out := make([]byte, 4*width*height)
+	rows := make([]uint32, 3*width)
+	a, b, c := rows[:width], rows[width:2*width], rows[2*width:]
+	for y := 0; y <= height; y++ {
+		line := src[4*min(y, height-1)*width:][:4*width]
+		middle := binary.LittleEndian.Uint32(line)
+		left := middle
+		for x := range width {
+			right := binary.LittleEndian.Uint32(line[4*min(x+1, width-1):])
+			c[x] = wallpaperTap(left, middle, right, w)
+			left, middle = middle, right
+		}
+		if y == 0 {
+			copy(b, c)
+		} else {
+			dst := out[4*(y-1)*width:][:4*width]
+			for x := range width {
+				binary.LittleEndian.PutUint32(dst[4*x:], wallpaperTap(a[x], b[x], c[x], w))
+			}
+		}
+		a, b, c = b, c, a
+	}
+	return scene.NewImageRGBA(width, height, out)
+}

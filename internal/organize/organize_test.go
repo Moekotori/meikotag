@@ -29,7 +29,7 @@ func TestClipboard(t *testing.T) {
 			t.Errorf("lost %s in %v", k, tracks[1])
 		}
 	}
-	for _, sample := range []string{"| No. | Artist | Title | Duration |\n|---|---|---|---|\n| 00 | K-forest | At Dawn | 04:02 |", "00\tAt Dawn\t04:02\tK-forest", "00. K-forest - At Dawn (04:02)"} {
+	for _, sample := range []string{"| No. | Artist | Title | Duration |\n|---|---|---|---|\n| 00 | K-forest | At Dawn | 04:02 |", "00\tAt Dawn\t04:02\tK-forest", "00. K-forest - At Dawn (04:02)", "00.\nK-forest - At Dawn\t04:02"} {
 		list, err := Parse(sample)
 		if err != nil || len(list) != 1 || list[0].Tags.First("TITLE") != "At Dawn" || list[0].Tags.First("ARTIST") != "K-forest" || list[0].Tags.First("TRACKNUMBER") != "0" || list[0].Millis != 242000 {
 			t.Errorf("%q %v %v", sample, list, err)
@@ -57,8 +57,8 @@ func TestPairGapsAndAmbiguity(t *testing.T) {
 		t.Fatal("multi-disc ambiguity")
 	}
 	files[0].Title = "Sky (Live)"
-	if Pair(files, tracks[:1])[0].Trusted {
-		t.Fatal("version mismatch")
+	if l := Pair(files, tracks[:1])[0]; l.Trusted || l.Reason != "版本不同" {
+		t.Fatal("version mismatch", l)
 	}
 	zero, _ := Parse("00. Start\n01. End")
 	links = Pair([]media.Record{record("02.wav"), record("01.wav")}, zero)
@@ -71,6 +71,9 @@ func TestTemplatesAndNumber(t *testing.T) {
 	tags := Number(files, 1, 1, true, true)
 	if tags[2].First("TRACKNUMBER") != "2" || tags[1].First("TRACKNUMBER") != "1" || tags[1].First("DISCNUMBER") != "2" || tags[0].First("TRACKTOTAL") != "2" {
 		t.Fatal(tags)
+	}
+	if tail := Number(files[1:2], 7, 1, true, true)[0]; tail.First("TRACKTOTAL") != "7" || tail.First("DISCTOTAL") != "2" {
+		t.Fatal(tail)
 	}
 	r := files[0]
 	r.Tags = tags[0]

@@ -23,6 +23,8 @@ func TestMoreAudioFormats(t *testing.T) {
 	for _, tc := range []struct{ ext, codec, mux string }{
 		{"caf", "pcm_s16le", "caf"}, {"alac", "alac", "ipod"}, {"m4r", "aac", "ipod"}, {"mp4a", "aac", "mp4"},
 		{"mpa", "mp2", "mp2"}, {"mpga", "libmp3lame", "mp3"}, {"adts", "aac", "adts"}, {"vorbis", "libvorbis", "ogg"},
+		{"3ga", "aac", "3gp"}, {"3gp", "aac", "3gp"}, {"3g2", "aac", "3g2"},
+		{"mp2", "mp2", "mp2"},
 	} {
 		t.Run(tc.ext, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "demo."+tc.ext)
@@ -38,11 +40,22 @@ func TestMoreAudioFormats(t *testing.T) {
 			decode := func() []byte { return ff("-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "-") }
 			before := decode()
 			r, err := Read(path)
-			if err != nil || r.Rate != 44100 {
+			if err != nil || r.Rate != 44100 || r.Millis < 140 || r.Millis > 230 {
 				t.Fatal(err, r.Summary)
 			}
-			r, rec, err := Save(ctx, r, Patch{Tags: Tags{"TITLE": {"春风"}, "LYRICS": {"[00:00.01]雨"}, "LYRICS:TRANSLATION": {"rain"}}}, true)
-			if err != nil || !r.HasLyrics || r.Title != "春风" {
+			patch := Patch{Tags: Tags{"TITLE": {"春风"}, "LYRICS": {"[00:00.01]雨"}, "LYRICS:TRANSLATION": {"rain"}}}
+			if tc.codec == "mp2" || tc.ext == "adts" {
+				if !r.SupportsSYLT() {
+					t.Fatal("no native SYLT", tc.ext)
+				}
+				patch.Tags["SYLT:und:"] = []string{"[00:00,020]雨"}
+			}
+			if strings.HasPrefix(tc.ext, "3g") {
+				patch.ChangeCover = true
+				patch.Cover = cover(t)
+			}
+			r, rec, err := Save(ctx, r, patch, true)
+			if err != nil || !r.HasLyrics || r.Title != "春风" || !bytes.Equal(r.Cover, patch.Cover) {
 				t.Fatal(err, r.Summary)
 			}
 			if len(before) == 0 || !bytes.Equal(before, decode()) {

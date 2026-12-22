@@ -215,6 +215,10 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 			return fail(errLayout)
 		}
 		physical := Receipt{Path: side, Backup: rec.Backup, Before: Stamp{info.Size(), info.ModTime().UnixNano()}}
+		physical.After, e = FileStamp(tmp)
+		if e != nil {
+			return fail(e)
+		}
 		if e = replaceVerified(ctx, tmp, physical, recheck); e != nil {
 			return fail(e)
 		}

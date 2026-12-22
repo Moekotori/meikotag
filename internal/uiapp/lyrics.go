@@ -94,7 +94,7 @@ func (a *App) writeTrack(e *editor, text, kind, key string, tags media.Tags) {
 	}
 	suffix := lyrics.Suffix(key, format)
 	stem := strings.TrimSuffix(e.record.Path, filepath.Ext(e.record.Path))
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出歌词", DefaultPath: stem + suffix, Filters: []mygo.FileFilter{{Name: kind, Extensions: []string{strings.TrimPrefix(filepath.Ext(suffix), ".")}}, {Name: "歌词文件", Extensions: lyrics.TextExtensions}}})
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出歌词", DefaultPath: stem + suffix, Filters: []mygo.FileFilter{{Name: kind, Extensions: []string{strings.TrimPrefix(filepath.Ext(suffix), ".")}}, {Name: "歌词文件", Extensions: lyrics.TextExtensions()}}})
 	if err != nil || path == "" {
 		a.notice(err)
 		return
@@ -197,7 +197,7 @@ func (a *App) lyricEditor(e *editor) {
 					})
 				}
 				m.Submenu("按编码导入", func(sub *ui.Menu) {
-					for _, enc := range lyrics.Charsets {
+					for _, enc := range lyrics.Charsets() {
 						sub.Item(enc).OnClick(func() { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
 					}
 				})

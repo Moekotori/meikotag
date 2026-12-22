@@ -28,7 +28,7 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 		m.Item(lyricName(k)).OnClick(func() { d.choose(k, "") })
 	}
 	m.Submenu("按编码导入原文", func(sub *ui.Menu) {
-		for _, charset := range lyrics.Charsets {
+		for _, charset := range lyrics.Charsets() {
 			sub.Item(charset).OnClick(func() { d.choose(lyrics.Main, charset) })
 		}
 	})
@@ -145,7 +145,7 @@ func lyricFormatMenu(m *ui.Menu, choose func(string)) {
 	}
 	for _, group := range []string{"逐字与多轨", "更多字幕", "歌词文档与标签"} {
 		m.Submenu(group, func(sub *ui.Menu) {
-			for _, kind := range lyrics.ExtraFormats {
+			for _, kind := range lyrics.ExtraFormats() {
 				category, hint := "更多字幕", ""
 				switch kind {
 				case "LQE":

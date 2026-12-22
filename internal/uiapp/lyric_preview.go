@@ -41,7 +41,13 @@ func (a *App) previewLyrics(e *editor) {
 		if len(keys) > 0 {
 			return previewSource{key: keys[0]}
 		}
-		return previewSource{path: firstValue(e.sidecars.Get())}
+		files := e.sidecars.Get()
+		for _, path := range files {
+			if lyrics.CompanionIn(path, files) == lyrics.Main {
+				return previewSource{path: path}
+			}
+		}
+		return previewSource{path: firstValue(files)}
 	})
 	choose := func() {
 		if path := a.chooseFile("预览歌词文件", lyrics.Extensions); path != "" {
@@ -73,6 +79,7 @@ func (a *App) previewLyrics(e *editor) {
 				previewMessage("暂无歌词，可选择本地歌词文件试听")
 				return
 			}
+			wordFile := lyrics.PreviewWordFile(src.path, e.sidecars.Get())
 			result := ui.NewAsync(nil, func(ctx context.Context, _ struct{}) (*lyricPreview, error) {
 				raw := tags.First(src.key)
 				if src.path != "" {
@@ -85,7 +92,19 @@ func (a *App) previewLyrics(e *editor) {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				return newLyricPreview(lyrics.Parse(raw)), nil
+				var words string
+				if src.key == lyrics.Main {
+					words = cmp.Or(tags.First(lyrics.Word), tags.First("LYRICS:ECHO"))
+				} else if wordFile != "" {
+					// A broken optional track should not hide a readable original.
+					if doc, err := lyrics.Open(wordFile, ""); err == nil {
+						words = doc.Text
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+				}
+				return newLyricPreview(lyrics.PreviewCues(raw, words)), nil
 			})
 			ui.Errored(func(err error, _ func()) { previewMessage(err.Error()) }, func() {
 				ui.Loading(func() { previewMessage("正在读取歌词…") }, func() {
@@ -103,15 +122,87 @@ func previewMessage(message string) {
 }
 
 type lyricPreview struct {
-	lines []lyrics.Line
+	lines []previewCue
 	edges []int64
+}
+
+type previewCue struct {
+	lyrics.Line
+	words []previewWord
+}
+
+type previewWord struct {
+	start, end int64
+	from, to   int // byte range in the original text
+}
+
+// Match in reading order so repeated words, spaces and punctuation keep
+// their exact positions. Never search the appended translation for a word.
+func previewWords(c lyrics.Cue) []previewWord {
+	words := make([]previewWord, 0, len(c.Words))
+	pos := 0
+	for _, w := range c.Words {
+		text := strings.TrimSpace(w.Text)
+		if text == "" {
+			continue
+		}
+		offset := strings.Index(c.Text[pos:], text)
+		if offset < 0 {
+			return nil
+		}
+		from := pos + offset
+		pos = from + len(text)
+		if w.Start < 0 {
+			continue
+		}
+		if n := len(words); n > 0 {
+			prev := &words[n-1]
+			if w.Start < prev.start {
+				return nil
+			}
+			if w.Start == prev.start {
+				prev.to, prev.end = pos, max(prev.end, w.End)
+				continue
+			}
+		}
+		words = append(words, previewWord{w.Start, w.End, from, pos})
+	}
+	return words
+}
+
+func (l previewCue) wordAt(ms int64) int {
+	if ms < l.Start || l.End > 0 && ms >= l.End {
+		return -1
+	}
+	i := sort.Search(len(l.words), func(i int) bool { return l.words[i].start > ms }) - 1
+	if i >= 0 && l.words[i].end > l.words[i].start && ms >= l.words[i].end {
+		return -1
+	}
+	return i
 }
 
 // Resolve missing line ends once. Equal starts share the next distinct
 // start, while explicit subtitle ends can overlap or leave a silent gap.
-func newLyricPreview(lines []lyrics.Line) *lyricPreview {
+func newLyricPreview(cues []lyrics.Cue) *lyricPreview {
 	p := &lyricPreview{}
-	slices.SortStableFunc(lines, func(a, b lyrics.Line) int { return cmp.Compare(a.Start, b.Start) })
+	lines := make([]previewCue, len(cues))
+	for i, c := range cues {
+		if c.Text == "" && len(c.Words) > 0 {
+			c.Text = lyrics.WordText(c.Words)
+		}
+		words := previewWords(c)
+		if c.Start < 0 && len(words) > 0 {
+			c.Start = words[0].start
+		}
+		text := c.Text
+		for _, sub := range []string{c.Translation, c.Roman} {
+			if sub != "" {
+				text += "\n" + sub
+			}
+		}
+		lines[i] = previewCue{lyrics.Line{Text: text, Start: c.Start, End: c.End}, words}
+	}
+	slices.SortStableFunc(lines, func(a, b previewCue) int { return cmp.Compare(a.Start, b.Start) })
 	var next int64
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := &lines[i]
@@ -125,12 +216,20 @@ func newLyricPreview(lines []lyrics.Line) *lyricPreview {
 			l.End = next
 		}
 	}
-	p.lines = slices.DeleteFunc(lines, func(l lyrics.Line) bool { return strings.TrimSpace(l.Text) == "" })
+	p.lines = slices.DeleteFunc(lines, func(l previewCue) bool { return strings.TrimSpace(l.Text) == "" })
 	for _, l := range p.lines {
 		if l.Start >= 0 {
 			p.edges = append(p.edges, l.Start)
 			if l.End > 0 {
 				p.edges = append(p.edges, l.End)
+			}
+			for _, w := range l.words {
+				if w.start > l.Start && (l.End == 0 || w.start < l.End) {
+					p.edges = append(p.edges, w.start)
+				}
+				if w.end > w.start && w.end > l.Start && (l.End == 0 || w.end < l.End) {
+					p.edges = append(p.edges, w.end)
+				}
 			}
 		}
 	}
@@ -156,13 +255,24 @@ func (a *App) previewRows(p *lyricPreview) {
 	for i := range ids {
 		ids[i] = i
 	}
+	a.player.preview = p
+	if a.player.playing.Peek() {
+		a.player.tick()
+	}
+	ui.OnCleanup(func() {
+		if a.player.preview == p {
+			a.player.preview = nil
+		}
+	})
 	clock := ui.NewMemo(func() int64 { return p.at(a.player.ms.Get()) })
+	// Explicit vertical padding keeps rounded backgrounds inside the word's width.
+	wordStyle := s.Of(s.Background(cobalt), s.TextColor(onAccent), s.Padding(1, 0), s.Radius(3))
 	list := ui.List(ids, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 		l := p.lines[i]
-		now := func() bool {
+		now := ui.NewMemo(func() bool {
 			at := clock.Get()
 			return l.Start >= 0 && at >= l.Start && (l.End == 0 || at < l.End)
-		}
+		}).Get
 		row := ui.Column().Style(s.Padding(12, 16), s.Radius(7), s.When(now, s.Background(tint)), wash)
 		if l.Start >= 0 {
 			row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(hover))).
@@ -170,8 +280,31 @@ func (a *App) previewRows(p *lyricPreview) {
 		}
 		row.Children(func() {
 			selectionMark(now, 10)
-			ui.Text(l.Text).Style(s.FontSize(17), s.FontWeight(s.Medium), s.LineHeight(1.5),
-				s.TextColor(body), s.When(now, s.TextColor(blue)), wash)
+			textStyle := s.Of(s.FontSize(17), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(body))
+			if len(l.words) == 0 {
+				ui.Text(l.Text).Style(textStyle, s.When(now, s.TextColor(blue)), wash)
+				return
+			}
+			// At most three spans, with identical text and font metrics.
+			// Only the visible line whose active word changed needs new paint.
+			active := ui.NewMemo(func() int {
+				if !now() {
+					return -1
+				}
+				return l.wordAt(clock.Get())
+			})
+			ui.Spans(func() []ui.Span {
+				j := active.Get()
+				if j < 0 {
+					return []ui.Span{{Text: l.Text}}
+				}
+				w := l.words[j]
+				return []ui.Span{
+					{Text: l.Text[:w.from]},
+					{Text: l.Text[w.from:w.to], Style: wordStyle},
+					{Text: l.Text[w.to:]},
+				}
+			}).Style(textStyle)
 		})
 	}).EstimatedRowHeight(50).Overscan(2)
 	list.Style(grow).Label("歌词预览")

@@ -110,6 +110,33 @@ func CompanionIn(path string, group []string) string {
 	return Main
 }
 
+// Pair a preview only with a unique sidecar from the same song. A manually
+// picked external file must never inherit another song's word timing.
+func PreviewWordFile(path string, group []string) string {
+	if path == "" || !slices.Contains(group, path) || CompanionIn(path, group) != Main {
+		return ""
+	}
+	var word, echo string
+	for _, f := range group {
+		if f == path {
+			continue
+		}
+		switch {
+		case Companion(f) == Word:
+			if word != "" {
+				return ""
+			}
+			word = f
+		case strings.HasSuffix(strings.ToLower(f), ".echo-lyrics.json") && Companion(f) == Main:
+			echo = f
+		}
+	}
+	if word != "" {
+		return word
+	}
+	return echo
+}
+
 // Reuse the single directory enumeration for both "song.lrc" and
 // "song.flac.lrc". Explicit paired lanes follow the primary candidates.
 func sidecarMatches(path string, found map[string]string) []string {

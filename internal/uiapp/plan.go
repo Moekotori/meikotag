@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -86,7 +87,18 @@ func (r *planFile) patch() media.Patch {
 	return p
 }
 func (r *planFile) ready() bool {
-	return r.problem == "" && (r.rename.To != "" || !r.patch().Empty())
+	if r.problem != "" {
+		return false
+	}
+	if r.rename.To != "" || r.proposal.ChangeCover && !r.omitted[coverChange] {
+		return true
+	}
+	for k := range r.proposal.Tags {
+		if !r.omitted[k] {
+			return true
+		}
+	}
+	return false
 }
 func (p *reviewPlan) pairRow(i int) {
 	r := &p.rows[i]
@@ -151,6 +163,9 @@ func (a *App) preparePlan(o planOptions) {
 			a.writing.Set(false)
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
+					if o.mode == pasteMode {
+						a.organizer.Set(&organizer{mode: o.mode, ids: o.ids, text: o.text, empty: o.empty})
+					}
 					a.notice(err)
 				}
 				return
@@ -183,6 +198,7 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 	}
 	files := make([]media.Record, len(o.ids))
 	art := make(map[string]organize.Artwork)
+	artErrors := make(map[string]error)
 	dests := map[string]int{}
 	last := time.Time{}
 	budget := 128 << 20
@@ -278,13 +294,16 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			pic, ok := art[dir]
 			if !ok {
 				pic, e = organize.FolderCover(ctx, t.Path)
-				if e == nil {
-					art[dir] = pic
-					budget -= len(pic.Data)
-				}
+				art[dir], artErrors[dir] = pic, e
+				budget -= len(pic.Data)
+			} else {
+				e = artErrors[dir]
 			}
 			if e == nil {
 				row.note = pic.Path
+				if bytes.Equal(pic.Data, r.Cover) {
+					row.original.Cover = pic.Data
+				}
 				if !row.before.patch.ChangeCover {
 					local.Cover = r.Cover
 				}

@@ -16,7 +16,6 @@ func (a *App) View() {
 	ui.Column().Style(root).OnFileDrop(a.importPaths).OnFileDragOver(a.dragging.Set).Children(func() {
 		a.background(false)
 		a.header()
-		a.guideBar()
 		ui.DynamicOn(a.studio.Get, func(d *lyricDesk) {
 			if d != nil {
 				d.view()
@@ -144,10 +143,11 @@ func (a *App) header() {
 			action("album", "整理与导出", ghost, nil).Style(s.Height(31)).Menu(a.organizeMenu)
 		})
 		ui.Spacer()
-		ui.Show(func() bool { return !a.guide.Get() && a.studio.Get() == nil }, func() {
-			action("", "使用指南", ghost, func() { a.guide.Set(true) }).Style(smallStyle)
+		ui.Show(func() bool { return a.studio.Get() == nil }, func() {
+			action("", "使用指南", ghost, nil).Style(smallStyle, s.TextColor(muted), s.FontSize(13)).Menu(a.guideMenu).Tooltip("常用操作与快捷键")
+		}, func() {
+			tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		})
-		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 		tool("settings", "偏好设置", func() { a.settings.Set(true) })
 		ui.Show(func() bool { return bar.Get().Right > 0 }, func() { vline(16).Style(s.Margin(0, 4, 0, 6)) })
 	})
@@ -234,14 +234,8 @@ func (a *App) navigation() {
 		}
 		return s.Px(min(216, max(172, w*.131)))
 	}), s.NoShrink(true), a.wallFill(wallSidebar, mist), s.Padding(9, 9, 10, 9), s.Gap(3)).Children(func() {
-		head := func(text string) {
-			ui.Show(func() bool { return !compact() }, func() {
-				ui.Text(text).Style(caption, s.FontSize(12), s.Margin(16, 11, 5, 11))
-			}, func() {
-				if text != "资料库" {
-					ui.Box().Style(rule, s.Margin(10, 7, 9, 7))
-				}
-			})
+		separate := func() {
+			ui.Box().Style(rule, s.Margin(10, 10, 9, 10))
 		}
 		nav := func(item navItem, counter bool, fn func()) ui.Element {
 			active := func() bool { return a.filter.Get() == item.id }
@@ -255,22 +249,23 @@ func (a *App) navigation() {
 					ui.Text(item.text).Style(s.SingleLine(true), grow)
 					if counter {
 						ui.Text(func() string {
-							v := count(a.navCount(item.id))
-							if a.snapshots.Get() && item.id != "all" && item.id != "dirty" && item.id != "lost" {
-								return "≈ " + v
+							n := a.navCount(item.id)
+							estimate := a.snapshots.Get() && item.id != "all" && item.id != "dirty" && item.id != "lost"
+							if !estimate && (n == 0 || active() && a.search.Get() == "") {
+								return ""
 							}
-							return v
+							if estimate {
+								return "≈ " + count(n)
+							}
+							return count(n)
 						}).Style(caption, figures, s.NoShrink(true), s.FontSize(12), s.When(active, s.TextColor(blue)), wash)
 					}
 				})
 			})
 		}
 		for i, item := range navs {
-			if i == 0 {
-				head("资料库")
-			}
 			if i == 2 {
-				head("待整理")
+				separate()
 			}
 			show := func() { nav(item, true, func() { a.filter.Set(item.id) }) }
 			if item.id == "lost" {
@@ -279,7 +274,7 @@ func (a *App) navigation() {
 				show()
 			}
 		}
-		head("来源")
+		separate()
 		nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })
 		ui.Show(a.lastEcho, func() {
 			nav(navItem{"echo", "history", "上次导入"}, false, func() { a.filter.Set("echo") })

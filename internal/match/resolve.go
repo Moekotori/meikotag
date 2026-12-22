@@ -171,13 +171,24 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 		if len(v) == 0 || strings.TrimSpace(v[0]) == "" || emptyOnly && len(existing[k]) > 0 {
 			return
 		}
+		if k == "TRACKTOTAL" || k == "DISCTOTAL" {
+			numberKey := strings.TrimSuffix(k, "TOTAL") + "NUMBER"
+			if _, total, combined := strings.Cut(existing.First(numberKey), "/"); combined && total != "" && len(existing[k]) == 0 {
+				// Keep a combined ID3-style number as one editable field.
+				return
+			}
+		}
 		if (k == "TRACKNUMBER" || k == "DISCNUMBER") && !strings.Contains(v[0], "/") {
 			before, total, combined := strings.Cut(existing.First(k), "/")
 			if combined && total != "" {
+				want := r.Candidate.Tags.First(strings.TrimSuffix(k, "NUMBER") + "TOTAL")
 				n, err := strconv.Atoi(v[0])
 				old, oldErr := strconv.Atoi(before)
-				if err == nil && oldErr == nil && old == n {
+				if err == nil && oldErr == nil && old == n && (want == "" || want == total) {
 					return
+				}
+				if want != "" {
+					total = want
 				}
 				v = []string{v[0] + "/" + total}
 			}

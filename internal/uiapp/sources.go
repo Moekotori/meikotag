@@ -84,7 +84,7 @@ func (p *matchPanel) sources() string {
 	return strings.Join(names, "、")
 }
 
-func (p *matchPanel) picksMenu() {
+func (a *App) picksMenu(p *matchPanel) {
 	action("list-checks", "已选来源", ghost, nil).Style(smallStyle).Menu(func(m *ui.Menu) {
 		keys := p.chosen.PeekKeys()
 		slices.Sort(keys)
@@ -103,6 +103,11 @@ func (p *matchPanel) picksMenu() {
 			})
 		}
 		m.Separator()
+		m.Item("仅用当前候选").Subtitle("重新按填空偏好勾选").Disabled(p.detail.Peek() == nil).OnClick(func() {
+			p.manual, p.automatic = true, false
+			p.clearPicks()
+			a.selectDefaults(p)
+		})
 		m.Item("清空勾选").OnClick(func() { p.manual = true; p.automatic = false; p.clearPicks() })
 	}).Disabled(func() bool { return p.chosen.Len() == 0 })
 }

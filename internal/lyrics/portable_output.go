@@ -12,10 +12,13 @@ import (
 // .lyricsfile.yml readers. JSON string literals are valid YAML double-quoted
 // scalars, including newlines, quotes and leading punctuation.
 type portableLine struct {
-	Start int64          `json:"startMs"`
-	End   int64          `json:"endMs"`
-	Text  string         `json:"text"`
-	Words []portableLine `json:"words,omitempty"`
+	Start       int64          `json:"startMs"`
+	End         int64          `json:"endMs"`
+	Text        string         `json:"text"`
+	Translation string         `json:"translation,omitempty"`
+	Roman       string         `json:"romanization,omitempty"`
+	Kana        string         `json:"kana,omitempty"`
+	Words       []portableLine `json:"words,omitempty"`
 }
 
 func (s *Sheet) renderDocument(kind string) (string, error) {
@@ -35,9 +38,14 @@ func (s *Sheet) renderDocument(kind string) (string, error) {
 		if c.Text == "" {
 			return "", fmt.Errorf("第 %d 行没有文字", i+1)
 		}
-		l := portableLine{Start: c.Start, End: s.EndAt(i), Text: c.Text}
+		l := portableLine{Start: c.Start, End: s.EndAt(i), Text: c.Text, Translation: c.Translation, Roman: c.Roman, Kana: c.Kana}
 		if yaml {
 			write("  ", l)
+			for _, kv := range [][2]string{{"translation", c.Translation}, {"romanization", c.Roman}, {"kana", c.Kana}} {
+				if kv[1] != "" {
+					fmt.Fprintf(&b, "    %s: %s\n", kv[0], encoded(kv[1]))
+				}
+			}
 			if len(c.Words) > 0 {
 				b.WriteString("    words:\n")
 			}

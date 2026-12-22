@@ -24,6 +24,7 @@ type layout struct {
 	src                      *os.File
 	r                        *Record
 	full                     bool
+	preparing                bool
 	artOnly                  bool
 	tag                      idTag
 	idStart, idEnd, appendAt int64
@@ -85,17 +86,7 @@ func (l *layout) inspect() error {
 				return err
 			}
 		}
-		adts, e := readAt(l.src, start, 7)
-		if e != nil || adts[0] != 255 || adts[1]&0xf6 != 0xf0 {
-			return errLayout
-		}
-		l.r.Codec = "AAC"
-		rates := []int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
-		if i := int(adts[2]>>2) & 15; i < len(rates) {
-			l.r.Rate = rates[i]
-		}
-		l.r.Channels = int(adts[2]&1)<<2 | int(adts[3]>>6)
-		return nil
+		return l.adts(start)
 	}
 }
 func (l *layout) id3(off, n, start, end int64) error {

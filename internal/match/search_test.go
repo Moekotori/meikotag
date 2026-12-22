@@ -17,6 +17,32 @@ import (
 func jsonReply(status int, text string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(text)), Header: make(http.Header)}, nil
 }
+
+func TestCombinedTrackTotals(t *testing.T) {
+	r := Resolved{Candidate: Candidate{Tags: media.Tags{"TRACKNUMBER": {"2"}, "TRACKTOTAL": {"12"}, "DISCNUMBER": {"1"}, "DISCTOTAL": {"2"}}}}
+	tags := media.Tags{"TRACKNUMBER": {"02/10"}, "DISCNUMBER": {"1/2"}}
+	p := r.Values(OnlyTags, tags, false, false)
+	if len(p.Tags) != 1 || p.Tags.First("TRACKNUMBER") != "2/12" {
+		t.Fatal(p)
+	}
+	if p = r.Values(OnlyTags, tags, false, true); !p.Empty() {
+		t.Fatal("overwrote existing totals", p)
+	}
+}
+
+func TestRetryKeepsEarlierPartialResult(t *testing.T) {
+	c := NewClient()
+	c.http.Transport = mockTransport(func(r *http.Request) (*http.Response, error) {
+		return jsonReply(429, "")
+	})
+	q := Query{Title: "Sun", Artist: "Blue"}
+	first := Result{Reports: []SourceReport{{Name: NetEase, Count: 1, Error: "timeout"}, {Name: LRCLib}}, List: []Candidate{{Source: NetEase, ID: "137", Query: q}}}
+	second := c.SearchWith(t.Context(), q, OnlyLyrics, Options{}, &first, nil)
+	if len(second.List) != 1 || second.List[0].ID != "137" || len(second.Failed()) != 1 {
+		t.Fatal(second)
+	}
+}
+
 func TestPartialRetryAndGrouping(t *testing.T) {
 	c := NewClient()
 	var mu sync.Mutex

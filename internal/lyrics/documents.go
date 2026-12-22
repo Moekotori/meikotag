@@ -8,13 +8,14 @@ import (
 
 // Keys used by the text-based .lyrics.json and .lyricsfile.yml formats.
 type documentCue struct {
-	Start, End *int64
-	Text       string
-	Words      []documentCue
+	Start, End               *int64
+	Text                     string
+	Translation, Roman, Kana string
+	Words                    []documentCue
 }
 
 func (c documentCue) render() (echoLyric, bool) {
-	l := echoLyric{Time: c.Start, End: c.End}
+	l := echoLyric{Time: c.Start, End: c.End, Translation: c.Translation, Roman: c.Roman, Kana: c.Kana}
 	for _, w := range c.Words {
 		if w.Start == nil || w.Text == "" {
 			continue
@@ -36,8 +37,7 @@ func (c documentCue) render() (echoLyric, bool) {
 func jsonCue(r map[string]json.RawMessage, children bool) documentCue {
 	timeOf := func(keys ...string) *int64 {
 		for _, k := range keys {
-			var v float64
-			if b := r[k]; len(b) > 0 && string(b) != "null" && json.Unmarshal(b, &v) == nil && v >= 0 && v < 1e12 {
+			if v, ok := jsonTimestamp(r[k]); ok {
 				ms := int64(v + .5)
 				return &ms
 			}
@@ -45,8 +45,17 @@ func jsonCue(r map[string]json.RawMessage, children bool) documentCue {
 		return nil
 	}
 	c := documentCue{Start: timeOf("timeMs", "startMs", "startTimeMs", "start_ms", "time_ms"), End: timeOf("endMs", "endTimeMs", "end_ms")}
+	if c.End != nil && *c.End == 0 {
+		c.End = nil
+	}
 	_ = json.Unmarshal(r["text"], &c.Text)
 	if children {
+		_ = json.Unmarshal(r["translation"], &c.Translation)
+		_ = json.Unmarshal(r["romanization"], &c.Roman)
+		_ = json.Unmarshal(r["kana"], &c.Kana)
+		if c.Text == "" {
+			_ = json.Unmarshal(r["words"], &c.Text)
+		}
 		var words []map[string]json.RawMessage
 		if json.Unmarshal(r["words"], &words) == nil {
 			for _, w := range words {
@@ -66,7 +75,8 @@ func jsonLines(kind, text string) []echoLyric {
 			From, To float64
 			Content  string
 		}
-		Lines []map[string]json.RawMessage
+		Lines  []map[string]json.RawMessage
+		Lyrics json.RawMessage
 	}
 	if json.Unmarshal([]byte(text), &doc) != nil {
 		return nil
@@ -91,6 +101,12 @@ func jsonLines(kind, text string) []echoLyric {
 			}
 		}
 	case "Lyrics JSON":
+		if len(doc.Lines) == 0 && len(doc.Lyrics) > 0 {
+			var nested struct{ Lines []rawObject }
+			if json.Unmarshal(doc.Lyrics, &nested) == nil {
+				doc.Lines = nested.Lines
+			}
+		}
 		for _, r := range doc.Lines {
 			if l, ok := jsonCue(r, true).render(); ok {
 				lines = append(lines, l)
@@ -155,13 +171,25 @@ func yamlLines(text string) []echoLyric {
 		}
 		v = strings.TrimSpace(v)
 		switch k {
-		case "text":
+		case "text", "translation", "romanization", "kana":
 			if len(v) > 1 && v[0] == '\'' && v[len(v)-1] == '\'' {
 				v = strings.ReplaceAll(v[1:len(v)-1], "''", "'")
-			} else if q, e := strconv.Unquote(v); e == nil {
-				v = q
+			} else if strings.HasPrefix(v, "\"") {
+				var q string
+				if json.Unmarshal([]byte(v), &q) == nil {
+					v = q
+				}
 			}
-			c.Text = v
+			switch k {
+			case "text":
+				c.Text = v
+			case "translation":
+				c.Translation = v
+			case "romanization":
+				c.Roman = v
+			case "kana":
+				c.Kana = v
+			}
 		case "start_ms", "end_ms":
 			n, e := strconv.ParseInt(v, 10, 64)
 			if e == nil && n >= 0 && n < 1e12 {

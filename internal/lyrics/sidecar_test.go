@@ -17,6 +17,9 @@ func TestPairedSidecars(t *testing.T) {
 		}
 	}
 	paths := FindSidecars(t.Context(), stem+".flac")
+	if PreviewWordFile(stem+names[0], paths) != stem+names[2] || PreviewWordFile(stem+names[1], paths) != "" || PreviewWordFile("other.lrc", paths) != "" || PreviewWordFile(stem+names[0], append(slices.Clone(paths), stem+".word.trc")) != "" {
+		t.Fatal("ambiguous preview", paths)
+	}
 	if len(paths) != len(names) {
 		t.Fatal(paths)
 	}
@@ -29,7 +32,7 @@ func TestPairedSidecars(t *testing.T) {
 	if CompanionIn(stem+".ja.lrc", []string{stem + ".ja.lrc"}) != Main {
 		t.Fatal("single language")
 	}
-	for _, kind := range append(slices.Clone(ExtraFormats), EchoJSON, "增强 LRC", "YRC", "TTML") {
+	for _, kind := range append(ExtraFormats(), EchoJSON, "增强 LRC", "YRC", "TTML") {
 		for _, key := range lanes {
 			suffix := Suffix(key, kind)
 			p := stem + suffix

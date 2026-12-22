@@ -40,8 +40,55 @@ func (p *playback) seekbar(e *editor) {
 	}
 	// Retain MyGo's capture, keyboard navigation and accessible slider value.
 	slider := ui.Slider(p.fraction, 0, 1).OnChange(func() {
-		p.seek(int64(math.Round(p.fraction.Peek() * float64(duration()))))
+		ms := int64(math.Round(p.fraction.Peek() * float64(duration())))
+		if p.dragMS.Peek() >= 0 {
+			// The lyric list follows committed positions only.
+			p.dragMS.Set(ms)
+		} else {
+			p.seek(ms)
+		}
 	}).Style(grow, s.MinWidth(66), s.Height(30), s.Cursor(s.CursorPointer)).Label("试听进度")
+	p.slider = slider
+	// The native slider keeps pointer capture. Preview the thumb and time
+	// locally and seek once on release, even for a high-rate mouse.
+	finish := func(commit bool) {
+		ms := p.dragMS.Peek()
+		if ms < 0 || p.slider != slider {
+			return
+		}
+		p.dragMS.Set(-1)
+		if commit {
+			p.seek(ms)
+		} else if p.playing.Peek() {
+			p.tick()
+		} else {
+			p.display(p.ms.Peek())
+		}
+	}
+	slider.OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				p.dragMS.Set(p.ms.Peek())
+				if p.length == 0 {
+					p.length = e.record.Millis
+				}
+				if p.playing.Peek() {
+					p.stopClock()
+				}
+			}
+		case ui.PointerRelease:
+			finish(true)
+		case ui.PointerCancel:
+			finish(false)
+		}
+	})
+	ui.OnCleanup(func() {
+		finish(false)
+		if p.slider == slider {
+			p.slider = ui.Element{}
+		}
+	})
 	over := ui.NewSignal(false)
 	probe := ui.NewSignal[int64](-1)
 	desk := p.a.studio.Peek()
@@ -141,12 +188,6 @@ func (p *playback) seekbar(e *editor) {
 		}
 		h := 3 + 2*hot
 		at := w * float32(p.fraction.Peek())
-		// Only interpolate from the decoder when a short clip would jump
-		// visibly between clock ticks. Paused and idle views request nothing.
-		if length := duration(); p.playing.Peek() && p.player != nil && length > 0 && float32(length) < w*100 && !paint.ReduceMotion() && !paint.Pressed() {
-			at = w * max(0, min(1, float32(p.player.Position().Milliseconds())/float32(length)))
-			paint.RepaintAfter(time.Second / 30)
-		}
 		paint.Fill(ui.Rect{X: x, Y: y - h/2, W: w, H: h}, edge, 2)
 		if at > 0 {
 			paint.Fill(ui.Rect{X: x, Y: y - h/2, W: at, H: h}, blue, 2)
@@ -171,10 +212,7 @@ func (p *playback) seekbar(e *editor) {
 				paint.Fill(ui.Rect{X: x + dx - .8, Y: y - 5 - hot, W: 1.6, H: 10 + 2*hot}, c, .8)
 			}
 		}
-		r := 4.5 + 1.8*hot
-		if hot > 0 {
-			paint.Fill(ui.Rect{X: x + at - 11, Y: y - 11, W: 22, H: 22}, blue.Alpha(.11*hot), 11)
-		}
+		r := 4 + 2*hot
 		paint.Fill(ui.Rect{X: x + at - r - 1, Y: y - r - 1, W: 2*r + 2, H: 2*r + 2}, paper, r+1)
 		paint.Fill(ui.Rect{X: x + at - r, Y: y - r, W: 2 * r, H: 2 * r}, blue, r)
 	})

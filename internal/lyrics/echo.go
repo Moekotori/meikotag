@@ -190,6 +190,16 @@ func buildEcho(tags map[string][]string, duration int64) (string, error) {
 		return ""
 	}
 	raw := get("LYRICS")
+	if Detect(raw) == bundleJSON {
+		book, err := OpenSheet(tags, duration, Main)
+		if err != nil {
+			return "", err
+		}
+		if len(book.Notes) > 0 {
+			return "", errors.New(strings.Join(book.Notes, "，"))
+		}
+		return book.Echo()
+	}
 	if Detect(raw) == EchoJSON {
 		return mergeCompanionText(raw, tags, false)
 	}

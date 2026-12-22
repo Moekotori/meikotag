@@ -135,6 +135,7 @@ func Number(files []media.Record, start, firstDisc int, byDisc, totals bool) []m
 	counts := map[string]int{}
 	position := map[string]int{}
 	discs := make([]string, len(files))
+	maxDisc := 0
 	for i, r := range files {
 		disc := strconv.Itoa(firstDisc)
 		if byDisc {
@@ -146,14 +147,18 @@ func Number(files []media.Record, start, firstDisc int, byDisc, totals bool) []m
 		}
 		discs[i] = disc
 		counts[disc]++
+		n, _ := strconv.Atoi(disc)
+		maxDisc = max(maxDisc, n)
 	}
 	out := make([]media.Tags, len(files))
 	for i, d := range discs {
 		v := media.Tags{"TRACKNUMBER": {strconv.Itoa(start + position[d])}, "DISCNUMBER": {d}}
 		position[d]++
 		if totals {
-			v["TRACKTOTAL"] = []string{strconv.Itoa(counts[d])}
-			v["DISCTOTAL"] = []string{strconv.Itoa(len(counts))}
+			// A selection may start at track 7 or disc 2. Never propose
+			// a total below the highest number in that selection.
+			v["TRACKTOTAL"] = []string{strconv.Itoa(max(counts[d], start+counts[d]-1))}
+			v["DISCTOTAL"] = []string{strconv.Itoa(max(len(counts), maxDisc))}
 		}
 		out[i] = v
 	}

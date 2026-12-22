@@ -1,6 +1,8 @@
 package uiapp
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -93,6 +95,17 @@ func TestAppearance(t *testing.T) {
 	}
 	app.c.Post(func() { app.loadWallpaper(path) })
 	eventually(t, tt, func() bool { return w.image.Peek() != nil })
+	if v := w.options.Peek(); v.Opacity != 100 || v.UIOpacity != 76 || !v.Unified || v.Brightness != 92 || v.effectName() != "清晰自然" {
+		t.Fatalf("unexpected initial effect %+v", v)
+	}
+	click("统一透明度")
+	if w.options.Peek().Unified {
+		t.Fatal("failed to switch to separate surfaces")
+	}
+	click("可视化保护")
+	if !w.options.Peek().Protect {
+		t.Fatal("missing visual protection")
+	}
 	click("适应")
 	if w.options.Peek().Fit != "适应" {
 		t.Fatal("fit not applied")
@@ -121,6 +134,19 @@ func TestAppearance(t *testing.T) {
 		t.Fatal("failed decode cleared image")
 	}
 	click("填充")
+	if err := tt.Focus("调节壁纸透明度"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.KeyLeft)
+	if w.options.Peek().Opacity != 99 {
+		t.Fatal("image opacity not set")
+	}
+	click("效果预设")
+	click("沉浸")
+	if v := w.options.Peek(); v.Opacity != 99 || v.UIOpacity != 56 || !v.Unified {
+		t.Fatalf("bad preset %+v", v)
+	}
+	click("重置背景参数")
 	click("樱粉奶霜")
 	tt.Advance(time.Second * 5)
 	if os.Getenv("MEIKO_THEME_PREVIEW") != "" {
@@ -156,5 +182,92 @@ func TestAppearanceFallback(t *testing.T) {
 	a := newAppearance(func(string) string { return "???" })
 	if a.mode.Peek() != "light" || a.preset.Peek() != &presets[0] || a.accent.Peek().IsSet() || a.wall.options.Peek() != defaultWall() {
 		t.Fatal("invalid preferences must fall back")
+	}
+}
+
+func TestWallpaperSurface(t *testing.T) {
+	v := defaultWall()
+	check := func(expected [wallParts]float32) {
+		t.Helper()
+		got := v.surface().alpha
+		for i, a := range expected {
+			if delta := got[i] - a; delta < -.00001 || delta > .00001 {
+				t.Fatalf("opacity for %d got %v want %v", i, got, expected)
+			}
+		}
+	}
+	check([wallParts]float32{.76, 0, 0, 0, 0, .2128, 0})
+	v.Opacity = 0
+	v.UIOpacity = 50
+	v.Unified = false
+	check([wallParts]float32{0, .31, .37, .34, .39, .27, .1})
+	v.Protect = true
+	v.UIOpacity = 0
+	check([wallParts]float32{0, .2232, 0, .52, .2808, .1944, .072})
+	v.Unified = true
+	check([wallParts]float32{.36, 0, 0, .552, .36, .1008, 0})
+	for _, effect := range wallEffects {
+		effect.apply(&v)
+		if v.effectName() != effect.name || v.Opacity != 0 {
+			t.Fatal(effect.name)
+		}
+	}
+	check([wallParts]float32{})
+	old := newWallpaper(`{"Opacity":25,"Panel":38,"Brightness":100}`).options.Peek()
+	if old != defaultWall() {
+		t.Fatalf("legacy defaults: %+v", old)
+	}
+	tuned := newWallpaper(`{"Opacity":63,"Panel":24,"Brightness":78}`).options.Peek()
+	if tuned.Opacity != 63 || tuned.UIOpacity != 24 || tuned.Unified || tuned.Brightness != 78 {
+		t.Fatalf("legacy tuning: %+v", tuned)
+	}
+}
+
+// Sample the rendered pixels, including partially transparent input, so
+// merging layers cannot silently change group opacity or the theme scrim.
+func TestWallpaperPixels(t *testing.T) {
+	a := &App{appearance: newAppearance(func(string) string { return "" })}
+	w := a.appearance.wall
+	img := image.NewNRGBA(image.Rect(0, 0, 65, 47))
+	for y := range 47 {
+		for x := range 65 {
+			img.SetNRGBA(x, y, color.NRGBA{210, 80, 32, 150})
+		}
+	}
+	w.image.Set(ui.NewBitmap(img))
+	tt := ui.NewTester(func() {
+		a.c = ui.Current()
+		a.applyTheme()
+		w.surface = ui.NewMemo(a.wallSurface)
+		ui.Column().Style(root).Children(func() { a.background(false) })
+	}, 96, 64)
+	defer tt.Close()
+	for i, tc := range []struct{ brightness, opacity, scrim, blur int }{
+		{92, 100, 76, 0}, {150, 63, 24, 0}, {0, 100, 0, 0}, {78, 0, 42, 0},
+		{120, 85, 100, 0}, {100, 100, 0, 3}, {70, 70, 40, 6},
+	} {
+		a.c.Post(func() {
+			v := defaultWall()
+			v.Brightness, v.Opacity, v.UIOpacity, v.Blur = tc.brightness, tc.opacity, tc.scrim, tc.blur
+			v.Fit = fits[i%len(fits)]
+			w.options.Set(v)
+		})
+		tt.Advance(time.Second)
+		base := a.c.Theme().Background
+		expected := func(src, paper byte) int {
+			v := float64(paper) + (float64(src)-float64(paper))*150/255
+			if tc.brightness <= 100 {
+				v *= float64(tc.brightness) / 100
+			} else {
+				v += (255 - v) * float64(tc.brightness-100) / 100
+			}
+			return int(float64(paper) + (v-float64(paper))*float64(tc.opacity*(100-tc.scrim))/10000 + 0.5)
+		}
+		got := tt.Image().RGBAAt(48, 32)
+		for _, diff := range []int{int(got.R) - expected(210, base.R), int(got.G) - expected(80, base.G), int(got.B) - expected(32, base.B)} {
+			if diff < -2 || diff > 2 {
+				t.Fatalf("case %d: got %v on %v, channel error %d", i, got, base, diff)
+			}
+		}
 	}
 }

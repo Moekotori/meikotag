@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"meikotag/internal/media"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"meikotag/internal/media"
 )
 
 func TestRenamePreservesIndexAndBackup(t *testing.T) {
@@ -30,6 +31,9 @@ func TestRenamePreservesIndexAndBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := entries[0]
+	if _, err := s.PlanRename(ctx, x, to); err == nil {
+		t.Fatal("orphaned an unregistered backup")
+	}
 	if err := s.RecordSave(x, media.Receipt{Path: from, Backup: backupOf(from), Before: b, After: a}); err != nil {
 		t.Fatal(err)
 	}

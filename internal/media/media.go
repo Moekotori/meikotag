@@ -29,7 +29,7 @@ const (
 	maxBlock = 48 << 20
 )
 
-var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba")
+var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba 3ga 3gp 3g2")
 
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
@@ -254,7 +254,7 @@ func ReadCover(path string) ([]byte, error) {
 			return data, nil
 		}
 	}
-	if isChunked(format) || matroska(format) || format == "TAK" || format == "FLAC" || format == "MP3" || format == "MP1" || format == "MPA" || format == "MPGA" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
+	if isChunked(format) || matroska(format) || format == "TAK" || format == "FLAC" || format == "MP3" || format == "MP1" || format == "MP2" || format == "MPA" || format == "MPGA" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
 		r, err := Read(path)
 		return r.Cover, err
 	}
@@ -289,6 +289,10 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		return r, errors.New("不支持或已截断的音频文件")
 	}
 	switch r.Format {
+	case "3GA", "3GP", "3G2":
+		if err = checkMobileAudio(&r); err == nil {
+			err = genericRead(&r, full)
+		}
 	case "ISO", "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
 		err = inspectChunks(&r, full)
 	case "TAK":
@@ -303,7 +307,7 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		} else {
 			err = genericRead(&r, full)
 		}
-	case "MP3", "MP1", "MPA", "MPGA":
+	case "MP3", "MP1", "MP2", "MPA", "MPGA":
 		err = quickMP3(&r)
 		if err == nil && full {
 			err = fullMP3(&r)
@@ -373,11 +377,11 @@ func genericRead(r *Record, full bool) error {
 	// FileRef can fall back to a different container by content. Do not
 	// apply MP4 field aliases or MPEG edits to unrelated renamed files.
 	switch r.Format {
-	case "ALAC", "M4R", "MP4A":
+	case "ALAC", "M4R", "MP4A", "3GA", "3GP", "3G2":
 		if prop.Format != "mp4" || prop.SampleRate == 0 {
 			return errLayout
 		}
-	case "MP1", "MPA", "MPGA":
+	case "MP1", "MP2", "MPA", "MPGA":
 		if prop.Format != "mpeg" || prop.SampleRate == 0 {
 			return errLayout
 		}

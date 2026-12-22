@@ -9,13 +9,13 @@
 | 包 | 主要入口与职责 | 允许依赖 |
 | --- | --- | --- |
 | [uiapp](internal/uiapp/) | `app.go`、`workspace.go` 组织界面，`plan.go` 构建预览，`history.go` 管理草稿历史，`edit.go`、`batch.go` 编排保存任务，`playback.go` 控制试听 | artwork、audition、echo、library、lyrics、match、media、organize |
-| [audition](internal/audition/) | `open.go` 将文件解码器接到试听播放器，`packets.go` 处理 Ogg 音频包。仅依赖 MyGo 的音频接口与解码器，不引入窗口或界面组件 | media |
+| [audition](internal/audition/) | `open.go` 将按需解码器接到 MyGo 试听播放器。`packets.go` 处理 Ogg 与 Matroska 的音频包，复用 MyGo 的 FLAC、AAC 接口，使用 Pion 补足 Opus 解码。文件读写端无需依赖播放器或窗口 | media |
 | [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调本地文件更名和索引更新，`order.go` 管理结果顺序，`report.go` 记录批次结果 | echo、media |
 | [echo](internal/echo/) | `catalog.go`、`detail.go` 读取 ECHO 源库，`table.go` 转换标签表 | lyrics、media |
 | [match](internal/match/) | `client.go`、`additional.go` 请求各来源，`search.go` 补搜与重试，`album.go` 查询整专，`score.go` 评分，`routing.go`、`resolve.go` 生成候选变更 | media |
 | [organize](internal/organize/) | `text.go` 解析清单，`pair.go` 配对并检查版本冲突，`template.go` 处理模板与编号，`files.go` 查找封面并导出独立文件 | lyrics、match、media |
-| [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复，具体容器由各格式文件处理 | 无 |
-| [lyrics](internal/lyrics/) | `file.go` 读写独立歌词，`sheet.go`、`timing.go` 处理歌词结构和时间轴 | 无 |
+| [media](internal/media/) | `media.go` 定义摘要、记录和变更，`save.go` 统一保存与恢复。`caf.go`、`matroska*.go`、`mobile_audio.go` 处理容器，`pcm.go`、`ogg_audio.go`、`matroska_audio.go` 提供可定位的音频读取接口，`adts.go` 统计 AAC 帧 | 无 |
+| [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对同名分轨，`midi.go` 只读提取。格式解析汇入 `sheet.go` 的行与词，`timing.go` 调度偏移与转换，`sheet_output.go`、`extra_output.go`、`portable_output.go` 生成目标格式 | 无 |
 | [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现 | 无 |
 
 ### 文件与接口
@@ -36,11 +36,13 @@
 | 多来源补全 | `uiapp/online.go` 和 `sources.go` 保存每个字段的显式选择。批量按类别指定来源时，由 `match/routing.go` 检查每个候选和跨来源录音的一致性。 |
 | 模板重命名 | `organize/template.go` 仅生成同目录文件名。由 `library/rename.go` 校验文件身份与关联，独占移动音频和现有备份，并在同一 SQLite 事务中更新路径、搜索文档与恢复记录。提交失败尝试回退，重命名不改写音频内容。 |
 | 恢复原文件 | `uiapp/edit.go` 的 `undo` → `media.Restore` → `Store.RecordSave` 刷新摘要与恢复记录 |
-| 独立歌词导出 | 歌词工作台从 `uiapp/lyric_file.go` 调用 `lyrics.Export`，整理导出见 `organize/files.go`。内嵌歌词走音频保存流程 |
+| 歌词导入、导出 | `lyrics.FindSidecars` 与 `uiapp/offline.go` 校验分轨，详细编辑和批量导入共用配对逻辑。单曲由 `lyrics.ExportTrack` 合并已对齐的轨道，工作台显式导出使用 `Sheet.Render` 和 `lyrics.Export`。整理导出见 `organize/files.go`，名称共用 `lyrics.Suffix`，内嵌歌词走音频保存流程 |
+| 音频与附件保存 | Matroska 只移动标签与附件，保留音频块偏移并修正索引。各格式统一交给 `media.Save` 回读校验、备份和替换。Windows 替换与恢复遇到文件短暂占用时最多重试三次，重试前核对两端状态 |
 | 检索与列表 | `uiapp/catalog.go` 处理搜索、多选和焦点 → `library/store.go`、`order.go` 查询并组织编号 → `uiapp/cache.go`、`track_row.go` 按需显示 |
 | 核对与还原草稿 | `uiapp/inspector.go` 的「已修改」打开 `review.go` → 核对歌曲与草稿版本 → 仅还原勾选项，更新草稿和「未保存」列表。写入仍由保存操作发起 |
-| 主题与背景 | `uiapp/dialogs.go` → `theme_gallery.go`、`wallpaper_controls.go`。配色由 `presets.go` 和 `theme.go` 映射到窗口主题。背景由 `wallpaper.go` 后台限并发加载，复用 `media.LoadCover` 与 `decodeFor` 校验和缩放，`backdrop.go` 负责绘制。设置按曲库保存，连续调节合并写入偏好，退出时提交末次值。 |
+| 主题与背景 | `uiapp/dialogs.go` → `theme_gallery.go`、`wallpaper_controls.go`。配色由 `presets.go` 和 `theme.go` 映射到窗口主题。背景由 `wallpaper.go` 在后台单任务按文件长度限量读取，交给 `decodeFor` 复用 `media.CoverInfo` 校验和缩放。`wallpaper_effects.go` 管理效果预设，`wallpaper_surface.go` 统一计算各区域的透明度，`backdrop.go` 叠加壁纸与底色。原生构建通过 `tools/mygo/wallpaper.go.txt` 复用位图缩小层级，按模糊半径在源图上过滤，每个视图仅保留最近的过滤结果和一份最多 131,072 像素的合成结果。普通 Go 构建使用 MyGo 自带图层。设置按曲库保存，连续调节合并写入偏好，退出时提交末次值。 |
 | 切歌与动效 | `uiapp/playback.go` 按当前结果切歌，`app.go` 核对加载序号和试听目标。`workspace.go` 短暂保留旧布局时禁用旧控件，`motion.go` 负责过渡和减少动态效果 |
+| 试听与打轴 | `uiapp/playback.go` 限制并发打开并负责释放，`playback_clock.go` 为进度和歌词共用一次计时，窗口隐藏只保留行循环所需的唤醒。`seekbar.go` 松手提交跳转，打轴直接读取播放器位置。原生包在 `tools/mygo-overlay.ps1` 校验上游源码后为每个 FLAC 解码器复用一块立体声缓冲。 |
 | 歌词查找与微调 | `uiapp/lyric_view.go` → `lyric_desk.go` 查找匹配行，查找不定位音频。逐字微调和拖动共用 `lyric_timeline.go` 的边界约束，松开才提交一次拖动 |
 
 ## 快速写入的硬性要求
@@ -59,8 +61,8 @@
 - 默认运行相关短测。涉及依赖时跑第一条，涉及音频写入时跑第二条。显著变化的复测数据、环境及测量范围记入 [PERFORMANCE.md](PERFORMANCE.md)。
 
 ```powershell
-go test ./tools -run '^TestModuleBoundaries$' -count=1
-go test ./internal/media -run '^Test(Containers|FailedReplacePreservesUndo)$' -bench '^BenchmarkSave$' -benchtime=5x -benchmem -count=1
+.\tools\with-build-env.ps1 { go test ./tools -run '^TestModuleBoundaries$' -count=1 }
+.\tools\with-build-env.ps1 { go test ./internal/media -run '^Test(Containers|FailedReplacePreservesUndo)$' -bench '^BenchmarkSave$' -benchtime=5x -benchmem -count=1 }
 ```
 
 依赖检查覆盖 `internal/` 下所有平台的非测试 Go 文件。它只检查直接导入，状态归属和职责划分仍须审查。[保存基准](internal/media/save_bench_test.go) 用临时目录中的合成 FLAC 交替修改曲名，分开测量开关备份的 `media.Save`。吞吐量按输入文件大小计算，未覆盖索引、界面或真实曲库批量写入。

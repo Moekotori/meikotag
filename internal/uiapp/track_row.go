@@ -98,7 +98,9 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 	artist := func() string { return field("ARTIST", t.Artist) }
 	subtitle := func() string { return byline(artist(), album()) }
 	playing := func() bool { return row.Selected() && a.player.playing.Get() }
-	ui.Row().Style(columns, s.Height(trackHeight), s.Radius(5), a.rowFill(func() bool { return selected() || row.Selected() }, tint, cobalt.Alpha(.16)), wash).Children(func() {
+	ui.Row().Style(columns, s.Height(trackHeight),
+		a.rowFill(selected, cobalt.Alpha(.045), cobalt.Alpha(.07)),
+		a.rowFill(row.Selected, tint.Alpha(.72), cobalt.Alpha(.16)), s.When(row.Selected, s.Radius(4)), wash).Children(func() {
 		selectionMark(row.Selected, 15)
 		hovering := ui.NewSignal(false)
 		ui.Box().Style(s.Width(a.numberWidth), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Height(34), s.Cursor(s.CursorPointer)).
@@ -190,9 +192,14 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 			}
 			return "添加歌词"
 		}
-		tool("captions", "歌词轨道", func() { a.active.Set(id); a.tab.Set("lyrics") }).
-			Style(lyricCol, s.TextColor(muted.Alpha(.6)), s.When(hasLyrics, s.TextColor(blue))).
-			Label(tip).Tooltip(tip)
+		ui.Button("").Style(ghost, lyricCol, s.Height(32), s.Padding(0), s.TextColor(muted), s.Hover(s.TextColor(blue))).
+			OnClick(func() { a.active.Set(id); a.tab.Set("lyrics") }).Label(tip).Tooltip(tip).Children(func() {
+			ui.Show(hasLyrics, func() {
+				icon("captions", 16).Style(s.TextColor(body), s.When(row.Selected, s.TextColor(blue)))
+			}, func() {
+				icon("plus", 14).Style(s.Opacity(.65))
+			})
+		})
 		duration := timeCode(t.Millis)
 		if t.Millis <= 0 {
 			duration = "—"

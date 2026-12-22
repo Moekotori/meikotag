@@ -118,7 +118,7 @@ func Export(ctx context.Context, dir string, r media.Record, words, art bool) ([
 				if strings.TrimSpace(v) == "" {
 					continue
 				}
-				if err := write(lyricSuffix(key, v), []byte(v)); err != nil {
+				if err := write(lyricSuffix(key, v), []byte(lyrics.UTF8Text(v))); err != nil {
 					return out, err
 				}
 			}

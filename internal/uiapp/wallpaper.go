@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -23,7 +25,7 @@ type wallpaperOptions struct {
 
 func defaultWall() wallpaperOptions {
 	v := wallpaperOptions{Enabled: true, Fit: fits[0], Opacity: 100}
-	v.Scale, v.Brightness, v.UIOpacity, v.Unified, v.Protect = 100, 92, 76, true, true
+	wallEffects[0].apply(&v)
 	return v
 }
 
@@ -50,7 +52,7 @@ func newWallpaper(raw string) *wallpaper {
 		if *stored.Panel == 38 && v.Opacity == 25 {
 			v.Opacity = 100
 			if v.Brightness == 100 {
-				v.Brightness = 92
+				v.Brightness = wallEffects[0].brightness
 			}
 		} else {
 			v.UIOpacity = *stored.Panel
@@ -117,11 +119,7 @@ func (a *App) loadWallpaper(path string) {
 		if ctx.Err() != nil {
 			return
 		}
-		data, err := media.LoadCover(path)
-		var bitmap *ui.Bitmap
-		if err == nil {
-			bitmap = decodeFor(ctx, data, 2560)
-		}
+		bitmap := readWallpaper(ctx, path)
 		if ctx.Err() != nil {
 			return
 		}
@@ -143,4 +141,24 @@ func (a *App) loadWallpaper(path string) {
 			}
 		})
 	}()
+}
+
+// Allocate once, bound the read to the observed file size, and reject a
+// length change. decodeFor validates the bytes with media.CoverInfo.
+func readWallpaper(ctx context.Context, path string) *ui.Bitmap {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > media.MaxCover || ctx.Err() != nil {
+		return nil
+	}
+	data := make([]byte, info.Size()+1)
+	n, err := io.ReadFull(f, data)
+	if err != io.ErrUnexpectedEOF || n != len(data)-1 {
+		return nil
+	}
+	return decodeFor(ctx, data[:n], 2560)
 }

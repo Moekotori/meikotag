@@ -48,16 +48,8 @@ func (d *lyricDesk) side() {
 		ui.Column().Style(grow, motion).Children(func() {
 			if mode == "preview" {
 				ui.DynamicOn(d.tick.Get, func(_ int) {
-					lines := make([]lyrics.Line, len(d.book.Cues))
-					for i, c := range d.book.Cues {
-						text := c.Text
-						if c.Translation != "" {
-							text += "\n" + c.Translation
-						}
-						lines[i] = lyrics.Line{Start: c.Start, End: c.End, Text: text}
-					}
 					ui.Column().Style(grow, s.Padding(8, 16)).Children(func() {
-						d.a.previewRows(newLyricPreview(lines))
+						d.a.previewRows(newLyricPreview(d.book.Cues))
 					})
 				})
 				return
@@ -372,6 +364,10 @@ func (d *lyricDesk) words(i int) {
 		for j := range ids {
 			ids[j] = j
 		}
+		lineEnd := ui.NewMemo(func() int64 {
+			d.tick.Get()
+			return d.book.EndAt(i)
+		})
 		list := ui.List(ids, func(j int) int { return j }, func(j int, _ ui.ListRow) {
 			get := func() lyrics.Beat {
 				d.tick.Get()
@@ -382,15 +378,15 @@ func (d *lyricDesk) words(i int) {
 				return v[j]
 			}
 			active := func() bool { return d.word.Get() == j }
-			sung := func() bool {
+			sung := ui.NewMemo(func() bool {
 				if !d.a.player.playing.Get() {
 					return false
 				}
 				ms := d.a.player.ms.Get()
 				d.tick.Get()
 				cue := d.cue(i)
-				return j < len(cue.Words) && ms >= cue.Words[j].Start && ms < cue.WordEnd(j, d.book.EndAt(i))
-			}
+				return j < len(cue.Words) && ms >= cue.Words[j].Start && ms < cue.WordEnd(j, lineEnd.Get())
+			}).Get
 			ui.Row().Style(s.Height(36), s.Padding(0, 9), s.Gap(10), s.Radius(4), s.Cursor(s.CursorPointer), s.Hover(s.Background(mist)), s.When(sung, s.Background(soft)), s.When(active, s.Background(tint)), wash).Label(fmt.Sprintf("第%d字", j+1)).OnClick(func() { d.selectWord(j, true) }).Children(func() {
 				selectionMark(active, 8)
 				ui.Text(func() string { return get().Text }).Style(label, grow, wash, s.When(active, s.TextColor(blue)), s.When(sung, s.TextColor(green), s.FontWeight(s.Bold)))

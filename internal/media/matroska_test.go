@@ -72,10 +72,51 @@ func TestMatroskaRoundTrip(t *testing.T) {
 			if _, e = os.Stat(receipt.Backup); e != nil {
 				t.Fatal(e)
 			}
+			initial := r.Size
+			for _, n := range []int{300, 5000, 120, 8000, 0} {
+				r, _, e = Save(t.Context(), r, Patch{Tags: Tags{"LYRICS": {text + strings.Repeat("z", n)}}}, false)
+				if e != nil || r.Size > initial+int64(n)+12 || !bytes.Equal(r.Cover, p.Cover) {
+					t.Fatalf("repeated edit n=%d size=%d initial=%d err=%v", n, r.Size, initial, e)
+				}
+			}
 			r, _, e = Save(t.Context(), r, Patch{Tags: Tags{"TITLE": nil, "LYRICS": nil, "LYRICS:TRANSLATION": nil, "ARTIST": {"Alice", "Bob"}}, ChangeCover: p.ChangeCover}, false)
 			if e != nil || r.HasLyrics || r.HasCover || r.Title != "" || r.Artist != "Alice / Bob" || !bytes.Equal(before, decode()) {
 				t.Fatal(r.Summary, e)
 			}
 		})
+	}
+}
+
+func TestMatroskaAttachmentSafety(t *testing.T) {
+	var data []byte
+	for _, name := range []string{"artist.jpg", "booklet.png", "map.jpg"} {
+		v := ebEncode(0x466e, []byte(name))
+		v = append(v, ebEncode(0x4660, []byte("image/jpeg"))...)
+		v = append(v, ebEncode(0x465c, []byte("other picture"))...)
+		data = append(data, ebEncode(0x61a7, v)...)
+	}
+	slot := ebRange{id: mkFiles, end: int64(len(data))}
+	m := mkIndex{slots: map[uint32]ebRange{mkFiles: slot}, cover: -1}
+	var r Record
+	if err := m.readCover(bytes.NewReader(data), slot, &r, true); err != nil || r.HasCover || m.cover != -1 {
+		t.Fatal(err, r.HasCover, m.cover)
+	}
+	p := filepath.Join(t.TempDir(), "attachment.bin")
+	if err := os.WriteFile(p, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	pic := cover(t)
+	with, err := m.fileData(f, Patch{ChangeCover: true, Cover: pic})
+	if err != nil || !bytes.HasPrefix(with, data) {
+		t.Fatal(err)
+	}
+	slot.end = int64(len(with))
+	if err = m.readCover(bytes.NewReader(with), slot, &r, true); err != nil || m.cover != 3 || !bytes.Equal(pic, r.Cover) {
+		t.Fatal(err, m.cover)
 	}
 }
