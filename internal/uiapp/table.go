@@ -61,7 +61,7 @@ func (a *App) tableFile(path string, export, withLyrics bool) {
 			}
 			p := d.patch
 			p.Tags = p.Tags.Copy()
-			pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Patch: p}
+			pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Patch: p}
 		}
 	}
 	if export {
@@ -112,7 +112,7 @@ func (a *App) tableFile(path string, export, withLyrics bool) {
 				return
 			}
 			for _, c := range changes {
-				a.drafts[c.ID] = draft{c.Stamp, c.Patch}
+				a.drafts[c.ID] = draft{stamp: c.Stamp, revision: c.Revision, patch: c.Patch}
 				a.dirty.Add(c.ID)
 			}
 			a.clearChecks()

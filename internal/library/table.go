@@ -12,9 +12,10 @@ import (
 )
 
 type TableChange struct {
-	ID    int64
-	Stamp media.Stamp
-	Patch media.Patch
+	ID       int64
+	Stamp    media.Stamp
+	Revision string
+	Patch    media.Patch
 }
 type Target struct {
 	Track media.Summary
@@ -111,7 +112,7 @@ func (s *Store) StageTable(ctx context.Context, targets []Target, rows []echo.Ta
 			return nil, err
 		}
 		if !p.Empty() {
-			changes = append(changes, TableChange{t.Track.ID, r.Stamp, p})
+			changes = append(changes, TableChange{ID: t.Track.ID, Stamp: r.Stamp, Revision: r.Revision, Patch: p})
 		}
 	}
 	return changes, nil
@@ -129,7 +130,7 @@ func (s *Store) ExportTable(ctx context.Context, tg []Target, drafts map[int64]T
 		}
 		tags := r.Tags.Copy()
 		if p, ok := drafts[t.Track.ID]; ok {
-			if p.Stamp != r.Stamp {
+			if p.Stamp != r.Stamp || (p.Revision != "" && p.Revision != r.Revision) {
 				return nil, media.ErrChanged
 			}
 			for k, v := range p.Patch.Tags {

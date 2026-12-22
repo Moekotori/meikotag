@@ -68,6 +68,44 @@ func IsLyrics(k string) bool {
 		slices.Contains([]string{"LRC", "KARAOKE", "TTML", "YRC", "QRC", "KRC", "TRANSLATION", "ROMANIZATION"}, k)
 }
 
+// Auxiliary translations, romanization, timing offsets and source backups
+// do not by themselves provide a lyric to sing along to.
+func IsOriginal(k string) bool {
+	k = logicalName(strings.ToUpper(k))
+	for _, prefix := range []string{"LYRICS:TRANSLATION:", "LYRICS:ROMANIZATION:", "LYRICS:KANA:", "LYRICS:SOURCE:"} {
+		if strings.HasPrefix(k, prefix) {
+			return false
+		}
+	}
+	switch k {
+	case "LYRICS:TRANSLATION", "LYRICS:ROMANIZATION", "LYRICS:KANA", "LYRICS:SOURCE", "TRANSLATION", "ROMANIZATION", "LYRICS:OFFSET", "LYRICS_OFFSET", "LYRICS_OFFSET_MS", "TRANSLATEDLYRICS", "ROMANIZEDLYRICS", "LYRICS_LANGUAGE", "LYRICS_PROVIDER":
+		return false
+	}
+	return IsLyrics(k)
+}
+func (t Tags) HasOriginal() bool {
+	for k, vs := range t {
+		if IsOriginal(k) {
+			for _, v := range vs {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+func KeepOtherLyrics(vs []string, first string) []string {
+	var out []string
+	if strings.TrimSpace(first) != "" {
+		out = []string{first}
+	}
+	if len(vs) > 1 {
+		out = append(out, vs[1:]...)
+	}
+	return out
+}
+
 type Stamp struct{ Size, Modified int64 }
 type Summary struct {
 	ID                                 int64
@@ -75,6 +113,7 @@ type Summary struct {
 	// LibraryTitle is an ECHO display name for otherwise anonymous files.
 	// It must never become a physical TITLE tag implicitly.
 	LibraryTitle string
+	FileKey      string
 	Stamp
 	Millis              int64
 	HasCover, HasLyrics bool
@@ -93,6 +132,9 @@ func (s Summary) DisplayTitle() string {
 
 type Record struct {
 	Summary
+	Revision      string
+	token         string
+	artDigest     [32]byte
 	Tags          Tags
 	Codec         string
 	Channels      int
@@ -209,15 +251,19 @@ func ReadCover(path string) ([]byte, error) {
 	return taglib.ReadImageOptions(path, index)
 }
 
-func read(path string, full bool) (r Record, err error) {
+func read(path string, full bool) (Record, error) { return readAs(path, path, full) }
+func readAs(path, original string, full bool) (r Record, err error) {
 	r.Path = path
 	r.Stamp, err = FileStamp(path)
 	if err != nil {
 		return r, err
 	}
-	r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	if full {
+		r.token = fileToken(path)
+	}
+	r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(original), "."))
 	r.Tags = make(Tags)
-	if !Supported(path) || r.Size < 10 {
+	if !Supported(original) || r.Size < 10 {
 		return r, errors.New("不支持或已截断的音频文件")
 	}
 	switch r.Format {
@@ -257,7 +303,16 @@ func read(path string, full bool) (r Record, err error) {
 	r.Title = r.Tags.First("TITLE")
 	r.Artist = strings.Join(r.Tags["ARTIST"], " / ")
 	r.Album = r.Tags.First("ALBUM")
-	if len(r.Tags.LyricsKeys()) != 0 {
+	if r.FileKey == "" {
+		if f, e := os.Open(path); e == nil {
+			r.FileKey = fileKey(f)
+			f.Close()
+		}
+	}
+	if full {
+		r.HasLyrics = r.Tags.HasOriginal()
+		r.Revision = metadataRevision(r)
+	} else if r.Tags.HasOriginal() {
 		r.HasLyrics = true
 	}
 	if r.Kbps == 0 && r.Millis > 0 {

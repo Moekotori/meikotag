@@ -202,6 +202,9 @@ func (s *Sheet) changed(lane string) bool {
 // Patch returns only the edited tracks. Keep subsequent values under the
 // same tag untouched, as well as custom lyric tracks that were not aligned.
 func (s *Sheet) Patch() (map[string][]string, error) {
+	if loss := s.NamedLoss(); loss != "" {
+		return nil, fmt.Errorf("当前轨道无法保存%s，请使用 ECHO JSON 或单独导出", loss)
+	}
 	text, err := s.Render(s.Mode)
 	if err != nil {
 		return nil, err
@@ -252,9 +255,6 @@ func (s *Sheet) Patch() (map[string][]string, error) {
 		put(primary, text)
 	}
 	if primary != Main {
-		if s.Mode == Separated && wordEdit && !syncEvents {
-			return nil, errors.New("命名轨的逐字时间请用增强 LRC 或单独导出")
-		}
 		return result, nil
 	}
 	rich := s.Mode == EchoJSON || s.Mode == "TTML"

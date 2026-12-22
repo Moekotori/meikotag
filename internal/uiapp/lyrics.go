@@ -40,7 +40,7 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 				return
 			}
 			fill := func() {
-				a.apply(e, media.Patch{Tags: media.Tags{key: {doc.Text}}})
+				a.apply(e, media.Patch{Tags: media.Tags{key: media.KeepOtherLyrics(e.values(key), doc.Text)}})
 				e.lyricKey.Set(key)
 				a.tab.Set("lyrics")
 				a.c.Toast("已导入 " + doc.Encoding + " 歌词，保存后内嵌到文件")
@@ -138,7 +138,9 @@ func (a *App) lyricEditor(e *editor) {
 		ui.Row().Style(s.Gap(7), s.NoShrink(true)).Children(func() {
 			ui.SelectNamed(e.lyricKey, keys, func(k string) string {
 				n := lyricName(k)
-				if len(e.values(k)) > 0 {
+				if len(e.values(k)) > 1 {
+					n += fmt.Sprintf("  ·  %d 份，编辑第 1 份", len(e.values(k)))
+				} else if len(e.values(k)) > 0 {
 					n += "  ·  有内容"
 				}
 				return n
@@ -193,7 +195,15 @@ func (a *App) lyricEditor(e *editor) {
 						sub.Item(enc).OnClick(func() { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
 					}
 				})
-				m.Item("清空此轨").OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{e.lyricKey.Peek(): nil}}) })
+				m.Item("清空此轨").OnClick(func() {
+					key := e.lyricKey.Peek()
+					clearTrack := func() { a.apply(e, media.Patch{Tags: media.Tags{key: nil}}) }
+					if n := len(e.values(key)); n > 1 {
+						a.ask(fmt.Sprintf("清空此轨的 %d 份歌词？", n), "其他轨道将保留。只想修改第一份时，请直接编辑文本。", "全部清空", clearTrack)
+					} else {
+						clearTrack()
+					}
+				})
 				m.Item("还原此轨").OnClick(func() { k := e.lyricKey.Peek(); a.apply(e, media.Patch{Tags: media.Tags{k: e.record.Tags[k]}}) })
 			})
 		})
@@ -217,7 +227,10 @@ func (a *App) lyricEditor(e *editor) {
 			})
 		})
 		ui.DynamicOn(e.lyricKey.Get, func(key string) {
-			value := ui.NewSignal(firstValue(e.values(key)))
+			// Keep the original tail across a clear followed by more typing.
+			initial := e.values(key)
+			value := ui.NewSignal(firstValue(initial))
+			update := func(text string) { a.set(e, key, media.KeepOtherLyrics(initial, text)) }
 			preview := ui.NewSignal(false)
 			var area *ui.TextAreaElement
 			replace := func(text string) {
@@ -225,7 +238,7 @@ func (a *App) lyricEditor(e *editor) {
 					return
 				}
 				area.ReplaceText(0, utf8.RuneCountInString(value.Peek()), text)
-				a.set(e, key, fieldValues(key, text))
+				update(text)
 			}
 			shift := func(ms int64) {
 				text, err := lyrics.Shift(value.Peek(), ms)
@@ -256,7 +269,7 @@ func (a *App) lyricEditor(e *editor) {
 				}
 				prefix := "[" + lyrics.Time(a.player.position()) + "]"
 				area.ReplaceText(pos, pos+n, prefix)
-				a.set(e, key, fieldValues(key, value.Peek()))
+				update(value.Peek())
 				to := min(utf8.RuneCountInString(value.Peek()), end+len(prefix)-n+1)
 				area.SetTextSelection(to, to)
 				area.Focus()
@@ -287,7 +300,7 @@ func (a *App) lyricEditor(e *editor) {
 				}).OnClick(func() { preview.Set(!preview.Peek()) }).Style(ghost, smallStyle, s.TextColor(blue))
 			})
 			ui.Show(preview, func() { a.previewLyrics(value.Peek()) }, func() {
-				area = ui.TextArea(value).OnChange(func() { a.set(e, key, fieldValues(key, value.Peek())) }).
+				area = ui.TextArea(value).OnChange(func() { update(value.Peek()) }).
 					Placeholder("在这里输入、粘贴或拖入歌词文件…")
 				area.Label("内嵌歌词").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
 			})

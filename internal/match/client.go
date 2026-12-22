@@ -31,10 +31,14 @@ const (
 )
 
 type Client struct {
-	http  *http.Client
-	mu    sync.Mutex
-	last  map[string]time.Time
-	cache map[string]entry
+	http      *http.Client
+	mu        sync.Mutex
+	last      map[string]time.Time
+	cache     map[string]entry
+	flights   map[string]*request
+	pacers    map[string]chan struct{}
+	bodies    map[string]bodyEntry
+	bodyBytes int
 }
 type entry struct {
 	until time.Time
@@ -47,7 +51,7 @@ func NewClient() *Client {
 			return errors.New("无效的服务重定向")
 		}
 		return nil
-	}}, last: map[string]time.Time{}, cache: map[string]entry{}}
+	}}, last: map[string]time.Time{}, cache: map[string]entry{}, flights: make(map[string]*request), pacers: make(map[string]chan struct{}), bodies: make(map[string]bodyEntry)}
 }
 func allowed(host string) bool {
 	switch host {
@@ -68,7 +72,23 @@ func (c *Client) wait(ctx context.Context, host string) error {
 	default:
 		wait = 180 * time.Millisecond
 	}
+	c.mu.Lock()
+	gate := c.pacers[host]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		c.pacers[host] = gate
+	}
+	c.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		c.mu.Lock()
 		left := wait - time.Since(c.last[host])
 		if left <= 0 {
@@ -84,7 +104,7 @@ func (c *Client) wait(ctx context.Context, host string) error {
 		}
 	}
 }
-func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, error) {
+func (c *Client) fetch(ctx context.Context, path string, limit int64) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", path, nil)
 	if e != nil {
 		return nil, e
@@ -107,6 +127,15 @@ func (c *Client) get(ctx context.Context, path string, limit int64) ([]byte, err
 		return nil, errors.New("连接失败或请求超时")
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable {
+		seconds, _ := strconv.Atoi(res.Header.Get("Retry-After"))
+		if seconds <= 0 {
+			seconds = 3
+		}
+		c.mu.Lock()
+		c.last[req.URL.Hostname()] = time.Now().Add(time.Duration(min(seconds, 120)) * time.Second)
+		c.mu.Unlock()
+	}
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
 	}
@@ -146,7 +175,11 @@ func (c *Client) lookup(ctx context.Context, name string, q Query, fn provider) 
 		return slices.Clone(v.list), nil
 	}
 	list, err := fn(ctx, q)
-	if err == nil && len(list) != 0 {
+	cost := 0
+	for _, item := range list {
+		cost += len(item.Lyrics) + len(item.Title) + len(item.Artist) + len(item.Album)
+	}
+	if err == nil && len(list) != 0 && len(list) <= 128 && cost <= 128<<10 {
 		c.mu.Lock()
 		if len(c.cache) >= 48 {
 			clear(c.cache)
@@ -170,6 +203,9 @@ func (c *Client) Search(ctx context.Context, q Query, scope string, update func(
 	if scope == All || scope == OnlyTags {
 		providers[ITunes] = c.itunes
 	}
+	return c.search(ctx, q, providers, update)
+}
+func (c *Client) search(ctx context.Context, q Query, providers map[string]provider, update func(Result)) Result {
 	type part struct {
 		name string
 		list []Candidate
@@ -190,7 +226,9 @@ func (c *Client) Search(ctx context.Context, q Query, scope string, update func(
 				out.Problems = append(out.Problems, p.name+" · "+p.err.Error())
 			}
 			out.List = append(out.List, p.list...)
-			Rank(q, out.List)
+			if update != nil || out.Finished == out.Total {
+				Rank(q, out.List)
+			}
 			if update != nil {
 				update(Result{slices.Clone(out.List), slices.Clone(out.Problems), out.Finished, out.Total})
 			}

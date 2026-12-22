@@ -22,6 +22,7 @@ CREATE INDEX IF NOT EXISTS job_by_track ON job_items(track_id);
 `
 
 type BatchStats struct {
+	Options                               string
 	Started                               int64
 	Total, Done, Written, Skipped, Failed int
 }
@@ -88,7 +89,7 @@ func (s *Store) SaveOutcomes(ctx context.Context, stats BatchStats, items []Outc
 	return tx.Commit()
 }
 func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
-	err = s.db.QueryRowContext(ctx, "SELECT started,total,done,written,skipped,failed FROM last_job WHERE single=1").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed)
+	err = s.db.QueryRowContext(ctx, "SELECT j.started,total,done,written,skipped,failed,coalesce(o.options,'') FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -100,7 +101,7 @@ func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) 
 		return nil, errors.New("无效的报告页")
 	}
 	// Limit the indexed result first, then fetch names for only this page.
-	where := ""
+	where := " WHERE state<>0"
 	var args []any
 	if state != AnyState {
 		where = " WHERE state=?"

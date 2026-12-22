@@ -19,6 +19,7 @@ func readTAK(r *Record, full bool) error {
 		return err
 	}
 	defer f.Close()
+	r.FileKey = fileKey(f)
 	w := &window{f: f}
 	h, err := readAt(w, 0, 10)
 	if err != nil {
@@ -90,7 +91,7 @@ func readTAK(r *Record, full bool) error {
 		if v.flags&6 != 0 {
 			continue
 		}
-		if IsLyrics(v.key) && len(v.data) > 0 {
+		if IsOriginal(v.key) && len(v.data) > 0 {
 			r.HasLyrics = true
 		}
 		if !full && v.key != "TITLE" && v.key != "ARTIST" && v.key != "ALBUM" {

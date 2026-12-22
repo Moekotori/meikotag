@@ -19,8 +19,9 @@ var writeLock sync.Mutex
 var ErrChanged = errors.New("文件已被其他程序更改，请重新读取后再编辑")
 
 type Receipt struct {
-	Path, Backup  string
-	Before, After Stamp
+	Path, Backup                  string
+	Before, After                 Stamp
+	BeforeRevision, AfterRevision string
 }
 
 func backupPath(path string) string {
@@ -113,10 +114,10 @@ func verify(old, after Record, p Patch) error {
 		if len(p.Cover) > 0 && !bytes.Equal(p.Cover, after.Cover) {
 			return errors.New("封面回读不一致，已取消替换")
 		}
-		if len(p.Cover) == 0 && len(old.Cover) > 0 && bytes.Equal(old.Cover, after.Cover) {
+		if len(p.Cover) == 0 && (len(old.Cover) > 0 || old.artDigest != [32]byte{}) && old.SameCover(after.Cover) {
 			return errors.New("封面未移除，已取消替换")
 		}
-	} else if old.HasCover != after.HasCover || !bytes.Equal(old.Cover, after.Cover) {
+	} else if old.HasCover != after.HasCover || !old.SameCover(after.Cover) {
 		return errors.New("原封面发生变化，已取消替换")
 	}
 	return nil
@@ -125,6 +126,12 @@ func verify(old, after Record, p Patch) error {
 // Save always prepares and verifies a sibling file before the final rename.
 // A .bak is the exact previous file, not a reconstructed map of its tags.
 func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receipt, error) {
+	return SaveGuarded(ctx, old, p, backup, nil)
+}
+
+// SaveGuarded checks application-specific constraints again after the
+// potentially lengthy copy, immediately before replacing the original.
+func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard func() error) (Record, Receipt, error) {
 	writeLock.Lock()
 	defer writeLock.Unlock()
 	fail := func(e error) (Record, Receipt, error) { return Record{}, Receipt{}, e }
@@ -149,6 +156,9 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 		return fail(err)
 	}
 	if err = ctx.Err(); err != nil {
+		return fail(err)
+	}
+	if err = checkRevision(old); err != nil {
 		return fail(err)
 	}
 	src, err := os.Open(path)
@@ -228,20 +238,26 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 	if err = sameFile(path, old.Stamp); err != nil {
 		return fail(err)
 	}
-	receipt := Receipt{Path: path, Before: old.Stamp, After: after.Stamp}
+	if old.token != "" && old.token != fileToken(path) {
+		if err = checkRevision(old); err != nil {
+			return fail(err)
+		}
+	}
+	receipt := Receipt{Path: path, Before: old.Stamp, After: after.Stamp, BeforeRevision: old.Revision, AfterRevision: after.Revision}
 	if backup {
 		receipt.Backup = backupPath(path)
 	}
-	if err = replaceVerified(ctx, name, receipt); err != nil {
+	if err = replaceVerified(ctx, name, receipt, guard); err != nil {
 		return fail(err)
 	}
+	after.token = fileToken(path)
 	after.Path, after.ID, after.LibraryTitle = path, old.ID, old.LibraryTitle
 	return after, receipt, nil
 }
 
 // Keep the last successful undo available if the file is locked at the
 // final rename or a cancellation arrives during a large backup copy.
-func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
+func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func() error) (err error) {
 	if r.Backup != "" {
 		dir := filepath.Dir(r.Backup)
 		if err = checkBackupFolder(dir); err != nil {
@@ -290,6 +306,16 @@ func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
 		return err
 	}
 	if err = sameFile(r.Path, r.Before); err != nil {
+		return err
+	}
+	for _, check := range guards {
+		if check != nil {
+			if err = check(); err != nil {
+				return err
+			}
+		}
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	if err = os.Rename(name, r.Path); err != nil {
@@ -353,7 +379,8 @@ func makeBackup(ctx context.Context, path, dest string, size int64) error {
 	return os.Rename(temp, dest)
 }
 
-func Restore(receipt Receipt) (Record, error) {
+func Restore(receipt Receipt) (Record, error) { return RestoreGuarded(receipt, nil) }
+func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	writeLock.Lock()
 	defer writeLock.Unlock()
 	if receipt.Backup == "" || receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
@@ -367,6 +394,20 @@ func Restore(receipt Receipt) (Record, error) {
 	}
 	if fi, e := os.Lstat(receipt.Backup); e != nil || !fi.Mode().IsRegular() {
 		return Record{}, errLayout
+	}
+	for _, v := range []struct{ path, rev string }{{receipt.Path, receipt.AfterRevision}, {receipt.Backup, receipt.BeforeRevision}} {
+		if v.rev == "" {
+			continue
+		}
+		record, e := readAs(v.path, receipt.Path, true)
+		if e != nil || record.Revision != v.rev {
+			return Record{}, ErrChanged
+		}
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return Record{}, err
+		}
 	}
 	if err := os.Rename(receipt.Backup, receipt.Path); err != nil {
 		return Record{}, err

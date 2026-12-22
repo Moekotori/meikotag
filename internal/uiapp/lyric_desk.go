@@ -297,7 +297,22 @@ func (d *lyricDesk) apply(save bool) {
 		a.c.Toast("请检查标红的时间")
 		return
 	}
+	applied := false
 	if d.changed() {
+		if loss := d.book.NamedLoss(); loss != "" {
+			if strings.HasPrefix(d.book.Key, "SYLT:") {
+				a.c.Toast("SYLT 不能保存" + loss + "，请导出 ECHO JSON 或移除该修改")
+			} else {
+				a.ask("当前格式不能保存"+loss, "可以将此命名轨改用 ECHO JSON 保存，原格式仍可从导出菜单另存。", "改用 ECHO JSON", func() {
+					next := d.book.Clone()
+					next.Mode = lyrics.EchoJSON
+					d.replaceSheet(next)
+					d.mark(false, true)
+					d.apply(save)
+				})
+			}
+			return
+		}
 		if i, err := d.book.Validate(d.book.Mode); err != nil {
 			d.selectRow(i, false, true)
 			a.notice(err)
@@ -313,9 +328,12 @@ func (d *lyricDesk) apply(save bool) {
 			a.notice(err)
 			return
 		}
-		if !patch.Empty() {
-			a.apply(d.e, patch)
+		if patch.Empty() {
+			a.c.Toast("当前格式没有生成可写更改，已保留编辑。请检查格式或另行导出")
+			return
 		}
+		a.apply(d.e, patch)
+		applied = !d.e.patch.Empty()
 	}
 	if d.main() {
 		d.e.lyricKey.Set(lyrics.Main)
@@ -324,7 +342,7 @@ func (d *lyricDesk) apply(save bool) {
 	d.leave()
 	if save {
 		a.save()
-	} else if d.changed() {
+	} else if applied {
 		a.c.Toast("歌词已放入草稿，按 Ctrl+S 保存到音频")
 	}
 }

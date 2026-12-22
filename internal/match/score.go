@@ -30,7 +30,7 @@ type Candidate struct {
 type Evidence struct {
 	Total, Title, Artist, Album, Duration int
 	DeltaMS                               int64
-	Warning                               string
+	Warning, Version                      string
 	ExactISRC                             bool
 }
 
@@ -82,6 +82,20 @@ var variations = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bdemo\b|小样`),
 }
 
+var editionNames = []string{"现场版", "混音版", "伴奏", "不插电", "翻唱", "重制版", "加速版", "降速版", "剪辑版", "加长版", "小样"}
+
+func edition(q Query) (int, string) {
+	var mask int
+	var labels []string
+	text := q.Title + " " + q.Album
+	for i, pattern := range variations {
+		if pattern.MatchString(text) {
+			mask |= 1 << i
+			labels = append(labels, editionNames[i])
+		}
+	}
+	return mask, strings.Join(labels, " / ")
+}
 func variant(a, b string) bool {
 	for _, re := range variations {
 		if re.MatchString(a) != re.MatchString(b) {
@@ -184,8 +198,15 @@ func Compare(q, c Query) Evidence {
 	if e.Duration >= 0 && e.Duration < 85 {
 		capAt(74, "时长相差超过 4 秒")
 	}
-	if variant(q.Title, c.Title) {
-		capAt(60, "可能是不同版本")
+	local, localEdition := edition(q)
+	other, otherEdition := edition(c)
+	e.Version = otherEdition
+	if local != other || (q.Title != c.Title && variant(q.Title, c.Title)) {
+		kind := otherEdition
+		if kind == "" {
+			kind = localEdition
+		}
+		capAt(60, "版本待核对 · "+kind)
 	}
 	if q.ISRC != "" && c.ISRC != "" && !e.ExactISRC {
 		capAt(54, "ISRC 不同")
@@ -209,7 +230,10 @@ func Rank(q Query, list []Candidate) {
 			}
 			return 1
 		}
-		return cmp.Compare(priority(b), priority(a))
+		if d := cmp.Compare(priority(b), priority(a)); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.ID, b.ID)
 	})
 }
 func priority(c Candidate) int {

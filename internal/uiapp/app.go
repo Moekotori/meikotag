@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -24,8 +25,9 @@ import (
 )
 
 type draft struct {
-	stamp media.Stamp
-	patch media.Patch
+	stamp    media.Stamp
+	revision string
+	patch    media.Patch
 }
 type editor struct {
 	record   media.Record
@@ -71,7 +73,7 @@ func (e *editor) track() media.Record {
 	r.Album = r.Tags.First("ALBUM")
 	r.Cover = e.art()
 	r.HasCover = len(e.art()) > 0 || !e.patch.ChangeCover && e.record.HasCover
-	r.HasLyrics = len(r.Tags.LyricsKeys()) > 0
+	r.HasLyrics = r.Tags.HasOriginal()
 	return r
 }
 
@@ -80,13 +82,14 @@ type question struct {
 	run                    func()
 }
 type App struct {
+	draftSeq     uint64
 	db           *library.Store
 	ctx          context.Context
 	close        context.CancelFunc
 	win          *mygo.Window
 	c            *ui.Context
 	args         []string
-	online       *match.Client
+	online       onlineClient
 	player       *playback
 	thumbs       *artCache
 	prefSeq      atomic.Uint64
@@ -119,7 +122,7 @@ type App struct {
 	echoStart                                            echo.Source
 	selectedAnchor                                       int
 	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
-	threshold                                            *ui.Signal[int]
+	threshold, parallel                                  *ui.Signal[int]
 	theme                                                *ui.Signal[string]
 	settings, help, quit                                 *ui.Signal[bool]
 	prompt                                               *ui.Signal[*question]
@@ -142,7 +145,11 @@ func New(db *library.Store, args []string) *App {
 	if threshold < 90 || threshold > 100 {
 		threshold = 96
 	}
-	a := &App{db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
+	parallel, _ := strconv.Atoi(db.Preference("parallel"))
+	if parallel < 1 || parallel > 8 {
+		parallel = 4
+	}
+	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
 		studio:    ui.NewSignal[*lyricDesk](nil),
 		loadSlots: make(chan struct{}, 3), multi: b(false), timeEdit: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
@@ -228,6 +235,15 @@ func (a *App) connect() {
 		a.refresh(delay, true)
 	})
 	ui.OnCleanup(a.shutdown)
+	go func() {
+		if b, err := a.db.LastBatch(a.ctx); err == nil && b.Options != "" && b.Done < b.Total {
+			a.c.Post(func() {
+				if a.ctx.Err() == nil && !a.writing.Peek() {
+					a.c.ToastAction(fmt.Sprintf("上次还有 %s 首未处理", count(b.Total-b.Done)), "查看任务", a.reopenReport)
+				}
+			})
+		}
+	}()
 	if len(a.args) != 0 {
 		a.c.Post(func() { a.importSources(a.args, true) })
 	}
@@ -412,6 +428,25 @@ func (a *App) load(id int64) {
 		if ctx.Err() != nil {
 			return
 		}
+		if errors.Is(err, os.ErrNotExist) && t.ID != 0 {
+			if e := a.db.MarkMissing(ctx, []int64{id}, true); e == nil {
+				if counts, _, e := a.db.Statistics(ctx); e == nil {
+					a.c.Post(func() {
+						if seq == a.loadSeq {
+							a.counts.Set(counts)
+						}
+					})
+				}
+			}
+		} else if err == nil && a.db.IsMissing(ctx, id) {
+			if e := a.db.MarkMissing(ctx, []int64{id}, false); e == nil {
+				a.c.Post(func() {
+					if seq == a.loadSeq {
+						a.refresh(0, false)
+					}
+				})
+			}
+		}
 		var receipt media.Receipt
 		var details []echo.Detail
 		var updated bool
@@ -425,7 +460,7 @@ func (a *App) load(id int64) {
 			}
 			if ctx.Err() == nil {
 				details = a.db.EchoDetails(ctx, id)
-				if ctx.Err() == nil && t.Stamp != r.Stamp {
+				if ctx.Err() == nil && (t.Stamp != r.Stamp || t.HasLyrics != r.HasLyrics || t.Title != r.Title || t.Artist != r.Artist || t.Album != r.Album || t.HasCover != r.HasCover) {
 					summary := r.Summary
 					updated = a.db.UpdateProbe(ctx, t, summary) == nil
 					if updated {
@@ -451,7 +486,7 @@ func (a *App) load(id int64) {
 			if d.patch.Tags == nil {
 				d.patch.Tags = media.Tags{}
 			}
-			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && d.stamp != r.Stamp}
+			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
 			key := "LYRICS"
 			if keys := e.allTags().LyricsKeys(); len(keys) > 0 && !slices.Contains(keys, key) {
 				key = keys[0]
@@ -576,6 +611,12 @@ func (a *App) importSources(paths []string, startup bool) {
 			summary := fmt.Sprintf("已索引 %s 首，跳过 %s 首", count(p.Stored), count(p.Skipped))
 			if p.Seen == 0 {
 				summary = "没有找到支持的音乐文件"
+			}
+			if p.Moved > 0 {
+				summary += fmt.Sprintf(" · 已跟随改名 %d 首", p.Moved)
+			}
+			if p.Lost > 0 {
+				summary += fmt.Sprintf(" · 文件缺失 %d 首", p.Lost)
 			}
 			if errors.Is(err, context.Canceled) {
 				summary = "已停止扫描 · " + summary

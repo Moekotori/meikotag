@@ -45,7 +45,7 @@ func (a *App) savePrefs() {
 	seq := a.prefSeq.Add(1)
 	settings := map[string]string{
 		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
-		"emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": a.theme.Peek(),
+		"parallel": strconv.Itoa(a.parallel.Peek()), "emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": a.theme.Peek(),
 		"preferPinyin": strconv.FormatBool(a.pinyin.Peek()), "reduceMotion": strconv.FormatBool(a.reduceMotion.Peek()),
 	}
 	a.prefWrites.Add(1)
@@ -83,7 +83,7 @@ func (a *App) settingsDialog(panel ui.Element) {
 			ui.Text("仅在 MeikoTag 下次启动时生效。可按 Win + 空格切换输入法。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
 			ui.Box().Style(rule)
 		}
-		ui.Text("联网补全").Style(subhead)
+		ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("联网补全").Style(subhead); ui.Spacer(); a.parallelPicker() })
 		ui.Checkbox(a.emptyOnly, "默认只勾选空字段").OnChange(a.savePrefs)
 		ui.Checkbox(a.auto, "高匹配度且无歧义时自动应用到草稿").OnChange(a.savePrefs)
 		ui.Row().Style(s.Gap(15)).Children(func() {
@@ -135,4 +135,9 @@ func (a *App) shortcuts(panel ui.Element) {
 	for _, pair := range keys {
 		ui.Row().Style(s.Height(23)).Children(func() { ui.Text(pair[0]).Style(label); ui.Spacer(); tag(pair[1], body, hover) })
 	}
+}
+func (a *App) parallelPicker() {
+	ui.Text("并发").Style(caption)
+	v := ui.NewSignal(strconv.Itoa(a.parallel.Peek()))
+	ui.SelectNamed(v, []string{"1", "2", "3", "4", "5", "6", "7", "8"}, func(v string) string { return v + " 首" }).Label("并发补全数量").Tooltip("同时匹配的歌曲数。各来源单独限速，保存时逐首校验。").OnChange(func() { n, _ := strconv.Atoi(v.Peek()); a.parallel.Set(n); a.savePrefs() }).Style(s.Width(93))
 }

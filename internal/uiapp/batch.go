@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -17,9 +16,9 @@ import (
 )
 
 type batchPanel struct {
-	ids    []int64
-	scope  string
-	drafts bool
+	targets trackSet
+	scope   string
+	drafts  bool
 }
 type jobReport struct {
 	library.BatchStats
@@ -27,15 +26,15 @@ type jobReport struct {
 }
 
 func (a *App) batchEdit() {
-	ids := a.selectedIDs()
-	if len(ids) > 0 {
-		a.batch.Set(&batchPanel{ids: ids})
+	targets := a.selectedSet()
+	if targets.n > 0 {
+		a.batch.Set(&batchPanel{targets: targets})
 	}
 }
 func (a *App) batchMatch(scope string) {
-	ids := a.selectedIDs()
-	if len(ids) > 0 {
-		a.batch.Set(&batchPanel{ids: ids, scope: scope})
+	targets := a.selectedSet()
+	if targets.n > 0 {
+		a.batch.Set(&batchPanel{targets: targets, scope: scope})
 	}
 }
 func (a *App) saveAll() {
@@ -44,7 +43,7 @@ func (a *App) saveAll() {
 	}
 	ids := a.dirty.PeekKeys()
 	slices.Sort(ids)
-	a.batch.Set(&batchPanel{ids: ids, drafts: true})
+	a.batch.Set(&batchPanel{targets: sliceSet(ids), drafts: true})
 }
 
 type job struct {
@@ -54,6 +53,12 @@ type job struct {
 	emptyOnly, backup bool
 	values            media.Tags
 	pending           map[int64]draft
+	parallel          int
+	force             bool
+	previous          library.BatchStats
+	retry             bool
+	item              library.WorkItem
+	reads, art        chan struct{}
 }
 
 func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
@@ -65,11 +70,12 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 		heading = "批量补全"
 	}
 	dialogTitle("sliders-horizontal", heading, func() { a.batch.Set(nil) })
-	ui.Text("将处理 " + count(len(p.ids)) + " 首歌曲").Style(subhead)
+	ui.Text("将处理 " + count(p.targets.n) + " 首歌曲").Style(subhead)
 	fields := map[string]*ui.Signal[string]{}
 	scope := ui.NewSignal(p.scope)
 	source := ui.NewSignal(webSource)
 	empty := ui.NewSignal(a.emptyOnly.Peek())
+	skipDone := ui.NewSignal(true)
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
 	} else if p.scope != "" {
@@ -106,6 +112,13 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				})
 			}
 			ui.Text(info).Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
+			if selected == webSource {
+				ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
+					ui.Checkbox(skipDone, "跳过已补全").Tooltip("同一来源和范围，文件未更改时跳过。取消勾选可重新匹配。")
+					ui.Spacer()
+					a.parallelPicker()
+				})
+			}
 		})
 		ui.Checkbox(empty, "只填入空字段")
 	} else {
@@ -132,7 +145,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	ui.Text(note).Style(s.FontSize(13), s.TextColor(amber), s.LineHeight(1.55))
 	ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
 		if p.scope == "" && !p.drafts {
-			action("cloud-download", "批量补全…", ghost, func() { a.batch.Set(&batchPanel{ids: p.ids, scope: match.All}) }).Style(s.TextColor(blue))
+			action("cloud-download", "批量补全…", ghost, func() { a.batch.Set(&batchPanel{targets: p.targets, scope: match.All}) }).Style(s.TextColor(blue))
 			ui.Spacer()
 		}
 		action("", "取消", button, func() { a.batch.Set(nil) })
@@ -140,7 +153,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			if !a.canWrite() {
 				return
 			}
-			work := job{batchPanel: *p, threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
+			work := job{batchPanel: *p, parallel: a.parallel.Peek(), force: !skipDone.Peek(), threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
 			work.scope = scope.Peek()
 			work.source = source.Peek()
 			for k, v := range fields {
@@ -152,97 +165,11 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				a.c.Toast("请填写需要修改的字段")
 				return
 			}
-			for id, d := range a.drafts {
-				d.patch.Tags = d.patch.Tags.Copy()
-				work.pending[id] = d
-			}
+
 			a.batch.Set(nil)
 			a.runJob(work)
 		})
 	})
-}
-func (a *App) runJob(work job) {
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.jobCancel = cancel
-	a.writing.Set(true)
-	a.status.Set("准备写入…")
-	a.player.reset()
-	go func() {
-		defer cancel()
-		report := jobReport{BatchStats: library.BatchStats{Started: time.Now().UnixNano(), Total: len(work.ids)}}
-		var saved []int64
-		last := time.Time{}
-		items := make([]library.Outcome, 0, 128)
-		flush := func() bool {
-			err := a.db.SaveOutcomes(a.ctx, report.BatchStats, items)
-			items = items[:0]
-			if err != nil {
-				report.Issue = "结果未能完整记录，已停止后续处理 · " + err.Error()
-				return false
-			}
-			return true
-		}
-		for _, id := range work.ids {
-			if ctx.Err() != nil {
-				break
-			}
-			t, err := a.db.Track(id)
-			var result string
-			var wrote bool
-			if err == nil {
-				result, wrote, err = a.process(ctx, t, work)
-			}
-			if errors.Is(err, context.Canceled) {
-				break
-			}
-			if wrote && work.drafts {
-				saved = append(saved, id)
-			}
-			item := library.Outcome{ID: id, Note: result}
-			switch {
-			case err != nil:
-				report.Failed++
-				item.State = library.Failed
-				item.Note = err.Error()
-				if result != "" {
-					item.Note = result + " · " + item.Note
-				}
-			case !wrote:
-				report.Skipped++
-				item.State = library.Skipped
-			default:
-				report.Written++
-				item.State = library.Written
-			}
-			report.Done++
-			items = append(items, item)
-			if len(items) == cap(items) && !flush() {
-				break
-			}
-			if time.Since(last) > 160*time.Millisecond {
-				last = time.Now()
-				status := fmt.Sprintf("正在处理 %s / %s  ·  已写入 %s 首", count(report.Done), count(report.Total), count(report.Written))
-				a.c.Post(func() { a.status.Set(status) })
-			}
-		}
-		if len(items) > 0 {
-			flush()
-		}
-		a.c.Post(func() {
-			a.writing.Set(false)
-			a.status.Set("")
-			for _, id := range saved {
-				delete(a.drafts, id)
-				a.dirty.Delete(id)
-			}
-			a.clearChecks()
-			if a.active.Peek() != 0 {
-				a.load(a.active.Peek())
-			}
-			a.refresh(0, false)
-			a.report.Set(&report)
-		})
-	}()
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
 	pending, ok := j.pending[t.ID]
@@ -252,11 +179,31 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if j.drafts && !ok {
 		return "没有草稿", false, nil
 	}
+	if j.item.Revision != "" && j.item.Size == t.Size && j.item.Modified == t.Modified && media.SameToken(t.Path, j.item.Token) {
+		return "已补全 · 文件未变", false, nil
+	}
+	if j.reads != nil {
+		select {
+		case j.reads <- struct{}{}:
+		case <-ctx.Done():
+			return "", false, ctx.Err()
+		}
+	}
 	r, err := media.Read(t.Path)
+	if j.reads != nil {
+		<-j.reads
+	}
 	if err != nil {
 		return "", false, err
 	}
 	r.ID = t.ID
+	if j.item.Revision != "" && j.item.Revision == r.Revision && j.item.Size == r.Size && j.item.Modified == r.Modified {
+		return "已补全 · 文件未变", false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	r.CompactArtwork()
 	if t.Modified >= 0 && r.Stamp != t.Stamp && !ok {
 		return "", false, media.ErrChanged
 	}
@@ -264,7 +211,7 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	note := ""
 	switch {
 	case j.drafts:
-		if r.Stamp != pending.stamp {
+		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
 			return "", false, media.ErrChanged
 		}
 		patch = pending.patch
@@ -277,7 +224,7 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 			return note + " · 未写入", false, nil
 		}
 	case j.scope != "":
-		if j.emptyOnly && (j.scope == match.OnlyLyrics && r.HasLyrics || j.scope == match.OnlyCover && r.HasCover) {
+		if j.emptyOnly && match.Covered(j.scope, r) {
 			return "已有内容", false, nil
 		}
 		var fallback media.Tags
@@ -286,28 +233,39 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 				fallback = info[0].Tags
 			}
 		}
-		result := a.online.Search(ctx, matchQuery(r, fallback), j.scope, nil)
+		result := a.online.SearchBatch(ctx, matchQuery(r, fallback), j.scope, j.threshold)
 		if ctx.Err() != nil {
 			return "", false, ctx.Err()
 		}
 		if len(result.List) == 0 && len(result.Problems) > 0 {
 			return "", false, errors.New(strings.Join(result.Problems, " / "))
 		}
-		winner, reason := match.Automatic(result.List, j.threshold, j.scope == match.OnlyLyrics)
+		if j.art != nil && (j.scope == match.OnlyCover || j.scope == match.All) && !(j.emptyOnly && r.HasCover) {
+			select {
+			case j.art <- struct{}{}:
+				defer func() { <-j.art }()
+			case <-ctx.Done():
+				return "", false, ctx.Err()
+			}
+		}
+		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
 		if reason != "" {
 			if len(result.List) > 0 {
 				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
 			}
 			return reason, false, nil
 		}
-		d := a.online.Resolve(ctx, winner, j.scope)
+		winner := d.Candidate
 		if ctx.Err() != nil {
 			return "", false, ctx.Err()
 		}
 		patch = d.ForTrack(j.scope, r, j.emptyOnly)
-		note = winner.Source + "  " + strconv.Itoa(winner.Score.Total) + "%"
+		note = d.SourceLabel() + "  " + strconv.Itoa(winner.Score.Total) + "%"
 		if len(d.Problems) > 0 {
 			note += " · " + strings.Join(d.Problems, " / ")
+			if patch.Empty() {
+				return note, false, errors.New("来源未能返回所需内容")
+			}
 		}
 	default:
 		patch.Tags = media.Tags{}
@@ -319,16 +277,16 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 	}
 	if patch.Empty() {
-		return "无可写差异 " + note, false, nil
+		return "无可写差异 " + note, false, a.db.MarkFilled(ctx, r, j.profile())
 	}
 	if err = a.db.CheckEcho(ctx, t.ID, t.Path); err != nil {
 		return note, false, err
 	}
-	after, rec, err := media.Save(ctx, r, patch, j.backup)
+	after, rec, err := media.SaveGuarded(ctx, r, patch, j.backup, func() error { return a.db.CheckEcho(ctx, t.ID, t.Path) })
 	if err != nil {
 		return note, false, err
 	}
-	if err = a.db.RecordSave(after.Summary, rec); err != nil {
+	if err = a.db.RecordFill(after, rec, j.profile()); err != nil {
 		return note, true, fmt.Errorf("写入成功，但索引更新失败 · %w", err)
 	}
 	return note, true, nil

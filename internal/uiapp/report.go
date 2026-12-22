@@ -18,7 +18,7 @@ func (a *App) reopenReport() {
 				a.notice(err)
 				return
 			}
-			if stats.Done == 0 {
+			if stats.Started == 0 {
 				a.c.Toast("还没有批量处理记录")
 				return
 			}
@@ -113,7 +113,16 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 			ui.Text(fmt.Sprintf("%d / %d", p.num+1, pages)).Style(caption)
 			tool("arrow-right", "下一页", func() { sel.Set(page{p.state, p.num + 1}) }).Disabled(p.num+1 >= pages)
 			ui.Spacer()
-			ui.Text("点击曲目定位到文件").Style(caption)
+			if r.Options != "" && (r.Done < r.Total || r.Failed > 0) {
+				if r.Failed > 0 {
+					action("refresh-cw", "重试失败项", ghost, func() { a.resumeJob(r, true) }).Style(smallStyle)
+				}
+				if r.Done < r.Total {
+					action("list-restart", "继续未完成项", gentle, func() { a.resumeJob(r, false) }).Style(smallStyle)
+				}
+			} else {
+				ui.Text("点击曲目定位到文件").Style(caption)
+			}
 			action("", "完成", primary, func() { a.report.Set(nil) })
 		})
 	})

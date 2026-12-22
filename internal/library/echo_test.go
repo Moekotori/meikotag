@@ -67,6 +67,26 @@ func TestEchoSnapshotAndGuards(t *testing.T) {
 	if len(ds) != 1 || !ds[0].Watch {
 		t.Fatalf("folder: %+v", ds)
 	}
+	exec("ALTER TABLE tracks ADD COLUMN library_hidden INTEGER DEFAULT 0;CREATE TABLE remote_tracks(track_id INTEGER PRIMARY KEY)")
+	exec("UPDATE tracks SET artist='Updated',album='Revised' WHERE id=7;DELETE FROM original_imported_lyrics")
+	if _, e = store.ImportEcho(ctx, src, echo.Scope{}, nil); e != nil {
+		t.Fatal(e)
+	}
+	if snapshot, err := store.Track(id); err != nil || snapshot.Artist != "Updated" || snapshot.Album != "Revised" || snapshot.HasLyrics {
+		t.Fatal(snapshot, err)
+	}
+	session, closeSession := EchoSession(ctx)
+	defer closeSession()
+	for _, q := range []string{"UPDATE tracks SET library_hidden=1", "UPDATE tracks SET missing=1", "UPDATE tracks SET cue_file='x.cue'", "INSERT INTO remote_tracks VALUES(7)"} {
+		if err := store.CheckEcho(session, id, file); err != nil {
+			t.Fatal(err)
+		}
+		exec(q)
+		if err := store.CheckEcho(session, id, file); err == nil {
+			t.Fatal("stale link accepted", q)
+		}
+		exec("UPDATE tracks SET library_hidden=0,missing=0,cue_file='' WHERE id=7;DELETE FROM remote_tracks")
+	}
 	r.Title = "local"
 	r.Modified = 1234
 	if e = store.Put([]media.Summary{r}); e != nil {

@@ -43,6 +43,7 @@ func inspectChunks(r *Record, full bool) error {
 		return err
 	}
 	defer f.Close()
+	r.FileKey = fileKey(f)
 	l := layout{src: f, r: r, full: full}
 	return l.inspect()
 }
@@ -256,7 +257,7 @@ func (l *layout) dff(h []byte) error {
 }
 
 var waveTail = []byte{0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a}
-var infoKeys = map[string]string{"INAM": "TITLE", "IART": "ARTIST", "IPRD": "ALBUM", "ICRD": "DATE", "IGNR": "GENRE", "ITRK": "TRACKNUMBER", "IPRT": "TRACKNUMBER", "ICMT": "COMMENT", "ICOP": "COPYRIGHT", "ISFT": "ENCODING", "IWRI": "LYRICIST", "IMUS": "COMPOSER", "IENG": "ENGINEER", "ILNG": "LANGUAGE", "IPUB": "LABEL", "ISBJ": "SUBTITLE"}
+var infoKeys = map[string]string{"TITL": "TITLE", "IRPD": "ALBUM", "GNRE": "GENRE", "YEAR": "DATE", "INAM": "TITLE", "IART": "ARTIST", "IPRD": "ALBUM", "ICRD": "DATE", "IGNR": "GENRE", "ITRK": "TRACKNUMBER", "IPRT": "TRACKNUMBER", "ICMT": "COMMENT", "ICOP": "COPYRIGHT", "ISFT": "ENCODING", "IWRI": "LYRICIST", "IMUS": "COMPOSER", "IENG": "ENGINEER", "ILNG": "LANGUAGE", "IPUB": "LABEL", "ISBJ": "SUBTITLE"}
 
 func (l *layout) wave(h []byte) error {
 	if len(h) < 12 {
@@ -454,7 +455,9 @@ func (l *layout) patchInfo(b []byte, tags Tags, changes Tags) ([]byte, error) {
 		}
 		k := infoKeys[id]
 		if k != "" && tags != nil {
-			if v := legacy(b[off+8 : end]); v != "" {
+			// Existing standard INFO chunks win over aliases regardless of order.
+			alias := id == "TITL" || id == "IRPD" || id == "GNRE" || id == "YEAR"
+			if v := legacy(b[off+8 : end]); v != "" && (!alias || len(tags[k]) == 0) {
 				tags[k] = []string{v}
 			}
 		}

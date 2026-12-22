@@ -52,16 +52,17 @@ func fieldValues(k, text string) []string {
 func inc(n int) int { return n + 1 }
 
 func (a *App) changed(e *editor) {
+	a.draftSeq++
 	id := e.record.ID
 	if e.patch.Empty() {
 		delete(a.drafts, id)
 		a.dirty.Delete(id)
 	} else {
-		stamp := e.record.Stamp
+		stamp, revision := e.record.Stamp, e.record.Revision
 		if e.stale {
-			stamp = a.drafts[id].stamp
+			stamp, revision = a.drafts[id].stamp, a.drafts[id].revision
 		}
-		a.drafts[id] = draft{stamp, e.patch}
+		a.drafts[id] = draft{stamp: stamp, revision: revision, patch: e.patch}
 		a.dirty.Add(id)
 	}
 	e.fields.Update(inc)
@@ -184,7 +185,7 @@ func (a *App) save() {
 		var after media.Record
 		var rec media.Receipt
 		if err == nil {
-			after, rec, err = media.Save(ctx, e.record, p, backup)
+			after, rec, err = media.SaveGuarded(ctx, e.record, p, backup, func() error { return a.db.CheckEcho(ctx, id, e.record.Path) })
 		}
 		var ix error
 		if err == nil {
@@ -233,7 +234,7 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 		err := a.db.CheckEcho(a.ctx, id, receipt.Path)
 		if err == nil {
 			var r media.Record
-			r, err = media.Restore(receipt)
+			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(a.ctx, id, receipt.Path) })
 			if err == nil {
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
 			}
@@ -249,6 +250,71 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 			}
 			a.refresh(0, false)
 			a.c.Toast("已恢复上一次保存前的文件")
+		})
+	}()
+}
+func (a *App) relink() {
+	id := a.active.Peek()
+	if id == 0 || !a.canWrite() {
+		return
+	}
+	path := a.chooseFile("重新关联缺失的音频", media.Extensions)
+	if path == "" {
+		return
+	}
+	go func() {
+		old, err := a.db.Track(id)
+		if err != nil {
+			a.c.Post(func() { a.notice(err) })
+			return
+		}
+		r, err := media.Read(path)
+		if err != nil {
+			a.c.Post(func() { a.notice(err) })
+			return
+		}
+		linked, backups, err := a.db.RemovalImpact(a.ctx, slices.Values([]int64{id}))
+		a.c.Post(func() {
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			detail := old.Path + "\n→ " + path + "\n只更新索引，音频内容不变。"
+			if linked > 0 {
+				detail += " ECHO 关联需重新导入后才能写入。"
+			}
+			if backups > 0 {
+				detail += " 上一版备份仍在原目录。"
+			}
+			if d, ok := a.drafts[id]; ok {
+				if d.revision == "" || d.revision != r.Revision || d.stamp != r.Stamp {
+					a.c.Toast("新文件与草稿原件不匹配，请先导出或撤销草稿")
+					return
+				}
+				detail += " 已核对并保留当前草稿。"
+			}
+			a.ask("将「"+old.DisplayTitle()+"」关联到此文件？", detail, "重新关联", func() {
+				if !a.canWrite() {
+					return
+				}
+				a.writing.Set(true)
+				go func() {
+					err := a.db.Relink(a.ctx, id, old.Path, r.Summary, false)
+					a.c.Post(func() {
+						a.writing.Set(false)
+						if err != nil {
+							a.notice(err)
+							return
+						}
+						a.filter.Set("all")
+						a.search.Set("")
+						a.active.Set(id)
+						a.load(id)
+						a.refresh(0, false)
+						a.c.Toast("已重新关联 · " + r.DisplayTitle())
+					})
+				}()
+			})
 		})
 	}()
 }

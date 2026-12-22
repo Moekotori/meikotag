@@ -175,9 +175,11 @@ func (d *lyricDesk) saveSeparate() {
 	if kind == "增强 LRC" {
 		ext = "lrc"
 	}
-	if d.saveCopy(text, ext) {
-		d.file.saved = d.revision
-	}
+	d.confirmFormat(kind, func() {
+		if d.saveCopy(text, ext) {
+			d.file.saved = d.revision
+		}
+	})
 }
 
 func (d *lyricDesk) sourceDialog(panel ui.Element) {

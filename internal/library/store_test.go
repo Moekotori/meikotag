@@ -36,7 +36,7 @@ func TestCatalog(t *testing.T) {
 		}
 		return result
 	}
-	if c := check(Query{}, 1, 2).Counts; c != (Counts{2, 1, 1, 1}) {
+	if c := check(Query{}, 1, 2).Counts; c != (Counts{2, 1, 1, 1, 0}) {
 		t.Fatal(c)
 	}
 	check(Query{Text: "風"}, 1)

@@ -133,6 +133,7 @@ func readOggFLAC(r *Record, full bool) error {
 		return e
 	}
 	defer src.Close()
+	r.FileKey = fileKey(src)
 	h, e := readHeaders(src)
 	if e != nil {
 		return e

@@ -190,6 +190,7 @@ func (a *App) echoDetail(e *editor) {
 			})
 			if d.Warning != "" {
 				ui.Text(d.Warning).Style(s.FontSize(13), s.TextColor(danger))
+				action("refresh-cw", "重新关联 ECHO 曲库…", gentle, func() { a.openEchoFrom(echo.Source{Name: d.Name, Path: d.Ref.Source}) })
 			}
 			if d.Watch {
 				ui.Text("所在目录已开启 ECHO 监听").Style(caption, s.TextColor(green))

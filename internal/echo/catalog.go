@@ -28,6 +28,7 @@ type Catalog struct {
 	GPUI    bool
 	tables  map[string]bool
 	columns map[string]bool
+	schema  int
 }
 type Ref struct{ Source, ID, RawPath string }
 type Item struct {
@@ -146,6 +147,9 @@ func Open(src Source) (*Catalog, error) {
 	db.SetMaxOpenConns(1)
 	c := &Catalog{Source: src, db: db, tables: map[string]bool{}, columns: map[string]bool{}}
 	fail := func(e error) (*Catalog, error) { db.Close(); return nil, e }
+	if err := db.QueryRow("PRAGMA schema_version").Scan(&c.schema); err != nil {
+		return fail(err)
+	}
 	for _, s := range []struct {
 		q   string
 		set map[string]bool
@@ -185,6 +189,10 @@ func Open(src Source) (*Catalog, error) {
 		}
 	}
 	return c, nil
+}
+func (c *Catalog) CurrentSchema(ctx context.Context) bool {
+	var schema int
+	return c.db.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schema) == nil && schema == c.schema
 }
 func (c *Catalog) Close() error { return c.db.Close() }
 func (c *Catalog) Scopes(ctx context.Context) ([]Scope, error) {
@@ -251,6 +259,26 @@ func (c *Catalog) column(name, alt string) string {
 	}
 	return alt
 }
+
+// Keep discovery and the last check before writing on the same eligibility rules.
+func (c *Catalog) statusColumns() (remote, cue, hidden string) {
+	col := c.column
+	remote = "0"
+	if c.tables["remote_tracks"] {
+		remote = "EXISTS(SELECT 1 FROM remote_tracks WHERE track_id=t.id)"
+	}
+	cue = col("cue_file", "''") + "<>''"
+	hidden = "(" + col("missing", "0") + " OR " + col("library_hidden", "0") + " OR " + col("cue_hidden", "0") + ")"
+	return
+}
+
+func isRemote(path string, remote bool) bool {
+	return remote || strings.HasPrefix(path, "echo-remote:") || strings.Contains(path, "://")
+}
+func isCue(path string, cue bool) bool {
+	return cue || strings.Contains(strings.ToLower(path), "#cuetrack=")
+}
+
 func (c *Catalog) query(scope Scope) (string, []any, error) {
 	var args []any
 	constraint, sort := "1", "t.id"
@@ -284,7 +312,7 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 		return "", nil, errors.New("未知曲库筛选条件")
 	}
 	col := c.column
-	size, mtime, lyric, cover, remote := "t.size_bytes", "t.mtime_ms", "0", "0", "0"
+	size, mtime, lyric, cover := "t.size_bytes", "t.mtime_ms", "0", "0"
 	if c.GPUI {
 		size, mtime = "t.file_size", "t.modified_ms"
 		lyric = col("lyrics_state", "0") + ">0"
@@ -294,9 +322,6 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 		if c.tables["local_album_embedded_covers"] {
 			cover = "EXISTS(SELECT 1 FROM local_album_embedded_covers WHERE track_id=t.id)"
 		}
-		if c.tables["remote_tracks"] {
-			remote = "EXISTS(SELECT 1 FROM remote_tracks WHERE track_id=t.id)"
-		}
 	} else {
 		if c.columns["cover_id"] {
 			cover = "coalesce(t.cover_id,'')<>''"
@@ -305,8 +330,8 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 			lyric = "EXISTS(SELECT 1 FROM lyrics_cache WHERE track_id=t.id)"
 		}
 	}
-	hidden := "(" + col("missing", "0") + " OR " + col("library_hidden", "0") + " OR " + col("cue_hidden", "0") + ")"
-	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(" + size + ",0)", "coalesce(" + mtime + ",0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, col("cue_file", "''") + "<>''", hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
+	remote, cue, hidden := c.statusColumns()
+	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(" + size + ",0)", "coalesce(" + mtime + ",0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, cue, hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
 	return "SELECT " + strings.Join(fields, ",") + " FROM tracks t WHERE " + constraint + " ORDER BY " + sort, args, nil
 }
 
@@ -334,10 +359,10 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 		stats.Seen++
 		path := item.Ref.RawPath
 		switch {
-		case remote || strings.HasPrefix(path, "echo-remote:") || strings.Contains(path, "://"):
+		case isRemote(path, remote):
 			stats.Remote++
 			continue
-		case cue || strings.Contains(strings.ToLower(path), "#cuetrack="):
+		case isCue(path, cue):
 			stats.Cue++
 			continue
 		case hidden:
@@ -366,8 +391,21 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 
 func (c *Catalog) Check(ctx context.Context, ref Ref) error {
 	var path string
-	if err := c.db.QueryRowContext(ctx, "SELECT path FROM tracks WHERE id=?", ref.ID).Scan(&path); err != nil || path != ref.RawPath {
+	remote, cue, hidden := c.statusColumns()
+	var online, virtual, unavailable bool
+	q := "SELECT t.path," + remote + "," + cue + "," + hidden + " FROM tracks t WHERE t.id=?"
+	if err := c.db.QueryRowContext(ctx, q, ref.ID).Scan(&path, &online, &virtual, &unavailable); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("无法核对 ECHO 曲目状态 · %w", err)
+	} else if err != nil || path != ref.RawPath {
 		return errors.New("ECHO 曲目已移动或移除，请重新导入")
+	}
+	switch {
+	case isRemote(path, online):
+		return errors.New("ECHO 曲目已变为远程来源，已停止写入")
+	case isCue(path, virtual):
+		return errors.New("ECHO 曲目已变为 CUE 分轨，已停止写入")
+	case unavailable:
+		return errors.New("ECHO 曲目已隐藏或标记为缺失，请先在 ECHO 恢复并重新导入")
 	}
 	check := func(sql string, args ...any) error {
 		var found bool

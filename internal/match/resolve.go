@@ -1,7 +1,6 @@
 package match
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -104,14 +103,18 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
-	Candidate Candidate
-	Cover     []byte
-	Problems  []string
+	Candidate             Candidate
+	Cover                 []byte
+	Problems              []string
+	LyricsFrom, CoverFrom string
 }
 
 // Resolve only the scope that the user requested. No artwork is downloaded
 // by a lyrics search, and catalog lookups never send a local path or audio.
 func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Resolved {
+	return c.resolve(ctx, cand, scope, false, false)
+}
+func (c *Client) resolve(ctx context.Context, cand Candidate, scope string, haveLyrics, haveCover bool) Resolved {
 	cand.Tags = cand.Tags.Copy()
 	r := Resolved{}
 	if cand.Source == NetEase {
@@ -120,13 +123,13 @@ func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Reso
 				r.Problems = append(r.Problems, e.Error())
 			}
 		}
-		if scope == OnlyLyrics || scope == All {
+		if !haveLyrics && (scope == OnlyLyrics || scope == All) {
 			if e := c.lyric(ctx, &cand); e != nil {
 				r.Problems = append(r.Problems, e.Error())
 			}
 		}
 	}
-	if scope == OnlyCover || scope == All {
+	if !haveCover && (scope == OnlyCover || scope == All) {
 		if cand.ArtURL != "" {
 			b, e := c.get(ctx, cand.ArtURL, media.MaxCover)
 			if e == nil {
@@ -167,6 +170,9 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 				v = []string{v[0] + "/" + total}
 			}
 		}
+		if media.IsLyrics(k) && len(v) == 1 {
+			v = media.KeepOtherLyrics(existing[k], v[0])
+		}
 		if !slices.Equal(v, existing[k]) {
 			p.Tags[k] = v
 		}
@@ -192,7 +198,7 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 // ForTrack is shared by the preview, automatic fill and batch writes.
 func (r Resolved) ForTrack(scope string, local media.Record, emptyOnly bool) media.Patch {
 	p := r.Values(scope, local.Tags, local.HasCover, emptyOnly)
-	if p.ChangeCover && bytes.Equal(local.Cover, p.Cover) {
+	if p.ChangeCover && local.SameCover(p.Cover) {
 		p.ChangeCover = false
 		p.Cover = nil
 	}

@@ -155,7 +155,7 @@ type navItem struct{ id, icon, text string }
 
 var navs = []navItem{
 	{"all", "music-2", "曲目"}, {"dirty", "pen-line", "未保存"},
-	{"tags", "tags", "标签不全"}, {"lyrics", "mic-vocal", "缺少歌词"}, {"cover", "image", "缺少封面"},
+	{"tags", "tags", "标签不全"}, {"lyrics", "mic-vocal", "缺少歌词"}, {"cover", "image", "缺少封面"}, {"lost", "folder-input", "文件缺失"},
 }
 
 func (a *App) navCount(id string) int {
@@ -169,6 +169,8 @@ func (a *App) navCount(id string) int {
 		return c.Lyrics
 	case "cover":
 		return c.Cover
+	case "lost":
+		return c.Lost
 	default:
 		return c.Missing
 	}
@@ -203,7 +205,7 @@ func (a *App) navigation() {
 					if counter {
 						ui.Text(func() string {
 							v := count(a.navCount(item.id))
-							if a.snapshots.Get() && item.id != "all" && item.id != "dirty" {
+							if a.snapshots.Get() && item.id != "all" && item.id != "dirty" && item.id != "lost" {
 								return "≈ " + v
 							}
 							return v
@@ -219,7 +221,12 @@ func (a *App) navigation() {
 			if i == 2 {
 				head("待整理")
 			}
-			nav(item, true, func() { a.search.Set(""); a.filter.Set(item.id) })
+			show := func() { nav(item, true, func() { a.search.Set(""); a.filter.Set(item.id) }) }
+			if item.id == "lost" {
+				ui.Show(func() bool { return a.counts.Get().Lost > 0 || a.filter.Get() == "lost" }, show)
+			} else {
+				show()
+			}
 		}
 		head("来源")
 		nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })
