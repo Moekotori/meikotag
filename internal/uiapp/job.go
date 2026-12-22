@@ -104,6 +104,10 @@ func (a *App) runJob(work job) {
 	go func() {
 		defer cancel()
 		var saved []int64
+		if err := a.journal.flush(); err != nil {
+			a.c.Post(func() { a.writing.Set(false); a.status.Set(""); a.notice(err) })
+			return
+		}
 		report := a.execute(ctx, work, func(status string) { a.c.Post(func() { a.status.Set(status) }) }, func(id int64) { saved = append(saved, id) })
 		a.c.Post(func() {
 			a.writing.Set(false)

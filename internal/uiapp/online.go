@@ -521,9 +521,12 @@ func priorityField(k string) int {
 	return 20
 }
 func shorten(s string) string {
-	r := []rune(s)
-	if len(r) > 230 {
-		return string(r[:230]) + "…"
+	n := 0
+	for i := range s {
+		if n == 230 {
+			return s[:i] + "…"
+		}
+		n++
 	}
 	return s
 }

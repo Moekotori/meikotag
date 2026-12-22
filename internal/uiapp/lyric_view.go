@@ -256,7 +256,7 @@ func (d *lyricDesk) bottom() {
 func (d *lyricDesk) insert() {
 	i := d.current.Peek() + 1
 	if d.mutate(func(book *lyrics.Sheet) error {
-		if len(book.Cues) >= 20000 {
+		if len(book.Cues) >= lyrics.MaxLines {
 			return fmt.Errorf("歌词行数已达上限")
 		}
 		book.Cues = slices.Insert(book.Cues, i, lyrics.Cue{Start: -1})

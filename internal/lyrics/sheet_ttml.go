@@ -88,19 +88,14 @@ func ttmlCues(raw string) ([]Cue, error) {
 			for _, a := range el.Attr {
 				switch a.Name.Local {
 				case "role":
-					switch strings.ToLower(a.Value) {
-					case "x-translation", "translation", "x-trans":
-						state.lane = Trans
-					case "x-roman", "x-romanization", "romanization", "x-transliteration":
-						state.lane = Roman
-					case "x-kana", "kana":
-						state.lane = Kana
-					case "x-bg", "background", "x-background":
-						state.lane = "backing"
-					}
+					state.lane = ttmlRole(a.Value, state.lane)
 				case "agent":
 					if name == "p" {
 						line.Agent = a.Value
+					}
+				case "agentName":
+					if name == "p" {
+						line.AgentName = a.Value
 					}
 				case "songPart":
 					if name == "p" {
@@ -170,6 +165,9 @@ func ttmlCues(raw string) ([]Cue, error) {
 }
 func escapeSpan(v string) string { return strings.ReplaceAll(html.EscapeString(v), "\n", "<br/>") }
 func (s *Sheet) ttml() string {
+	if text, ok := s.retainedTTML(); ok {
+		return text
+	}
 	var b strings.Builder
 	b.WriteString(`<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>` + "\n")
 	for i, c := range s.Cues {
@@ -179,6 +177,12 @@ func (s *Sheet) ttml() string {
 		}
 		if c.Agent != "" {
 			fmt.Fprintf(&b, ` ttm:agent="%s"`, html.EscapeString(c.Agent))
+		}
+		if c.Part != "" {
+			fmt.Fprintf(&b, ` ttm:songPart="%s"`, html.EscapeString(c.Part))
+		}
+		if c.AgentName != "" {
+			fmt.Fprintf(&b, ` ttm:agentName="%s"`, html.EscapeString(c.AgentName))
 		}
 		b.WriteString(">")
 		if len(c.Words) == 0 {

@@ -211,6 +211,12 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	note := ""
 	switch {
 	case j.drafts:
+		if pending.onDisk {
+			pending, err = a.readDraft(ctx, t.ID)
+			if err != nil {
+				return "", false, err
+			}
+		}
 		if r.Stamp != pending.stamp || pending.revision != "" && pending.revision != r.Revision {
 			return "", false, media.ErrChanged
 		}

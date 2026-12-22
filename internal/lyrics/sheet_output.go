@@ -287,6 +287,12 @@ func (s *Sheet) Patch() (map[string][]string, error) {
 			return nil, errors.New("存在另一份未对齐的 ECHO 原稿，请先单独导出或使用 ECHO JSON 作为主轨")
 		}
 		out, e := s.Echo()
+		if errors.Is(e, ErrEchoLimit) && s.Mode == "TTML" && s.root == nil {
+			// A standalone TTML can keep timing and roles without a second copy.
+			if check, err := ttmlCues(text); err == nil && slices.EqualFunc(check, s.Cues, equalTTML) {
+				return result, nil
+			}
+		}
 		if e != nil {
 			return nil, e
 		}

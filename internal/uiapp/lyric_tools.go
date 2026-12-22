@@ -171,15 +171,16 @@ func (d *lyricDesk) confirmFormat(format string, fn func()) {
 	fn()
 }
 func (d *lyricDesk) exportAs(format string) {
+	if format == lyrics.EchoJSON {
+		d.saveEcho(false)
+		return
+	}
 	text, err := d.book.Render(format)
 	if err != nil {
 		d.a.notice(err)
 		return
 	}
 	ext := strings.ToLower(format)
-	if format == lyrics.EchoJSON {
-		ext = "echo-lyrics.json"
-	}
 	if format == "增强 LRC" {
 		ext = "lrc"
 	}

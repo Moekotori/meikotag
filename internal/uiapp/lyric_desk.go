@@ -31,6 +31,7 @@ type cueAt struct {
 	row int
 }
 type lyricDesk struct {
+	cancelSnapshot                            func()
 	a                                         *App
 	e                                         *editor
 	book                                      *lyrics.Sheet
@@ -101,7 +102,7 @@ func (a *App) openDesk(e *editor) {
 			if key == lyrics.Word {
 				d.mode.Set("word")
 			}
-			a.studio.Set(d)
+			a.activateDesk(d)
 		})
 	}()
 }
@@ -198,6 +199,7 @@ func (d *lyricDesk) mark(timing, refresh bool) {
 	if timing {
 		d.reindex()
 	}
+	d.scheduleSnapshot()
 	d.tick.Update(inc)
 	if refresh {
 		clear(d.invalid)
@@ -284,6 +286,18 @@ func (d *lyricDesk) back() {
 	}
 }
 func (d *lyricDesk) apply(save bool) {
+	if d.file == nil && d.changed() && d.book.RebuildsTTML(d.book.Mode) {
+		rev := d.revision
+		d.a.ask("确认转换 TTML？", "本次结构或格式变化需要重建歌词，可能失去原布局、样式与专用标记。可以取消并先导出原文。", "继续应用", func() {
+			if d.a.studio.Peek() == d && d.revision == rev {
+				d.applyConfirmed(save)
+			}
+		})
+		return
+	}
+	d.applyConfirmed(save)
+}
+func (d *lyricDesk) applyConfirmed(save bool) {
 	a := d.a
 	if d.file != nil {
 		d.saveSeparate()

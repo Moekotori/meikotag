@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"meikotag/internal/echo"
+	"meikotag/internal/library"
 	"meikotag/internal/media"
 )
 
@@ -52,7 +53,6 @@ func fieldValues(k, text string) []string {
 func inc(n int) int { return n + 1 }
 
 func (a *App) changed(e *editor) {
-	a.draftSeq++
 	id := e.record.ID
 	if e.patch.Empty() {
 		delete(a.drafts, id)
@@ -65,6 +65,7 @@ func (a *App) changed(e *editor) {
 		a.drafts[id] = draft{stamp: stamp, revision: revision, patch: e.patch}
 		a.dirty.Add(id)
 	}
+	a.rememberDraft(id)
 	e.fields.Update(inc)
 }
 func (a *App) set(e *editor, k string, values []string) {
@@ -147,7 +148,7 @@ func (a *App) reload() {
 	if id == 0 || a.writing.Peek() {
 		return
 	}
-	fn := func() { delete(a.drafts, id); a.dirty.Delete(id); a.load(id) }
+	fn := func() { delete(a.drafts, id); a.dirty.Delete(id); a.rememberDraft(id); a.load(id) }
 	if a.dirty.PeekHas(id) {
 		a.ask("丢弃当前草稿？", "其他曲目的修改仍会保留。", "重新读取", fn)
 	} else {
@@ -167,7 +168,7 @@ func (a *App) save() {
 		return
 	}
 	if e.stale {
-		a.notice(media.ErrChanged)
+		a.conflict.Set(e)
 		return
 	}
 	a.player.reset()
@@ -180,8 +181,13 @@ func (a *App) save() {
 	backup := a.backup.Peek()
 	go func() {
 		defer cancel()
+		ctx, closeSession := library.EchoSession(ctx)
+		defer closeSession()
 		id := e.record.ID
-		err := a.db.CheckEcho(ctx, id, e.record.Path)
+		err := a.journal.flush()
+		if err == nil {
+			err = a.db.CheckEcho(ctx, id, e.record.Path)
+		}
 		var after media.Record
 		var rec media.Receipt
 		if err == nil {
@@ -195,11 +201,17 @@ func (a *App) save() {
 			a.writing.Set(false)
 			a.status.Set("")
 			if err != nil {
-				a.notice(err)
+				if errors.Is(err, media.ErrChanged) && a.current.Peek() == e {
+					a.compareAfterLoad = id
+					a.load(id)
+				} else {
+					a.notice(err)
+				}
 				return
 			}
 			delete(a.drafts, id)
 			a.dirty.Delete(id)
+			a.draftSeq++
 			if a.active.Peek() == id {
 				a.load(id)
 			}
@@ -231,10 +243,12 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 	a.player.reset()
 	a.writing.Set(true)
 	go func() {
-		err := a.db.CheckEcho(a.ctx, id, receipt.Path)
+		ctx, closeSession := library.EchoSession(a.ctx)
+		defer closeSession()
+		err := a.db.CheckEcho(ctx, id, receipt.Path)
 		if err == nil {
 			var r media.Record
-			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(a.ctx, id, receipt.Path) })
+			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(ctx, id, receipt.Path) })
 			if err == nil {
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
 			}

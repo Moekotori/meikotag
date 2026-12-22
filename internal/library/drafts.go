@@ -1,0 +1,136 @@
+package library
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// Separate from the scan index. Only explicitly edited fields are stored.
+// Large cover replacements stay on disk until this song is opened or saved.
+const draftSchema = `
+CREATE TABLE IF NOT EXISTS drafts(
+ track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+ size INTEGER NOT NULL, modified INTEGER NOT NULL, revision TEXT NOT NULL,
+ fields BLOB NOT NULL,has_art INTEGER NOT NULL, art BLOB);
+CREATE TABLE IF NOT EXISTS lyric_recovery(
+ single INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, path TEXT NOT NULL, revision TEXT NOT NULL, data BLOB NOT NULL);
+`
+
+type Recovery struct {
+	TrackID        int64
+	Path, Revision string
+	Data           []byte
+}
+
+func (s *Store) DraftIDs() ([]int64, error) {
+	rows, e := s.db.Query("SELECT track_id FROM drafts")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if e := rows.Scan(&id); e != nil {
+			return nil, e
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+func (s *Store) ReadDraft(ctx context.Context, id int64) (TableChange, error) {
+	return s.readDraft(ctx, id, true)
+}
+func (s *Store) readDraft(ctx context.Context, id int64, art bool) (TableChange, error) {
+	d := TableChange{ID: id}
+	columns := "has_art,art"
+	if !art {
+		columns = "0,NULL"
+	}
+	var raw []byte
+	e := s.db.QueryRowContext(ctx, "SELECT size,modified,revision,fields,"+columns+" FROM drafts WHERE track_id=?", id).Scan(&d.Stamp.Size, &d.Stamp.Modified, &d.Revision, &raw, &d.Patch.ChangeCover, &d.Patch.Cover)
+	if e == nil {
+		e = json.Unmarshal(raw, &d.Patch.Tags)
+	}
+	if e != nil {
+		return d, fmt.Errorf("无法恢复第 %d 首草稿 · %w", id, e)
+	}
+	return d, nil
+}
+func (s *Store) HasRecovery() bool {
+	var present bool
+	return s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM lyric_recovery)").Scan(&present) == nil && present
+}
+func (s *Store) Recovery(ctx context.Context) (Recovery, error) {
+	var r Recovery
+	err := s.db.QueryRowContext(ctx, "SELECT track_id,path,revision,data FROM lyric_recovery WHERE single=1").Scan(&r.TrackID, &r.Path, &r.Revision, &r.Data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, errors.New("没有需要恢复的歌词工作台")
+	}
+	return r, err
+}
+
+// An empty patch drops the corresponding entry. A nil sheet means no
+// change, and an empty sheet clears the previous workbench snapshot.
+func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error {
+	if len(changes) == 0 && sheet == nil {
+		return nil
+	}
+	s.write.Lock()
+	defer s.write.Unlock()
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if len(changes) > 0 {
+		put, e := tx.Prepare(`INSERT OR REPLACE INTO drafts(track_id,size,modified,revision,fields,has_art,art)
+   SELECT id,?,?,?,?,?,? FROM tracks WHERE id=?`)
+		if e != nil {
+			return e
+		}
+		defer put.Close()
+		for id, d := range changes {
+			if d.Patch.Empty() {
+				if _, e = tx.Exec("DELETE FROM drafts WHERE track_id=?", id); e != nil {
+					return e
+				}
+				continue
+			}
+			raw, e := json.Marshal(d.Patch.Tags)
+			if e != nil {
+				return e
+			}
+			if _, e = put.Exec(d.Stamp.Size, d.Stamp.Modified, d.Revision, raw, d.Patch.ChangeCover, d.Patch.Cover, id); e != nil {
+				return e
+			}
+		}
+	}
+	if sheet != nil {
+		if len(sheet.Data) == 0 {
+			_, e = tx.Exec("DELETE FROM lyric_recovery")
+		} else {
+			_, e = tx.Exec("INSERT OR REPLACE INTO lyric_recovery VALUES(1,?,?,?,?)", sheet.TrackID, sheet.Path, sheet.Revision, sheet.Data)
+		}
+		if e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) DiscardEdits() error {
+	s.write.Lock()
+	defer s.write.Unlock()
+	tx, e := s.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("DELETE FROM drafts; DELETE FROM lyric_recovery"); e != nil {
+		return e
+	}
+	return tx.Commit()
+}

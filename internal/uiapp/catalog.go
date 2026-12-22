@@ -197,6 +197,9 @@ func (a *App) catalog() {
 					m.Separator()
 					m.Item("全选当前结果").OnClick(a.toggleAll)
 					m.Submenu("ECHO 标签表", a.tableMenu)
+					if a.recoveryReady.Peek() {
+						m.Item("恢复歌词工作台").OnClick(a.restoreWorkbench)
+					}
 					m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
 					m.Item("重新读取当前文件").OnClick(a.reload)
 					m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.currentSet()) })

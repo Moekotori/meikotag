@@ -25,6 +25,7 @@ import (
 )
 
 type draft struct {
+	onDisk   bool
 	stamp    media.Stamp
 	revision string
 	patch    media.Patch
@@ -82,21 +83,25 @@ type question struct {
 	run                    func()
 }
 type App struct {
-	draftSeq     uint64
-	db           *library.Store
-	ctx          context.Context
-	close        context.CancelFunc
-	win          *mygo.Window
-	c            *ui.Context
-	args         []string
-	online       onlineClient
-	player       *playback
-	thumbs       *artCache
-	prefSeq      atomic.Uint64
-	prefLock     sync.Mutex
-	prefWrites   sync.WaitGroup
-	reduceMotion *ui.Signal[bool]
-	loadSlots    chan struct{}
+	journal       *draftJournal
+	recovering    *workbenchCopy
+	recoveryReady *ui.Signal[bool]
+	initErr       error
+	draftSeq      uint64
+	db            *library.Store
+	ctx           context.Context
+	close         context.CancelFunc
+	win           *mygo.Window
+	c             *ui.Context
+	args          []string
+	online        onlineClient
+	player        *playback
+	thumbs        *artCache
+	prefSeq       atomic.Uint64
+	prefLock      sync.Mutex
+	prefWrites    sync.WaitGroup
+	reduceMotion  *ui.Signal[bool]
+	loadSlots     chan struct{}
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -128,11 +133,13 @@ type App struct {
 	prompt                                               *ui.Signal[*question]
 	popMatch                                             *ui.Signal[*matchPanel]
 	batch                                                *ui.Signal[*batchPanel]
+	tableReview                                          *ui.Signal[*library.TablePreview]
 	report                                               *ui.Signal[*jobReport]
 	jobCancel                                            context.CancelFunc
 	allowClose                                           bool
 	openEcho                                             *ui.Signal[bool]
-	timeEdit                                             *ui.Signal[*editor]
+	timeEdit, conflict                                   *ui.Signal[*editor]
+	compareAfterLoad                                     int64
 	studio                                               *ui.Signal[*lyricDesk]
 	lastEcho                                             *ui.Signal[bool]
 }
@@ -151,7 +158,7 @@ func New(db *library.Store, args []string) *App {
 	}
 	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
 		studio:    ui.NewSignal[*lyricDesk](nil),
-		loadSlots: make(chan struct{}, 3), multi: b(false), timeEdit: ui.NewSignal[*editor](nil),
+		loadSlots: make(chan struct{}, 3), multi: b(false), timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
 		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
 		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
@@ -160,7 +167,17 @@ func New(db *library.Store, args []string) *App {
 		pinyin:       b(db.Preference("preferPinyin") == "true"),
 		reduceMotion: b(db.Preference("reduceMotion") == "true"),
 		threshold:    ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
-		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+		tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+	}
+	a.journal = &draftJournal{store: db}
+	a.recoveryReady = b(db.HasRecovery())
+	ids, err := db.DraftIDs()
+	a.initErr = err
+	for _, id := range ids {
+		a.drafts[id] = draft{onDisk: true}
+	}
+	if len(ids) > 0 {
+		a.dirty.Replace(ids...)
 	}
 	return a
 }
@@ -197,6 +214,9 @@ func (a *App) Attach(w *mygo.Window) {
 	w.OnClosed(a.shutdown)
 }
 func (a *App) shutdown() {
+	if a.journal != nil {
+		a.journal.flush()
+	}
 	a.close()
 	if a.player != nil {
 		a.player.close()
@@ -235,6 +255,22 @@ func (a *App) connect() {
 		a.refresh(delay, true)
 	})
 	ui.OnCleanup(a.shutdown)
+	a.journal.notify = func(e error) {
+		if a.ctx.Err() == nil {
+			a.c.Post(func() { a.notice(e) })
+		}
+	}
+	if a.initErr != nil {
+		a.notice(a.initErr)
+	}
+	if a.recoveryReady.Peek() {
+		a.c.Post(func() { a.c.ToastAction("有未完成的歌词编辑", "恢复工作台", a.restoreWorkbench) })
+	}
+	if n := len(a.drafts); n > 0 {
+		a.c.Post(func() {
+			a.c.ToastAction("已恢复 "+count(n)+" 首草稿", "查看", func() { a.search.Set(""); a.filter.Set("dirty") })
+		})
+	}
 	go func() {
 		if b, err := a.db.LastBatch(a.ctx); err == nil && b.Options != "" && b.Done < b.Total {
 			a.c.Post(func() {
@@ -410,6 +446,9 @@ func (a *App) load(id int64) {
 			return
 		}
 		t, err := a.db.Track(id)
+		if err == nil && d.onDisk {
+			d, err = a.readDraft(ctx, id)
+		}
 		var r media.Record
 		if err == nil && ctx.Err() == nil {
 			// An external editor may have saved the song between indexing
@@ -483,6 +522,10 @@ func (a *App) load(id int64) {
 				a.failure.Set(err.Error())
 				return
 			}
+			if header, ok := a.drafts[id]; ok && header.onDisk {
+				header.stamp, header.revision = d.stamp, d.revision
+				a.drafts[id] = header
+			}
 			if d.patch.Tags == nil {
 				d.patch.Tags = media.Tags{}
 			}
@@ -495,6 +538,15 @@ func (a *App) load(id int64) {
 			e.echo = details
 			a.thumbs.showActive(e)
 			a.current.Set(e)
+			if a.compareAfterLoad == id {
+				a.compareAfterLoad = 0
+				if e.stale {
+					a.conflict.Set(e)
+				}
+			}
+			if a.recovering != nil && a.recovering.TrackID == id {
+				a.openRecovered(a.recovering, e)
+			}
 			if updated {
 				if refreshed && counts.All == a.counts.Peek().All {
 					a.counts.Set(counts)
@@ -547,16 +599,19 @@ func (a *App) importSources(paths []string, startup bool) {
 		a.importCompanions(e, paths)
 		return
 	}
+	if len(paths) > 0 && !slices.ContainsFunc(paths, func(path string) bool {
+		ext := strings.ToLower(filepath.Ext(path))
+		return ext != ".tsv" && ext != ".csv"
+	}) {
+		a.tableFiles(paths, false, false)
+		return
+	}
 	if len(paths) == 1 {
 		if lyrics.Supported(paths[0]) && (a.current.Peek() == nil || a.loading.Peek()) {
 			a.openLyricFile(paths[0])
 			return
 		}
 		ext := strings.ToLower(filepath.Ext(paths[0]))
-		if ext == ".tsv" || ext == ".csv" {
-			a.tableFile(paths[0], false, false)
-			return
-		}
 		if e := a.current.Peek(); e != nil {
 			if lyrics.Supported(paths[0]) {
 				a.importLyrics(e, paths[0], "")

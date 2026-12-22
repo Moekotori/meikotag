@@ -1,5 +1,5 @@
-// Package library holds only searchable summaries. Audio, covers and lyrics
-// never enter SQLite. Readers use separate connections from the WAL writer.
+// Package library indexes searchable summaries. Explicit local edits are
+// journaled separately. Readers use separate connections from the WAL writer.
 package library
 
 import (
@@ -166,7 +166,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(3)
 	store := &Store{db: db}
 	fail := func(e error) (*Store, error) { db.Close(); return nil, e }
-	if _, err = db.Exec("BEGIN;" + schema + reportSchema + queueSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
+	if _, err = db.Exec("BEGIN;" + schema + reportSchema + queueSchema + draftSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
 		return fail(err)
 	}
 	var haveFTS, n int
@@ -382,6 +382,9 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 		}
 	}
 	if receipt != nil {
+		if _, err = tx.Exec("DELETE FROM drafts WHERE track_id=?", tracks[0].ID); err != nil {
+			return err
+		}
 		if receipt.Backup == "" {
 			_, err = tx.Exec("DELETE FROM history WHERE path=?", tracks[0].Path)
 		} else {

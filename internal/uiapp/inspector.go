@@ -143,7 +143,10 @@ func (a *App) trackHero(e *editor) {
 			})
 		})
 		if e.stale {
-			ui.Text("文件已在外部更改，请先重新读取。").Style(caption, s.TextColor(danger))
+			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+				ui.Text("文件已在外部更改").Style(caption, s.TextColor(danger))
+				action("", "核对草稿", gentle, func() { a.conflict.Set(e) }).Style(smallStyle)
+			})
 		}
 	})
 }

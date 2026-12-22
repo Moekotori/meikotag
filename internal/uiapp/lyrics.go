@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -54,17 +55,48 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 	}()
 }
 func (a *App) exportLyrics(e *editor, text, kind string) {
-	var out string
-	var err error
-	if kind == lyrics.EchoJSON {
-		out, err = lyrics.ExportEcho(e.allTags(), e.record.Millis)
-	} else {
-		out, err = lyrics.Convert(text, kind)
+	if kind == "原文" {
+		a.writeLyrics(e, text, kind)
+		return
 	}
+	tags := media.Tags{lyrics.Main: {text}}
+	if kind == lyrics.EchoJSON {
+		tags = e.allTags()
+	}
+	book, err := lyrics.OpenSheet(tags, e.record.Millis, lyrics.Main)
 	if err != nil {
 		a.notice(err)
 		return
 	}
+	convert := func() {
+		if a.current.Peek() != e {
+			return
+		}
+		var out string
+		var err error
+		if kind == lyrics.EchoJSON {
+			out, err = lyrics.ExportEcho(tags, e.record.Millis)
+			if errors.Is(err, lyrics.ErrEchoLimit) && len(book.Notes) == 0 {
+				a.saveEchoParts(e.record.Path, book, false, nil)
+				return
+			}
+		} else {
+			out, err = book.Render(kind)
+		}
+		if err != nil {
+			a.notice(err)
+			return
+		}
+		a.writeLyrics(e, out, kind)
+	}
+	if loss := book.Losses(kind); len(loss) > 0 {
+		a.ask("以 "+kind+" 导出？", "此副本可能缺少"+strings.Join(loss, "、")+"。选择原文可保留源文件格式。", "继续导出", convert)
+	} else {
+		convert()
+	}
+}
+func (a *App) writeLyrics(e *editor, out, kind string) {
+	text := out
 	ext := strings.ToLower(kind)
 	if kind == lyrics.EchoJSON {
 		ext = "echo-lyrics.json"

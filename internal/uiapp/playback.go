@@ -1,8 +1,11 @@
 package uiapp
 
 import (
+	"context"
 	"fmt"
+	"meikotag/internal/preview"
 	"os"
+	"strings"
 	"time"
 
 	"meikotag/internal/lyrics"
@@ -27,6 +30,7 @@ type playback struct {
 	length        int64
 	stop          func()
 	seq           int
+	cancel        context.CancelFunc
 }
 
 func newPlayback(a *App) *playback {
@@ -34,6 +38,10 @@ func newPlayback(a *App) *playback {
 }
 func (p *playback) close() {
 	p.seq++
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
+	}
 	if p.stop != nil {
 		p.stop()
 		p.stop = nil
@@ -68,6 +76,13 @@ func (p *playback) tick() {
 	}
 	p.ms.Set(ms)
 	p.playing.Set(p.player.Playing())
+	if !p.playing.Peek() {
+		if err := p.player.Err(); err != nil {
+			p.a.notice(err)
+			p.close()
+			return
+		}
+	}
 	if p.length > 0 {
 		p.fraction.Set(min(1, float64(p.ms.Peek())/float64(p.length)))
 	}
@@ -132,6 +147,8 @@ func (p *playback) toggle() {
 	p.busy.Set(true)
 	p.seq++
 	seq := p.seq
+	ctx, cancel := context.WithCancel(p.a.ctx)
+	p.cancel = cancel
 	go func() {
 		f, err := os.Open(e.record.Path)
 		var play *audio.Player
@@ -141,7 +158,17 @@ func (p *playback) toggle() {
 				f.Close()
 			}
 		}
-		if p.a.ctx.Err() != nil {
+		if err != nil && ctx.Err() == nil {
+			switch strings.ToUpper(e.record.Format) {
+			case "DSF", "DFF", "DSDIFF", "DSD", "TAK", "APE", "WAV", "WAVE", "W64", "RIFX", "RF64", "BW64", "WV", "WMA", "ASF", "MP2", "MP3", "MPC", "TTA", "OGA", "OGG", "OPUS", "SPX", "M4A", "M4B", "MP4", "AAC", "ALAC", "FLAC", "AIF", "AIFF", "AIFC":
+				var d *preview.Decoder
+				d, err = preview.Open(ctx, e.record.Path, e.record.Millis)
+				if err == nil {
+					play = audio.NewPlayer(d)
+				}
+			}
+		}
+		if ctx.Err() != nil {
 			if play != nil {
 				play.Close()
 			}
@@ -156,6 +183,7 @@ func (p *playback) toggle() {
 			}
 			p.busy.Set(false)
 			if err != nil {
+				cancel()
 				p.a.notice(fmt.Errorf("此格式暂时无法试听，仍可编辑标签 · %w", err))
 				return
 			}

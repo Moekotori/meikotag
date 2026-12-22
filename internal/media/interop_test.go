@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"meikotag/internal/preview"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// Optional developer smoke. FFmpeg is never loaded by the application.
+// Optional interoperability smoke with the same executable as the fallback player.
 func TestExternalAudioRoundTrip(t *testing.T) {
 	if os.Getenv("MEIKOTAG_INTEROP") != "1" {
 		t.Skip("set MEIKOTAG_INTEROP=1 with ffmpeg available")
@@ -65,6 +66,23 @@ func TestExternalAudioRoundTrip(t *testing.T) {
 			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
 			if err != nil || r.Tags.First("LYRICS:TRANSLATION") != "" || r.HasCover || r.Tags.First("LYRICS:ROMANIZATION") != "tsuki" {
 				t.Fatal(err)
+			}
+			if tc.ext == "dsf" || tc.ext == "dff" {
+				d, err := preview.Open(ctx, path, r.Millis)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				buf := make([]float32, 64)
+				if n, e := d.Read(buf); n <= 0 {
+					t.Fatal(n, e)
+				}
+				if e := d.SetPosition(0); e != nil {
+					t.Fatal(e)
+				}
+				if n, e := d.Read(buf); n <= 0 {
+					t.Fatal(n, e)
+				}
 			}
 			if !bytes.Equal(before, decode()) {
 				t.Fatal("decoded audio changed")

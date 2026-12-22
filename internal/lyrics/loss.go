@@ -30,8 +30,8 @@ func (s *Sheet) Losses(mode string) []string {
 	rich := mode == EchoJSON || mode == "TTML"
 	add(!rich && lanes, "翻译、罗马音或假名")
 	add(!rich && voices, "演唱者或和声")
-	add(mode != EchoJSON && parts, "人物名或段落")
-	add(s.Source == "TTML", "原 TTML 的布局和专用标记")
+	add(!rich && parts, "人物名或段落")
+	add(s.RebuildsTTML(mode), "原 TTML 的布局和专用标记")
 	add(s.root != nil && mode != EchoJSON, "ECHO 扩展信息")
 	return lost
 }
