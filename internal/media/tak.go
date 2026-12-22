@@ -19,7 +19,7 @@ func readTAK(r *Record, full bool) error {
 		return err
 	}
 	defer f.Close()
-	r.FileKey = fileKey(f)
+	r.identify(f)
 	w := &window{f: f}
 	h, err := readAt(w, 0, 10)
 	if err != nil {

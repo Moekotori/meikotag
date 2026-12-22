@@ -3,6 +3,8 @@ package uiapp
 import (
 	"context"
 	"fmt"
+	"meikotag/internal/dsd"
+	"meikotag/internal/media"
 	"meikotag/internal/preview"
 	"os"
 	"strings"
@@ -149,13 +151,39 @@ func (p *playback) toggle() {
 	seq := p.seq
 	ctx, cancel := context.WithCancel(p.a.ctx)
 	p.cancel = cancel
+	record := e.record
+	if record.Format == media.RawDSD {
+		record.Tags = e.allTags()
+	}
 	go func() {
-		f, err := os.Open(e.record.Path)
+		var err error
 		var play *audio.Player
-		if err == nil {
-			play, err = audio.OpenStream(f)
-			if err != nil {
-				f.Close()
+		switch record.Format {
+		case media.SACD:
+			err = fmt.Errorf("整碟镜像仅支持编辑标签，打轴可选择参考音频")
+		case media.RawDSD, "DSF", "DFF":
+			if record.Format == media.RawDSD {
+				var layout string
+				record.Stream.Rate, record.Stream.Channels, layout, err = media.RawSettings(record.Tags)
+				record.Stream.Block, record.Stream.LSB, record.Stream.Size = 1, layout == "LSB", record.Size
+			} else if record.Stream.Size == 0 {
+				record, err = media.Read(record.Path)
+			}
+			if err == nil {
+				var dec *dsd.Decoder
+				dec, err = dsd.Open(ctx, record.Path, record.Stream)
+				if err == nil {
+					play = audio.NewPlayer(dec)
+				}
+			}
+		default:
+			var f *os.File
+			f, err = os.Open(record.Path)
+			if err == nil {
+				play, err = audio.OpenStream(f)
+				if err != nil {
+					f.Close()
+				}
 			}
 		}
 		if err != nil && ctx.Err() == nil {

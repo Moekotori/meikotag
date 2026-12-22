@@ -126,7 +126,7 @@ func quickMP3(r *Record) error {
 		return err
 	}
 	defer f.Close()
-	r.FileKey = fileKey(f)
+	r.identify(f)
 	start, end := int64(0), r.Size
 	header, e := readAt(f, 0, 10)
 	if e != nil {
@@ -213,7 +213,7 @@ func readFLAC(r *Record, full bool) error {
 		return err
 	}
 	defer f.Close()
-	r.FileKey = fileKey(f)
+	r.identify(f)
 	return flacBlocks(f, r, full, false)
 }
 func flacBlocks(f io.ReaderAt, r *Record, full, artOnly bool) error {

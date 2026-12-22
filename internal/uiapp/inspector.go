@@ -142,6 +142,9 @@ func (a *App) trackHero(e *editor) {
 				ui.Text(strings.Join(info, "  ·  ")).Style(caption, figures, s.FontSize(11.5), s.TextColor(muted)).Tooltip(strings.Join(info, " · "))
 			})
 		})
+		if r.ExternalTags() {
+			ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue)).Tooltip(media.TagPath(r.Path))
+		}
 		if e.stale {
 			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
 				ui.Text("文件已在外部更改").Style(caption, s.TextColor(danger))

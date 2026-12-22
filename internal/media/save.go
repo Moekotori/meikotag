@@ -145,6 +145,9 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if !Supported(path) {
 		return fail(errLayout)
 	}
+	if old.ExternalTags() {
+		return saveSidecar(ctx, old, p, backup, guard)
+	}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return fail(err)
@@ -383,6 +386,9 @@ func Restore(receipt Receipt) (Record, error) { return RestoreGuarded(receipt, n
 func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	writeLock.Lock()
 	defer writeLock.Unlock()
+	if MayHaveCompanion(receipt.Path) && receipt.Backup == backupPath(TagPath(receipt.Path)) {
+		return restoreSidecar(receipt, guard)
+	}
 	if receipt.Backup == "" || receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
 		return Record{}, errors.New("没有可用备份")
 	}

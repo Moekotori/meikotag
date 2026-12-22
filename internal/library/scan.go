@@ -66,7 +66,7 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 		return nil
 	}
 	if !entry.IsDir() {
-		if !media.Supported(path) {
+		if !media.Supported(path) || !media.DiscImage(path) {
 			return nil
 		}
 		fi, e := entry.Info()
@@ -141,7 +141,7 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *med
 	p := Progress{Seen: 1, Path: r.Path}
 	var stamp media.Stamp
 	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle)
-	if err == nil && stamp == r.Stamp {
+	if err == nil && stamp == r.Stamp && !r.ExternalTags() {
 		if e := s.MarkMissing(ctx, []int64{r.ID}, false); e != nil {
 			return p, nil, e
 		}
@@ -271,7 +271,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 					if item.stamp.Modified >= 0 {
 						current, e := media.FileStamp(item.path)
 						a.err = e
-						a.skipped = e == nil && current == item.stamp
+						a.skipped = e == nil && current == item.stamp && !media.MayHaveCompanion(item.path)
 					}
 					if a.err == nil && !a.skipped {
 						a.track, a.err = media.Probe(item.path)
@@ -282,7 +282,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 					var stamp media.Stamp
 					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified)
 					switch {
-					case err == nil && item.stamp == stamp:
+					case err == nil && item.stamp == stamp && !media.MayHaveCompanion(item.path):
 						a.skipped = true
 					case err != nil && !errors.Is(err, sql.ErrNoRows):
 						a.err = err

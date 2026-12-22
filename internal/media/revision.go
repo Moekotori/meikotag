@@ -8,9 +8,19 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 )
+
+func (r *Record) identify(f *os.File) {
+	r.identified = true
+	if r.fullRead {
+		r.FileKey, r.token = keyAndToken(f)
+	} else {
+		r.FileKey = fileKey(f)
+	}
+}
 
 func (r Record) CacheToken() string     { return r.token }
 func SameToken(path, token string) bool { return token != "" && fileToken(path) == token }
@@ -21,6 +31,9 @@ func metadataRevision(r Record) string {
 	h := sha256.New()
 	var b [8]byte
 	size := func(n int) { binary.LittleEndian.PutUint64(b[:], uint64(n)); h.Write(b[:]) }
+	if r.discID != "" {
+		io.WriteString(h, r.discID)
+	}
 	keys := slices.Sorted(maps.Keys(r.Tags))
 	size(len(keys))
 	for _, k := range keys {

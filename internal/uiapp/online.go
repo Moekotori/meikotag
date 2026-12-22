@@ -151,7 +151,7 @@ func (a *App) searchOnline(p *matchPanel) {
 			return
 		}
 		winner := r.List[0]
-		if r.Finished == r.Total && a.auto.Peek() {
+		if r.Finished == r.Total && a.auto.Peek() && p.track().Format != media.SACD {
 			_, reason := match.Automatic(r.List, a.threshold.Peek(), scope == match.OnlyLyrics)
 			if revised || q.Title != strings.TrimSpace(p.title.Peek()) || q.Artist != strings.TrimSpace(p.artist.Peek()) {
 				reason = "已手动修改检索条件，请确认后应用"

@@ -221,7 +221,9 @@ func (a *App) save() {
 				return
 			}
 			message := "已保存 · " + after.DisplayTitle()
-			if len(e.echo) > 0 {
+			if after.ExternalTags() {
+				message = "已保存独立标签 · " + filepath.Base(media.TagPath(after.Path))
+			} else if len(e.echo) > 0 {
 				message = "已写入音频，ECHO 可通过目录监听或增量扫描更新"
 			}
 			if rec.Backup != "" {

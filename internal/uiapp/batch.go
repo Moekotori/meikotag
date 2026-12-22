@@ -236,6 +236,9 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 			return note + " · 未写入", false, nil
 		}
 	case j.scope != "":
+		if r.Format == media.SACD {
+			return "整碟镜像不自动匹配单曲", false, nil
+		}
 		if j.emptyOnly && match.Covered(j.scope, r) {
 			return "已有内容", false, nil
 		}

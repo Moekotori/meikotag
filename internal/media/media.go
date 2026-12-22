@@ -20,6 +20,7 @@ import (
 
 	"go.senan.xyz/taglib"
 	_ "golang.org/x/image/webp"
+	"meikotag/internal/dsd"
 )
 
 const (
@@ -28,7 +29,7 @@ const (
 	maxBlock = 48 << 20
 )
 
-var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak")
+var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak")
 
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
@@ -132,16 +133,19 @@ func (s Summary) DisplayTitle() string {
 
 type Record struct {
 	Summary
-	Revision      string
-	token         string
-	artDigest     [32]byte
-	Tags          Tags
-	Codec         string
-	Channels      int
-	Cover         []byte
-	CoverIndex    int
-	nativeMP3     bool
-	flac, oggFLAC bool
+	Stream               dsd.Stream
+	Revision             string
+	token                string
+	discID               string
+	identified, fullRead bool
+	artDigest            [32]byte
+	Tags                 Tags
+	Codec                string
+	Channels             int
+	Cover                []byte
+	CoverIndex           int
+	nativeMP3            bool
+	flac, oggFLAC        bool
 }
 
 func (r Record) SupportsSYLT() bool { return isChunked(r.Format) || r.nativeMP3 }
@@ -225,6 +229,10 @@ func Read(path string) (Record, error) { return read(path, true) }
 // points for tags, properties and pictures. Skip tag parsing for thumbnails.
 func ReadCover(path string) ([]byte, error) {
 	format := strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))
+	if MayHaveCompanion(path) {
+		r, err := Read(path)
+		return r.Cover, err
+	}
 	if isChunked(format) || format == "MP3" || format == "FLAC" {
 		if data, err := listPicture(path, format); err == nil {
 			return data, nil
@@ -258,16 +266,14 @@ func readAs(path, original string, full bool) (r Record, err error) {
 	if err != nil {
 		return r, err
 	}
-	if full {
-		r.token = fileToken(path)
-	}
+	r.fullRead = full
 	r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(original), "."))
 	r.Tags = make(Tags)
 	if !Supported(original) || r.Size < 10 {
 		return r, errors.New("不支持或已截断的音频文件")
 	}
 	switch r.Format {
-	case "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
+	case "ISO", "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
 		err = inspectChunks(&r, full)
 	case "TAK":
 		err = readTAK(&r, full)
@@ -300,25 +306,29 @@ func readAs(path, original string, full bool) (r Record, err error) {
 	if err != nil {
 		return r, err
 	}
+	r.finishRead(full)
+	return r, nil
+}
+func (r *Record) finishRead(full bool) {
+	r.Stream.Rate, r.Stream.Channels = r.Rate, r.Channels
 	r.Title = r.Tags.First("TITLE")
 	r.Artist = strings.Join(r.Tags["ARTIST"], " / ")
 	r.Album = r.Tags.First("ALBUM")
-	if r.FileKey == "" {
-		if f, e := os.Open(path); e == nil {
-			r.FileKey = fileKey(f)
+	if !r.identified {
+		if f, e := os.Open(r.Path); e == nil {
+			r.identify(f)
 			f.Close()
 		}
 	}
 	if full {
 		r.HasLyrics = r.Tags.HasOriginal()
-		r.Revision = metadataRevision(r)
+		r.Revision = metadataRevision(*r)
 	} else if r.Tags.HasOriginal() {
 		r.HasLyrics = true
 	}
 	if r.Kbps == 0 && r.Millis > 0 {
 		r.Kbps = int(r.Size * 8 / r.Millis)
 	}
-	return r, nil
 }
 
 func genericRead(r *Record, full bool) error {

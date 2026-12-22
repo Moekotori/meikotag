@@ -43,7 +43,10 @@ func inspectChunks(r *Record, full bool) error {
 		return err
 	}
 	defer f.Close()
-	r.FileKey = fileKey(f)
+	r.identify(f)
+	if r.Format == "ISO" {
+		return r.readDisc(f, full, TagPath(r.Path))
+	}
 	l := layout{src: f, r: r, full: full}
 	return l.inspect()
 }
@@ -67,6 +70,9 @@ func (l *layout) inspect() error {
 	case "RIFF", "RIFX", "RF64", "BW64", "riff":
 		return l.wave(h)
 	default:
+		if l.r.Format == "DSD" {
+			return l.r.readDisc(l.src, l.full, TagPath(l.r.Path))
+		}
 		if l.r.Format != "AAC" {
 			return errLayout
 		}
@@ -147,10 +153,17 @@ func (l *layout) dsf(h []byte) error {
 			}
 			l.r.Channels = int(le.Uint32(b[12:]))
 			l.r.Rate = int(le.Uint32(b[16:]))
+			bits := le.Uint32(b[20:])
+			if bits == 1 || bits == 8 {
+				l.r.Stream.LSB = bits == 1
+				l.r.Stream.Block = int(le.Uint32(b[32:]))
+				l.r.Stream.Samples = int64(le.Uint64(b[24:]))
+			}
 			if l.r.Rate > 0 {
 				l.r.Millis = int64(le.Uint64(b[24:])) * 1000 / int64(l.r.Rate)
 			}
 		case "data":
+			l.r.Stream.Offset, l.r.Stream.Size = off+12, n-12
 			data = true
 		}
 		off += n
@@ -235,6 +248,7 @@ func (l *layout) dff(h []byte) error {
 					l.r.Channels = int(be.Uint16(b))
 				}
 			case "DSD ":
+				l.r.Stream.Offset, l.r.Stream.Size, l.r.Stream.Block = pos, n, 1
 				sound = n
 			case "DST ":
 				sound = n

@@ -204,7 +204,7 @@ func (a *App) lyricEditor(e *editor) {
 						if old != "" && lyrics.Detect(old) != lyrics.EchoJSON && len(e.values("LYRICS:SOURCE")) == 0 {
 							tags["LYRICS:SOURCE"] = []string{old}
 						}
-						a.apply(e, media.Patch{Tags: tags})
+						a.applyLyricTracks(e, tags)
 						e.lyricKey.Set("LYRICS")
 					})
 				})
@@ -217,7 +217,7 @@ func (a *App) lyricEditor(e *editor) {
 						}
 						a.ask("拆分 ECHO 歌词？", "生成原文、译文和相应附加轨。完整文档会保留在 ECHO 原稿轨中。", "拆分", func() {
 							tags["LYRICS:ECHO"] = []string{current}
-							a.apply(e, media.Patch{Tags: tags})
+							a.applyLyricTracks(e, tags)
 							e.lyricKey.Set("LYRICS")
 						})
 					})
@@ -402,4 +402,15 @@ func (a *App) previewLyrics(raw string) {
 			revealCue(list, target)
 		}
 	})
+}
+
+func (a *App) applyLyricTracks(e *editor, tracks media.Tags) {
+	patch := make(media.Tags, len(tracks))
+	for k, v := range tracks {
+		if len(v) == 1 && media.IsLyrics(k) {
+			v = media.KeepOtherLyrics(e.values(k), v[0])
+		}
+		patch[k] = v
+	}
+	a.apply(e, media.Patch{Tags: patch})
 }
