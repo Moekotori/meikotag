@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
+	"meikotag/internal/boundedfile"
 	"meikotag/internal/media"
 )
 
@@ -146,19 +145,9 @@ func (a *App) loadWallpaper(path string) {
 // Allocate once, bound the read to the observed file size, and reject a
 // length change. decodeFor validates the bytes with media.CoverInfo.
 func readWallpaper(ctx context.Context, path string) *ui.Bitmap {
-	f, err := os.Open(path)
+	data, err := boundedfile.Read(ctx, path, media.MaxCover)
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > media.MaxCover || ctx.Err() != nil {
-		return nil
-	}
-	data := make([]byte, info.Size()+1)
-	n, err := io.ReadFull(f, data)
-	if err != io.ErrUnexpectedEOF || n != len(data)-1 {
-		return nil
-	}
-	return decodeFor(ctx, data[:n], 2560)
+	return decodeFor(ctx, data, 2560)
 }

@@ -132,8 +132,8 @@ type previewCue struct {
 }
 
 type previewWord struct {
-	start, end int64
-	from, to   int // byte range in the original text
+	start int64
+	to    int // byte offset just past the sung prefix
 }
 
 // Match in reading order so repeated words, spaces and punctuation keep
@@ -150,8 +150,7 @@ func previewWords(c lyrics.Cue) []previewWord {
 		if offset < 0 {
 			return nil
 		}
-		from := pos + offset
-		pos = from + len(text)
+		pos += offset + len(text)
 		if w.Start < 0 {
 			continue
 		}
@@ -161,24 +160,26 @@ func previewWords(c lyrics.Cue) []previewWord {
 				return nil
 			}
 			if w.Start == prev.start {
-				prev.to, prev.end = pos, max(prev.end, w.End)
+				prev.to = pos
 				continue
 			}
 		}
-		words = append(words, previewWord{w.Start, w.End, from, pos})
+		words = append(words, previewWord{w.Start, pos})
 	}
 	return words
 }
 
-func (l previewCue) wordAt(ms int64) int {
+// Hold the sung prefix through rests, until the line ends. Looking up the
+// position directly also handles a backward seek without any playback state.
+func (l previewCue) sungEnd(ms int64) int {
 	if ms < l.Start || l.End > 0 && ms >= l.End {
-		return -1
+		return 0
 	}
-	i := sort.Search(len(l.words), func(i int) bool { return l.words[i].start > ms }) - 1
-	if i >= 0 && l.words[i].end > l.words[i].start && ms >= l.words[i].end {
-		return -1
+	i := sort.Search(len(l.words), func(i int) bool { return l.words[i].start > ms })
+	if i == 0 {
+		return 0
 	}
-	return i
+	return l.words[i-1].to
 }
 
 // Resolve missing line ends once. Equal starts share the next distinct
@@ -227,9 +228,6 @@ func newLyricPreview(cues []lyrics.Cue) *lyricPreview {
 				if w.start > l.Start && (l.End == 0 || w.start < l.End) {
 					p.edges = append(p.edges, w.start)
 				}
-				if w.end > w.start && w.end > l.Start && (l.End == 0 || w.end < l.End) {
-					p.edges = append(p.edges, w.end)
-				}
 			}
 		}
 	}
@@ -265,44 +263,38 @@ func (a *App) previewRows(p *lyricPreview) {
 		}
 	})
 	clock := ui.NewMemo(func() int64 { return p.at(a.player.ms.Get()) })
-	// Explicit vertical padding keeps rounded backgrounds inside the word's width.
-	wordStyle := s.Of(s.Background(cobalt), s.TextColor(onAccent), s.Padding(1, 0), s.Radius(3))
+	sungStyle := s.TextColor(blue)
+	textStyle := s.Of(s.FontSize(17), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(body))
 	list := ui.List(ids, func(i int) int { return i }, func(i int, _ ui.ListRow) {
 		l := p.lines[i]
-		now := ui.NewMemo(func() bool {
-			at := clock.Get()
-			return l.Start >= 0 && at >= l.Start && (l.End == 0 || at < l.End)
-		}).Get
-		row := ui.Column().Style(s.Padding(12, 16), s.Radius(7), s.When(now, s.Background(tint)), wash)
+		row := ui.Column().Style(s.Padding(12, 16))
 		if l.Start >= 0 {
-			row.Style(s.Cursor(s.CursorPointer), s.Hover(s.Background(hover))).
+			row.Style(s.Cursor(s.CursorPointer)).
 				Tooltip("跳到 " + lyrics.Time(l.Start)).OnClick(func() { a.player.seek(l.Start) })
 		}
 		row.Children(func() {
-			selectionMark(now, 10)
-			textStyle := s.Of(s.FontSize(17), s.FontWeight(s.Medium), s.LineHeight(1.5), s.TextColor(body))
 			if len(l.words) == 0 {
-				ui.Text(l.Text).Style(textStyle, s.When(now, s.TextColor(blue)), wash)
+				now := ui.NewMemo(func() bool {
+					at := clock.Get()
+					return l.Start >= 0 && at >= l.Start && (l.End == 0 || at < l.End)
+				}).Get
+				row.Style(s.Radius(7), s.When(now, s.Background(tint)), wash)
+				if l.Start >= 0 {
+					row.Style(s.Hover(s.Background(hover)))
+				}
+				selectionMark(now, 10)
+				ui.Text(l.Text).Style(textStyle, s.When(now, sungStyle), wash)
 				return
 			}
-			// At most three spans, with identical text and font metrics.
-			// Only the visible line whose active word changed needs new paint.
-			active := ui.NewMemo(func() int {
-				if !now() {
-					return -1
-				}
-				return l.wordAt(clock.Get())
-			})
+			end := ui.NewMemo(func() int { return l.sungEnd(clock.Get()) })
 			ui.Spans(func() []ui.Span {
-				j := active.Get()
-				if j < 0 {
+				n := end.Get()
+				if n == 0 {
 					return []ui.Span{{Text: l.Text}}
 				}
-				w := l.words[j]
 				return []ui.Span{
-					{Text: l.Text[:w.from]},
-					{Text: l.Text[w.from:w.to], Style: wordStyle},
-					{Text: l.Text[w.to:]},
+					{Text: l.Text[:n], Style: sungStyle},
+					{Text: l.Text[n:]},
 				}
 			}).Style(textStyle)
 		})

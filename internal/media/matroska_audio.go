@@ -41,7 +41,8 @@ func OpenMatroskaAudio(f *os.File) (*MatroskaAudio, error) {
 		return nil, errors.New("Matroska 试听支持 Opus、FLAC 和 AAC-LC")
 	}
 	a := &MatroskaAudio{f: f, Codec: r.Codec, Header: m.private}
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	var padding int64
 	err = ebWalk(w, m.segment, func(c ebRange) error {
 		if c.id != mkCluster {

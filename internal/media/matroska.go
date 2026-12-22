@@ -34,20 +34,11 @@ type mkIndex struct {
 
 func matroska(format string) bool { return format == "MKA" || format == "WEBM" || format == "WEBA" }
 
-func readMatroska(r *Record, full bool) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = inspectMK(f, r, full)
-	return err
-}
-
 // Reject video, ambiguous targets, protected content and unknown cluster
 // boundaries. Skipping over Clusters avoids searching inside encoded audio.
 func inspectMK(f *os.File, r *Record, full bool) (*mkIndex, error) {
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	header, err := ebAt(w, 0, r.Size)
 	if err != nil || header.id != 0x1a45dfa3 || header.unknown {
 		return nil, errLayout

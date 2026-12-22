@@ -69,10 +69,14 @@ func canonical(s string) string {
 	return b.String()
 }
 
+var instrumentalPattern = regexp.MustCompile(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`)
+
+func Instrumental(title string) bool { return instrumentalPattern.MatchString(title) }
+
 var variations = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
 	regexp.MustCompile(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
-	regexp.MustCompile(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`),
+	instrumentalPattern,
 	regexp.MustCompile(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
 	regexp.MustCompile(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
 	regexp.MustCompile(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),

@@ -26,12 +26,24 @@ type Detail struct {
 	Watch               bool
 	Game, CoverPath     string
 	Warning             string
+	Loudness            string
 }
 
 func (c *Catalog) Details(ctx context.Context, ref Ref) (Detail, error) {
 	d := Detail{Ref: ref, Name: c.Name, Tags: media.Tags{}, Lyrics: media.Tags{}}
 	if err := c.Check(ctx, ref); err != nil {
 		d.Warning = err.Error()
+	}
+	if c.GPUI && c.tables["local_track_loudness"] && c.columns["tagged_integrated_lufs"] {
+		var value float64
+		if c.db.QueryRowContext(ctx, "SELECT coalesce(l.integrated_lufs,t.tagged_integrated_lufs) FROM tracks t LEFT JOIN local_track_loudness l ON l.track_id=t.id WHERE t.id=? AND t.path=?", ref.ID, ref.RawPath).Scan(&value) == nil {
+			d.Loudness = fmt.Sprintf("%.1f LUFS", value)
+		}
+	} else if !c.GPUI && c.tables["replay_gain_measurements"] {
+		var value float64
+		if c.db.QueryRowContext(ctx, "SELECT coalesce(l.integrated_lufs,t.replay_gain_integrated_lufs) FROM tracks t LEFT JOIN replay_gain_measurements l ON l.track_id=t.id AND l.version=3 WHERE t.id=? AND t.path=?", ref.ID, ref.RawPath).Scan(&value) == nil {
+			d.Loudness = fmt.Sprintf("%.1f LUFS", value)
+		}
 	}
 	var columns, keys []string
 	for _, m := range [][2]string{{"title", "TITLE"}, {"artist", "ARTIST"}, {"album", "ALBUM"}, {"album_artist", "ALBUMARTIST"}, {"genre", "GENRE"}, {"composer", "COMPOSER"}, {"conductor", "CONDUCTOR"}, {"year", "DATE"}, {"track_no", "TRACKNUMBER"}, {"disc_no", "DISCNUMBER"}, {"bpm", "BPM"}, {"scan_game", "game"}, {"scan_game_cover", "art"}, {"artist_credits", "artists"}, {"album_artist_credits", "albumArtists"}, {"disc_total", "DISCTOTAL"}, {"performer", "PERFORMER"}} {

@@ -135,6 +135,9 @@ func (a *App) sortBy(k string) {
 }
 func (a *App) choosing() bool { return a.multi.Get() || a.numChecked() > 0 }
 func (a *App) sorting(m *ui.Menu) {
+	m.Item("自定义列…").Shortcut(ui.Cmd|ui.Shift,ui.KeyC).OnClick(func(){a.openSheet(columnsMode)})
+	m.Item("碟号与音轨号").Radio(a.sort.Peek()=="field/TRACKNUMBER").OnClick(func(){a.sortBy("field/TRACKNUMBER")})
+	m.Separator()
 	for _, item := range [][2]string{{"", "添加顺序"}, {"title", "曲名"}, {"artist", "艺术家"}, {"album", "专辑"}, {"format", "格式"}, {"duration", "时长"}} {
 		m.Item(item[1]).Radio(a.sort.Peek() == item[0]).OnClick(func() { a.sort.Set(item[0]) })
 	}
@@ -202,6 +205,7 @@ func (a *App) catalogTools() {
 		})
 		ui.Spacer()
 		a.catalogSearch()
+		tool("list-filter",filtersMode,func(){a.openSheet(filtersMode)}).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func()bool{return a.work.scope.Get()!=nil},s.Background(tint),s.TextColor(blue)))
 		tool("list-checks", "多选曲目", func() {
 			if ui.Untrack(a.choosing) {
 				a.clearChecks()
@@ -212,11 +216,15 @@ func (a *App) catalogTools() {
 			Style(s.When(a.choosing, s.TextColor(blue), s.Background(tint))).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() }).Tooltip("多选曲目  ·  Ctrl 或 Shift + 点击")
 		tool("arrow-up-down", "排序", nil).Menu(a.sorting).Style(s.When(func() bool { return a.sort.Get() != "" || a.desc.Get() }, s.TextColor(blue)))
 		tool("ellipsis", "曲库操作", nil).Menu(func(m *ui.Menu) {
+			m.Item(columnsMode+"…").Shortcut(ui.Cmd|ui.Shift,ui.KeyC).OnClick(func(){a.openSheet(columnsMode)})
+			m.Item(filtersMode+"…").Shortcut(ui.Cmd|ui.Shift,ui.KeyF).OnClick(func(){a.openSheet(filtersMode)})
+			m.Separator()
 			m.Item("添加文件").Shortcut(ui.Cmd, ui.KeyO).OnClick(func() { a.pick(false) })
 			m.Item("添加文件夹").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() { a.pick(true) })
 			m.Separator()
 			m.Item("全选当前结果").Shortcut(ui.Cmd, ui.KeyA).Disabled(a.ids.Peek().Len() == 0 || a.querying.Peek()).OnClick(a.toggleAll)
 			m.Submenu("ECHO 标签表", a.tableMenu)
+			m.Item("分析所选并回传 ECHO…").Subtitle("补全 BPM 和响度").OnClick(a.analyzeSelected)
 			m.Submenu("整理与导出", a.organizeMenu)
 			m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
 			m.Item("重新读取当前文件").OnClick(a.reload)
@@ -260,6 +268,7 @@ func (a *App) selectionTools() {
 		tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
 		tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedIDs()) }).Disabled(none)
 		tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu).Disabled(none)
+		tool("audio-lines", "分析所选并回传 ECHO", a.analyzeSelected).Disabled(none)
 		tool("trash-2", "从曲库移除", func() { a.remove(a.selectedIDs()) }).Disabled(none)
 		vline(16)
 		tool("x", "取消选择", a.clearChecks).Tooltip("退出多选  ·  Esc")
@@ -269,6 +278,11 @@ func (a *App) selectionTools() {
 func (a *App) emptyResults() {
 	ui.Box().Style(grow, s.Gap(12), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
 		ui.Show(a.querying, func() { ui.Text("正在查找…").Style(caption) }, func() {
+			if a.work.scope.Peek()!=nil{
+				ui.Text("当前筛选范围内没有匹配的曲目").Style(subhead)
+				action("x","清除组合筛选",gentle,a.clearScope)
+				return
+			}
 			ui.Show(func() bool { return strings.TrimSpace(a.search.Get()) != "" }, func() {
 				icon("search", 28).Style(s.TextColor(muted))
 				ui.Text(func() string { return "在「" + a.filterTitle() + "」中没有匹配的曲目" }).Style(subhead)
@@ -298,6 +312,8 @@ func (a *App) emptyResults() {
 func (a *App) catalog() {
 	ui.Column().Style(grow, a.wallFill(wallPage, paper)).Children(func() {
 		a.catalogTools()
+		a.scopeBar()
+		a.columnBar()
 		ui.Column().Style(grow, s.Padding(0, 12), s.When(a.tightList, s.Padding(0, 8))).Children(func() {
 			ui.Show(a.choosing, a.selectionTools, a.trackHeadings)
 			a.list = a.trackList().
@@ -359,13 +375,14 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 		if p == nil {
 			return
 		}
-		ui.Dynamic(func() {
-			t, ok := p.data.Get()[id]
-			if !ok {
+		// A probe or save can replace just one summary on this page. Keep
+		// the other rows (including their focus and thumbnail jobs) mounted.
+		ui.DynamicOn(func() media.Summary { return p.data.Get()[id] }, func(t media.Summary) {
+			if t.ID != id {
 				ui.Box().Style(s.Width(trackCover), s.Height(trackCover), s.Margin(9, 10), s.Radius(4), s.Background(soft))
 				return
 			}
-			a.song(t, row, hits)
+			ui.DynamicOn(a.columnSlice,func(p columnPart){a.song(t,row,hits,p)})
 		})
 	})
 }

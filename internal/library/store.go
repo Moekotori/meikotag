@@ -154,7 +154,9 @@ func Open(path string) (*Store, error) {
 			return nil, err
 		}
 	}
-	db, err := sql.Open("sqlite3", u.String()+"?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-8192&_foreign_keys=on")
+	// Reuse the small, fixed set of selection, page and statistics queries.
+	// With foreign keys enabled the driver only caches read statements.
+	db, err := sql.Open("sqlite3", u.String()+"?_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_cache_size=-8192&_foreign_keys=on&_stmt_cache_size=12")
 	if err != nil {
 		return nil, err
 	}
@@ -235,26 +237,44 @@ func (s *Store) SetPreferences(settings map[string]string) error {
 
 // A position per Unicode letter allows substring phrases of any length,
 // including a single Han character. The separator cannot join two fields.
-func terms(text string) string {
-	var b strings.Builder
+func appendTerms(b *strings.Builder, text string) {
+	start := b.Len()
 	for _, r := range norm.NFKC.String(text) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			if b.Len() > 0 {
+			if b.Len() != start {
 				b.WriteByte(' ')
 			}
 			b.WriteRune(unicode.ToLower(r))
 		}
 	}
+}
+func terms(text string) string {
+	var b strings.Builder
+	appendTerms(&b, text)
 	return b.String()
 }
 func document(t media.Summary) string {
 	file := strings.TrimSuffix(filepath.Base(t.Path), filepath.Ext(t.Path))
 	title := t.DisplayTitle()
-	data := []string{terms(title), terms(t.Artist), terms(t.Album), terms(t.Format)}
+	const sep = " xfieldx "
+	var b strings.Builder
+	// One normalized document per track. Cap the initial reservation for
+	// unusually long or punctuation-only fields.
+	size := len(title) + len(t.Artist) + len(t.Album) + len(t.Format)
 	if file != title {
-		data = append(data, terms(file))
+		size += len(file)
 	}
-	return strings.Join(data, " xfieldx ")
+	b.Grow(min(size*2+4*len(sep), 4096))
+	appendTerms(&b, title)
+	for _, field := range [...]string{t.Artist, t.Album, t.Format} {
+		b.WriteString(sep)
+		appendTerms(&b, field)
+	}
+	if file != title {
+		b.WriteString(sep)
+		appendTerms(&b, file)
+	}
+	return b.String()
 }
 
 const titleOrder = `coalesce(nullif(title,''),echo_title) COLLATE NOCASE`
@@ -518,7 +538,6 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 		}
 	}
 	var first, last int64
-	var promoteAt int
 	natural := sort == "id" || sort == "rowid"
 	canPage := len(search) == 0 && natural && q.Filter != "echo" && q.Filter != "dirty"
 	canPromote := len(search) > 0 && natural && capacity >= membershipMin
@@ -531,10 +550,16 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 			return out, nil
 		}
 		if canPromote && fitsMembership(first, last, capacity) {
-			// FTS has no cheap match count. Keep narrow searches small, and
-			// switch once a bitmap is cheaper than growing the vector again.
-			promoteAt = max(membershipMin, int((last-first)/16)+1)
-		} else if canPage && fitsMembership(first, last, capacity) {
+			col := "id"
+			if from != "tracks" {
+				// Give FTS5 its own rowid bound even when filtering on tracks.
+				col = "names.rowid"
+			}
+			source := from + " WHERE " + strings.Join(clauses, " AND ")
+			out.IDs, err = readMatches(ctx, tx, source, col, args, first, last, q.Desc)
+			return out, err
+		}
+		if canPage && fitsMembership(first, last, capacity) {
 			query := "SELECT id FROM tracks WHERE "
 			if len(clauses) > 0 {
 				query += strings.Join(clauses, " AND ") + " AND "
@@ -558,13 +583,33 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 	if q.Desc {
 		sqlText += " DESC"
 	}
+	// Only pack a non-pageable sort when the entire result is bounded.
+	// A large arbitrary order streams through one cursor, without OFFSET.
+	if !natural && capacity >= 256 && capacity <= maxPackedIDs && len(search) == 0 {
+		// ORDER BY ms has no index. A LIMIT forces SQLite to maintain a
+		// top-N tree even when every row is requested. Check the table
+		// bound in this snapshot and let SQLite use its full sorter.
+		if sort == "ms" && c.All <= maxPackedIDs {
+			var actual int
+			if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM tracks").Scan(&actual); err != nil {
+				return out, err
+			}
+			if actual != c.All {
+				return out, fmt.Errorf("曲库索引与统计不一致")
+			}
+		} else {
+			sqlText += " LIMIT " + strconv.Itoa(maxPackedIDs+1)
+		}
+		out.IDs, err = readSorted(ctx, tx, sqlText, args, capacity)
+		return out, err
+	}
 	rows, e := tx.QueryContext(ctx, sqlText, args...)
 	if e != nil {
 		return out, e
 	}
 	defer rows.Close()
 	if len(search) != 0 {
-		capacity = min(1024, capacity)
+		capacity = min(64, capacity)
 	}
 	out.IDs.compact = make([]uint32, 0, capacity)
 	out.IDs.byID, out.IDs.desc = natural, q.Desc
@@ -573,30 +618,9 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 		if e = rows.Scan(&id); e != nil {
 			return out, e
 		}
-		if promoteAt != 0 && (id < first || id > last) {
-			return out, fmt.Errorf("曲库索引范围异常")
-		}
-		if promoteAt != 0 && out.IDs.size == promoteAt {
-			m := newMembership(first, last)
-			for i := range out.IDs.size {
-				m.mark(out.IDs.At(i))
-			}
-			out.IDs.members, out.IDs.compact, out.IDs.wide = m, nil, nil
-		}
-		if m := out.IDs.members; m != nil {
-			m.mark(id)
-			out.IDs.size++
-		} else {
-			out.IDs.add(id)
-		}
+		out.IDs.add(id)
 	}
-	if e = rows.Err(); e != nil {
-		return out, e
-	}
-	if m := out.IDs.members; m != nil && m.finish() != out.IDs.size {
-		return out, fmt.Errorf("曲库索引与统计不一致")
-	}
-	return out, nil
+	return out, rows.Err()
 }
 func idSet(ids []int64) string {
 	return idList(ids, '(', ')')
@@ -612,8 +636,11 @@ func idList(ids []int64, begin, end byte) string {
 	}
 	return string(append(b, end))
 }
+func summaryFields(t *media.Summary) []any {
+	return []any{&t.ID, &t.Path, &t.Size, &t.Modified, &t.Title, &t.Artist, &t.Album, &t.Format, &t.Millis, &t.HasLyrics, &t.HasCover, &t.Rate, &t.Bits, &t.Kbps, &t.LibraryTitle}
+}
 func scanRow(row interface{ Scan(...any) error }) (t media.Summary, err error) {
-	err = row.Scan(&t.ID, &t.Path, &t.Size, &t.Modified, &t.Title, &t.Artist, &t.Album, &t.Format, &t.Millis, &t.HasLyrics, &t.HasCover, &t.Rate, &t.Bits, &t.Kbps, &t.LibraryTitle)
+	err = row.Scan(summaryFields(&t)...)
 	return
 }
 func (s *Store) Track(id int64) (media.Summary, error) {
@@ -627,14 +654,15 @@ func (s *Store) Page(ctx context.Context, ids []int64) (map[int64]media.Summary,
 	if len(ids) == 0 {
 		return result, nil
 	}
-	rows, e := s.db.QueryContext(ctx, "SELECT "+cols+" FROM tracks WHERE id IN "+idSet(ids))
+	rows, e := s.pageRows(ctx, cols, ids)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
+	var r media.Summary
+	fields := summaryFields(&r)
 	for rows.Next() {
-		r, e := scanRow(rows)
-		if e != nil {
+		if e := rows.Scan(fields...); e != nil {
 			return nil, e
 		}
 		result[r.ID] = r

@@ -13,11 +13,17 @@ import (
 )
 
 type RenamePlan struct {
-	ID       int64
-	From, To string
-	Stamp    media.Stamp
-	original os.FileInfo
-	backup   os.FileInfo
+	ID        int64
+	From, To  string
+	Stamp     media.Stamp
+	Lyrics    []LyricMove
+	Playlists []PlaylistChange
+	Warning   string
+	Err       error
+	extraDir  string
+	target    string
+	original  os.FileInfo
+	backup    os.FileInfo
 }
 
 func checkDestination(path string) error {
@@ -31,11 +37,24 @@ func checkDestination(path string) error {
 }
 
 func regular(path string, stamp media.Stamp) (os.FileInfo, error) {
+	fi, err := renameIdentity(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() != stamp.Size || fi.ModTime().UnixNano() != stamp.Modified {
+		return nil, media.ErrChanged
+	}
+	return fi, nil
+}
+
+func renameIdentity(path string) (os.FileInfo, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() != stamp.Size || fi.ModTime().UnixNano() != stamp.Modified {
+	// Windows can otherwise resolve the file ID lazily at commit time,
+	// after the previewed path has been replaced by a different file.
+	if !fi.Mode().IsRegular() || !os.SameFile(fi, fi) {
 		return nil, media.ErrChanged
 	}
 	return fi, nil
@@ -44,12 +63,12 @@ func backupOf(path string) string {
 	return filepath.Join(filepath.Dir(path), media.BackupFolder, filepath.Base(path)+".bak")
 }
 
-func (s *Store) PlanRename(ctx context.Context, t media.Summary, to string) (RenamePlan, error) {
-	p := RenamePlan{ID: t.ID, From: t.Path, To: to, Stamp: t.Stamp}
+func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (RenamePlan, error) {
+	p := RenamePlan{ID: t.ID, From: t.Path, To: to, Stamp: t.Stamp, target: to}
 	if strings.EqualFold(t.Path, to) {
 		return p, errors.New("文件名没有变化或仅大小写不同")
 	}
-	if filepath.Dir(to) != filepath.Dir(t.Path) || filepath.Ext(to) != filepath.Ext(t.Path) || !filepath.IsLocal(filepath.Base(to)) || strings.ContainsAny(filepath.Base(to), ":*?") {
+	if filepath.Clean(to) != to || filepath.Dir(to) != filepath.Dir(t.Path) || filepath.Ext(to) != filepath.Ext(t.Path) || !filepath.IsLocal(filepath.Base(to)) || strings.ContainsAny(filepath.Base(to), ":*?") {
 		return p, errors.New("只允许在原目录保留扩展名重命名")
 	}
 	refs, err := s.EchoRefs(ctx, t.ID)
@@ -100,30 +119,129 @@ func (s *Store) PlanRename(ctx context.Context, t media.Summary, to string) (Ren
 	return p, err
 }
 
-// Rename keeps the track ID, search document and restore receipt together.
-// Database changes remain private until both exclusive moves have succeeded.
-func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
+func (s *Store) Rename(ctx context.Context, p RenamePlan) error {
+	return s.RenameBatch(ctx, []RenamePlan{p})
+}
+
+// All selected paths are one unit. In particular a playlist referring to ten
+// selected tracks is replaced once, and a deselected track keeps its old URI.
+func (s *Store) RenameBatch(ctx context.Context, selected []RenamePlan) (err error) {
+	if len(selected) == 0 {
+		return nil
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
 	s.write.Lock()
 	defer s.write.Unlock()
-	t, err := s.Track(p.ID)
+	requests := make([]RenameRequest, len(selected))
+	extra := selected[0].extraDir
+	for i, p := range selected {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if p.Err != nil {
+			return p.Err
+		}
+		t, e := s.Track(p.ID)
+		if e != nil {
+			return e
+		}
+		if t.Path != p.From || t.Stamp != p.Stamp || p.original == nil || p.target != p.To || p.extraDir != extra {
+			return media.ErrChanged
+		}
+		requests[i] = RenameRequest{Track: t, To: p.To}
+	}
+	var staged []stagedList
+	defer func() {
+		for _, f := range staged {
+			f.discard()
+		}
+	}()
+	fresh, err := s.planRenames(ctx, requests, extra, selected, func(snapshot *listSnapshot, raw []byte) error {
+		item, e := prepareList(snapshot, raw)
+		if e == nil {
+			staged = append(staged, item)
+		}
+		return e
+	})
 	if err != nil {
 		return err
 	}
-	if t.Path != p.From || t.Stamp != p.Stamp || p.original == nil {
-		return media.ErrChanged
+	for i, p := range fresh {
+		if p.Err != nil {
+			return p.Err
+		}
+		if !sameRename(selected[i], p) {
+			return fmt.Errorf("%s 的音频、歌词或歌单已变化，请重新预览 · %w", filepath.Base(p.From), media.ErrChanged)
+		}
 	}
-	fresh, err := s.PlanRename(ctx, t, p.To)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(fresh.original, p.original) || (fresh.backup != nil) != (p.backup != nil) || p.backup != nil && !os.SameFile(fresh.backup, p.backup) {
-		return media.ErrChanged
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{})
+
+	// All directory walks, parsing, staging and syncs finish before SQLite
+	// acquires its write transaction.
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	for i, p := range fresh {
+		if err = s.indexRename(ctx, tx, requests[i].Track, p); err != nil {
+			return err
+		}
+	}
+	var moved renameJournal
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, moved.rollback())
+		}
+	}()
+	for _, p := range fresh {
+		if p.backup != nil {
+			if err = moved.move(ctx, backupOf(p.From), backupOf(p.To), p.backup); err != nil {
+				return err
+			}
+		}
+		for _, side := range p.Lyrics {
+			if err = moved.move(ctx, side.From, side.To, side.info); err != nil {
+				return err
+			}
+		}
+		if err = moved.move(ctx, p.From, p.To, p.original); err != nil {
+			return err
+		}
+	}
+	for _, f := range staged {
+		if err = f.publish(ctx, &moved); err != nil {
+			return err
+		}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func sameRename(a, b RenamePlan) bool {
+	if a.Warning != b.Warning || !sameFileAt(a.original, b.original) || (a.backup != nil) != (b.backup != nil) ||
+		a.backup != nil && !sameFileAt(a.backup, b.backup) || len(a.Lyrics) != len(b.Lyrics) || len(a.Playlists) != len(b.Playlists) {
+		return false
+	}
+	for i, x := range a.Lyrics {
+		y := b.Lyrics[i]
+		if x.From != y.From || x.To != y.To || !sameFileAt(x.info, y.info) {
+			return false
+		}
+	}
+	for i, x := range a.Playlists {
+		y := b.Playlists[i]
+		if x.source == nil || x.Path != y.Path || x.Entries != y.Entries || x.source.hash != y.source.hash || !sameFileAt(x.source.info, y.source.info) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) indexRename(ctx context.Context, tx *sql.Tx, t media.Summary, p RenamePlan) error {
 	res, err := tx.ExecContext(ctx, "UPDATE tracks SET path=? WHERE id=? AND path=? AND size=? AND modified=? AND NOT EXISTS(SELECT 1 FROM echo_links WHERE track_id=?)", p.To, t.ID, t.Path, t.Size, t.Modified, t.ID)
 	if err != nil {
 		return err
@@ -137,48 +255,13 @@ func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
 			return err
 		}
 	}
-	revert := func(src, dst string, identity os.FileInfo) {
-		if err == nil {
-			return
-		}
-		fi, e := os.Lstat(dst)
-		if e == nil && !os.SameFile(identity, fi) {
-			e = media.ErrChanged
-		}
-		if e == nil {
-			e = moveNew(dst, src)
-		}
-		if e != nil {
-			err = errors.Join(err, fmt.Errorf("回退失败，请核对 %s · %w", dst, e))
-		}
-	}
 	if p.backup != nil {
-		before, after := backupOf(p.From), backupOf(p.To)
-		if res, err = tx.ExecContext(ctx, "UPDATE history SET path=?,backup=? WHERE path=? AND backup=?", p.To, after, p.From, before); err != nil {
+		if res, err = tx.ExecContext(ctx, "UPDATE history SET path=?,backup=? WHERE path=? AND backup=?", p.To, backupOf(p.To), p.From, backupOf(p.From)); err != nil {
 			return err
 		}
 		if n, e := res.RowsAffected(); e != nil || n != 1 {
 			return media.ErrChanged
 		}
-		if err = moveNew(before, after); err != nil {
-			return err
-		}
-		defer revert(before, after, p.backup)
-		if moved, e := os.Lstat(after); e != nil || !os.SameFile(moved, p.backup) ||
-			moved.Size() != p.backup.Size() || !moved.ModTime().Equal(p.backup.ModTime()) {
-			return media.ErrChanged
-		}
 	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	if err = moveNew(p.From, p.To); err != nil {
-		return err
-	}
-	defer revert(p.From, p.To, p.original)
-	fi, err := regular(p.To, p.Stamp)
-	if err != nil || !os.SameFile(p.original, fi) {
-		return media.ErrChanged
-	}
-	return tx.Commit()
+	return nil
 }

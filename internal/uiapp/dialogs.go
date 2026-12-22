@@ -16,6 +16,8 @@ func dialogTitle(ico, text string, dismiss func()) {
 	})
 }
 func (a *App) dialogs() {
+	ui.DialogFor(a.work.dialog,a.sheetDialog)
+	ui.DialogFor(a.work.pictures,a.picturesDialog)
 	ui.DialogFor(a.organizer, a.organizeDialog)
 	ui.DialogFor(a.plan, a.planDialog)
 	ui.Dialog(a.openEcho, a.echoPicker)
@@ -51,6 +53,7 @@ func (a *App) savePrefs() {
 	}
 	seq := a.prefSeq.Add(1)
 	settings := map[string]string{
+		viewSettingsKey:a.work.encode(),
 		"qq": strconv.FormatBool(a.qq.Peek()), "amll": strconv.FormatBool(a.amll.Peek()), "smart": strconv.FormatBool(a.smart.Peek()),
 		"backup": strconv.FormatBool(a.backup.Peek()), "auto": strconv.FormatBool(a.auto.Peek()),
 		"emptyOnly": strconv.FormatBool(a.emptyOnly.Peek()), "threshold": strconv.Itoa(a.threshold.Peek()), "theme": v.mode.Peek(),
@@ -76,7 +79,7 @@ func (a *App) settingsDialog(panel ui.Element) {
 	panel.Style(s.Width(528), s.Height(652), s.MaxWidth(s.Percent(96)), s.When(appearanceOpen, s.Width(874), s.Height(688)), s.MaxHeight(s.Percent(92)), s.Gap(14), s.Padding(21, 21, 18, 21), s.Radius(11), s.When(compact, s.Gap(8), s.Padding(15, 21)), enter)
 	ui.Show(appearanceOpen, func() { a.appearancePage(func() { appearanceOpen.Set(false) }) }, func() {
 		dialogTitle("settings", "偏好设置", func() { a.settings.Set(false) })
-		ui.ScrollView().Style(grow, s.Gap(13), s.Padding(0, 10, 8, 1), s.When(compact, s.Gap(8))).Children(func() {
+		ui.ScrollView().Style(grow, s.Gap(13), s.Padding(0, 10, 8, 1), s.When(compact, s.Gap(7))).Children(func() {
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				action("image", "主题与背景", gentle, func() { appearanceOpen.Set(true) }).Style(smallStyle)
 				ui.Spacer()
@@ -105,7 +108,7 @@ func (a *App) settingsDialog(panel ui.Element) {
 				ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
 					OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
 			})
-			ui.Text("补全和整专搜索不会上传音频或本地路径。查询 AMLL 时会向 GitHub 发送歌曲编号。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+			ui.Text("补全不上传音频或路径。AMLL 查询会向 GitHub 发送歌曲编号。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
 			ui.Box().Style(rule)
 			ui.Checkbox(a.backup, "保存前备份原文件").OnChange(a.savePrefs)
 			ui.Text(func() string {

@@ -14,7 +14,8 @@ func checkMobileAudio(r *Record) error {
 		return e
 	}
 	defer f.Close()
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	start, end := int64(0), r.Size
 	for _, want := range []string{"moov", "trak", "mdia", "hdlr"} {
 		var a, b int64

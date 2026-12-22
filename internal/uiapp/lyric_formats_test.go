@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"meikotag/internal/lyrics"
+	"meikotag/internal/media"
 )
 
 func TestLyricFormatMenus(t *testing.T) {
@@ -38,5 +41,51 @@ func TestLyricFormatMenus(t *testing.T) {
 				t.Fatalf("missing %s menu entry under %s", item, group.name)
 			}
 		}
+	}
+}
+
+func TestBatchLyricPicker(t *testing.T) {
+	path := tempWave(t)
+	r, err := media.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, err = media.Save(t.Context(), r, media.Patch{Tags: media.Tags{lyrics.Main: {"[00:00.100]风"}, lyrics.Trans: {"[00:00.100]wind"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, path)
+	tt.Resize(990, 640)
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	a.c.Post(func() { a.organize(exportMode) })
+	tt.Frame()
+	tt.Advance(time.Second)
+	if !tt.HasText("原始分轨") {
+		t.Fatal("missing default")
+	}
+	for _, label := range []string{"歌词导出格式", "TTML"} {
+		if err = tt.Click(label); err != nil {
+			t.Fatal(label, err)
+		}
+		tt.Advance(time.Second)
+	}
+	if !tt.HasText("TTML") {
+		t.Fatal("selection not retained")
+	}
+	if box, ok := tt.Find("选择目录并导出"); !ok || box.Y+box.H > 640 {
+		t.Fatal("footer clipped", box)
+	}
+	dir := t.TempDir()
+	name, wrote, err := a.process(t.Context(), r.Summary, job{output: dir, exportFormat: "TTML"})
+	if err != nil || !wrote {
+		t.Fatal(name, err)
+	}
+	doc, err := lyrics.Open(filepath.Join(dir, name), "")
+	cues := lyrics.PreviewCues(doc.Text, "")
+	if err != nil || len(cues) != 1 || cues[0].Translation != "wind" || cues[0].Start != 100 {
+		t.Fatal(err, cues)
+	}
+	if stamp, err := media.FileStamp(path); err != nil || stamp != r.Stamp {
+		t.Fatal("audio changed", stamp, err)
 	}
 }

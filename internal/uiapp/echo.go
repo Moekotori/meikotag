@@ -18,7 +18,9 @@ import (
 func (a *App) echoPicker(panel ui.Element) {
 	panel.Style(s.Width(600), s.MaxWidth(600), s.Padding(26), s.Gap(15), s.Radius(18), enter)
 	dialogTitle("audio-lines", "ECHO 曲库", func() { a.openEcho.Set(false) })
-	ui.Text("只读连接 ECHO。导入后，选中歌曲即可对照曲库和文件标签。").Style(label)
+	ids := a.echoSelection
+	ui.OnCleanup(func() { a.echoSelection = nil })
+	ui.Text("导入只读取曲库。分析会在确认后把缺失的 BPM 和响度写回 ECHO。").Style(label)
 	sources := ui.NewSignalFunc([]echo.Source(nil), nil)
 	current := ui.NewSignal(a.echoStart)
 	rangeList := ui.NewSignalFunc([]echo.Scope(nil), nil)
@@ -51,7 +53,11 @@ func (a *App) echoPicker(panel ui.Element) {
 			c, e := echo.Open(src)
 			var choices []echo.Scope
 			if e == nil {
-				choices, e = c.Scopes(ctx)
+				if len(ids) > 0 {
+					choices = []echo.Scope{{Kind: "all", Name: "已选 " + count(len(ids)) + " 首 · 仅此库关联曲目"}}
+				} else {
+					choices, e = c.Scopes(ctx)
+				}
 				c.Close()
 			}
 			a.c.Post(func() {
@@ -113,11 +119,25 @@ func (a *App) echoPicker(panel ui.Element) {
 	})
 	ui.Show(func() bool { return errText.Get() != "" }, func() { ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger)) })
 	ui.Column().Style(s.Background(soft), s.Radius(10), s.Padding(14), s.Gap(7)).Children(func() {
-		ui.Text("仅读取索引，不复制音频文件").Style(subhead)
-		ui.Text("跳过远程、缺失、隐藏和 CUE 虚拟分轨。列表优先展示 ECHO 的索引，打开后以实际文件为准。保存时只改音频，由 ECHO 监听目录或增量扫描更新。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
+		ui.Text("分析本地音频，不改动文件").Style(subhead)
+		ui.Text("使用 FFmpeg 测量节拍、综合响度和真峰值。跳过远程、缺失、隐藏和 CUE 虚拟分轨。已完成的结果会保留，可随时停止。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
 	})
+	disabled := func() bool { return len(rangeList.Get()) == 0 || a.scanning.Get() || a.writing.Get() }
 	ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
 		action("", "取消", button, func() { a.openEcho.Set(false) })
+		action("audio-lines", "分析并回传…", gentle, func() {
+			for _, choice := range rangeList.Peek() {
+				if scopeID(choice) == selected.Peek() {
+					src := current.Peek()
+					a.openEcho.Set(false)
+					a.confirmAnalysis(src, choice, ids)
+					return
+				}
+			}
+		}).Disabled(disabled)
+		if len(ids) > 0 {
+			return
+		}
 		action("arrow-right", "导入到曲库", primary, func() {
 			for _, choice := range rangeList.Peek() {
 				if scopeID(choice) == selected.Peek() {
@@ -126,7 +146,7 @@ func (a *App) echoPicker(panel ui.Element) {
 					return
 				}
 			}
-		}).Disabled(func() bool { return len(rangeList.Get()) == 0 || a.scanning.Get() || a.writing.Get() })
+		}).Disabled(disabled)
 	})
 }
 func (a *App) importEcho(src echo.Source, scope echo.Scope) {
@@ -191,6 +211,12 @@ func (a *App) echoDetail(e *editor) {
 			if d.Warning != "" {
 				ui.Text(d.Warning).Style(s.FontSize(13), s.TextColor(danger))
 			}
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Text(first(d.Tags.First("BPM"), "—")+" BPM   ·   "+first(d.Loudness, "— LUFS")).Style(label, grow, figures)
+				action("audio-lines", "分析并回传…", gentle, func() {
+					a.confirmAnalysis(echo.Source{Name: d.Name, Path: d.Ref.Source}, echo.Scope{Name: filepath.Base(e.record.Path)}, []int64{e.record.ID})
+				}).Style(smallStyle).Disabled(d.Warning != "")
+			})
 			if d.Watch {
 				ui.Text("所在目录已开启 ECHO 监听").Style(caption, s.TextColor(green))
 			} else {

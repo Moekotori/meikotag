@@ -190,18 +190,18 @@ func (s *Store) scan(ctx context.Context, paths []string, ids []int64, report fu
 	go func() {
 		defer close(jobs)
 		for batch := range slices.Chunk(ids, 384) {
-			page, err := s.Page(ctx, batch)
+			page, err := s.recheckPage(ctx, batch)
 			if err != nil {
 				fatal <- err
 				return
 			}
 			for _, id := range batch {
-				track, ok := page[id]
+				item, ok := page[id]
 				if !ok {
 					continue
 				}
 				select {
-				case jobs <- candidate{path: track.Path, stamp: track.Stamp, listed: true}:
+				case jobs <- item:
 				case <-ctx.Done():
 					return
 				}

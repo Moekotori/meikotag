@@ -67,10 +67,6 @@ func (a *App) quickTools(e *editor) {
 				a.apply(e, media.Patch{Tags: v})
 			})
 		})
-		ui.Show(func() bool { return a.dirty.Has(e.record.ID) }, func() {
-			ui.Spacer()
-			action("folder-open", "打开所在位置", ghost, a.reveal).Style(smallStyle, s.TextColor(muted))
-		})
 	})
 }
 func (a *App) fileInfo(e *editor) {

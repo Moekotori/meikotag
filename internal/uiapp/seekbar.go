@@ -48,6 +48,16 @@ func (p *playback) seekbar(e *editor) {
 			p.seek(ms)
 		}
 	}).Style(grow, s.MinWidth(66), s.Height(30), s.Cursor(s.CursorPointer)).Label("试听进度")
+	// Switching between the library and timing desk can replace a captured
+	// slider before the old control's cleanup runs.
+	if p.dragMS.Peek() >= 0 {
+		p.dragMS.Set(-1)
+		if p.playing.Peek() {
+			p.tick()
+		} else {
+			p.display(p.ms.Peek())
+		}
+	}
 	p.slider = slider
 	// The native slider keeps pointer capture. Preview the thumb and time
 	// locally and seek once on release, even for a high-rate mouse.

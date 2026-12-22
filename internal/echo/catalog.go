@@ -131,6 +131,10 @@ func Discover() []Source {
 }
 
 func Open(src Source) (*Catalog, error) {
+	return openCatalog(src, "mode=ro&_query_only=1")
+}
+
+func openCatalog(src Source, options string) (*Catalog, error) {
 	if !filepath.IsAbs(src.Path) {
 		return nil, errors.New("请选择 ECHO 曲库文件")
 	}
@@ -139,7 +143,7 @@ func Open(src Source) (*Catalog, error) {
 		path = "/" + path
 	}
 	u := url.URL{Scheme: "file", Path: path}
-	db, err := sql.Open("sqlite3", u.String()+"?mode=ro&_query_only=1&_busy_timeout=1800&_cache_size=-2048")
+	db, err := sql.Open("sqlite3", u.String()+"?"+options+"&_busy_timeout=1800&_cache_size=-2048&_stmt_cache_size=20")
 	if err != nil {
 		return nil, err
 	}
@@ -251,9 +255,9 @@ func (c *Catalog) column(name, alt string) string {
 	}
 	return alt
 }
-func (c *Catalog) query(scope Scope) (string, []any, error) {
+func (c *Catalog) constraint(scope Scope) (string, []any, error) {
 	var args []any
-	constraint, sort := "1", "t.id"
+	constraint := "1"
 	switch scope.Kind {
 	case "", "all":
 	case "liked":
@@ -283,6 +287,14 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 	default:
 		return "", nil, errors.New("未知曲库筛选条件")
 	}
+	return constraint, args, nil
+}
+
+func (c *Catalog) query(scope Scope) (string, []any, error) {
+	constraint, args, err := c.constraint(scope)
+	if err != nil {
+		return "", nil, err
+	}
 	col := c.column
 	size, mtime, lyric, cover, remote := "t.size_bytes", "t.mtime_ms", "0", "0", "0"
 	if c.GPUI {
@@ -307,7 +319,7 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 	}
 	hidden := "(" + col("missing", "0") + " OR " + col("library_hidden", "0") + " OR " + col("cue_hidden", "0") + ")"
 	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(" + size + ",0)", "coalesce(" + mtime + ",0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, col("cue_file", "''") + "<>''", hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
-	return "SELECT " + strings.Join(fields, ",") + " FROM tracks t WHERE " + constraint + " ORDER BY " + sort, args, nil
+	return "SELECT " + strings.Join(fields, ",") + " FROM tracks t WHERE " + constraint + " ORDER BY t.id", args, nil
 }
 
 // Stream emits catalog metadata only. A negative modified stamp marks an
@@ -365,13 +377,21 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 }
 
 func (c *Catalog) Check(ctx context.Context, ref Ref) error {
+	return c.check(ctx, c.db, ref)
+}
+
+type queryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (c *Catalog) check(ctx context.Context, db queryer, ref Ref) error {
 	var path string
-	if err := c.db.QueryRowContext(ctx, "SELECT path FROM tracks WHERE id=?", ref.ID).Scan(&path); err != nil || path != ref.RawPath {
+	if err := db.QueryRowContext(ctx, "SELECT path FROM tracks WHERE id=?", ref.ID).Scan(&path); err != nil || path != ref.RawPath {
 		return errors.New("ECHO 曲目已移动或移除，请重新导入")
 	}
 	check := func(sql string, args ...any) error {
 		var found bool
-		if e := c.db.QueryRowContext(ctx, "SELECT EXISTS("+sql+")", args...).Scan(&found); e != nil {
+		if e := db.QueryRowContext(ctx, "SELECT EXISTS("+sql+")", args...).Scan(&found); e != nil {
 			return fmt.Errorf("无法核对 ECHO 写入队列 · %w", e)
 		}
 		if found {

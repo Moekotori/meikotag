@@ -49,10 +49,12 @@ func (a *App) saveAll() {
 }
 
 type job struct {
-	options                match.Options
-	renames                map[int64]library.RenamePlan
-	output                 string
-	exportArt, exportWords bool
+	skipInstrumental bool
+	options          match.Options
+	renames          []library.RenamePlan
+	output           string
+	exportArt        bool
+	exportFormat     string
 	batchPanel
 	source            string
 	threshold         int
@@ -75,6 +77,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	scope := ui.NewSignal(p.scope)
 	source := ui.NewSignal(webSource)
 	empty := ui.NewSignal(a.emptyOnly.Peek())
+	skipInst := ui.NewSignal(a.work.config.SkipInstrumental)
 	route := map[string]*ui.Signal[string]{match.OnlyTags: ui.NewSignal(""), match.OnlyLyrics: ui.NewSignal(""), match.OnlyCover: ui.NewSignal("")}
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
@@ -134,19 +137,14 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			}
 			ui.Text(info).Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
 		})
-		ui.Checkbox(empty, "只填入空字段")
-	} else {
-		ui.Text("未填写的字段保持原值。艺术家、流派支持中文分号「；」多值。").Style(caption)
-		for _, pair := range [][2]string{{"ARTIST", "ALBUMARTIST"}, {"ALBUM", "GENRE"}, {"DATE", "DISCNUMBER"}, {"COMPOSER", "LYRICIST"}, {"LABEL", "COPYRIGHT"}} {
-			ui.Row().Style(s.Gap(10)).Children(func() {
-				for _, k := range pair {
-					v := ui.NewSignal("")
-					fields[k] = v
-					ui.TextInput(v).Placeholder(fieldName(k)).Label("批量"+fieldName(k)).Style(fieldStyle, grow)
-				}
+		ui.Row().Style(s.Gap(24)).Children(func() {
+			ui.Checkbox(empty, "只填入空字段")
+			ui.Show(func() bool { return scope.Get() == match.All || scope.Get() == match.OnlyLyrics }, func() {
+				ui.Checkbox(skipInst, "跳过伴奏歌词").Tooltip("按曲名识别伴奏、Instrumental、Off Vocal 等版本，仍可补标签和封面")
 			})
-		}
-		ui.Checkbox(empty, "只填入空字段")
+		})
+	} else {
+		a.commonFields(p, panel, fields, empty)
 	}
 	ui.Box().Style(rule)
 	note := "会写入本地文件，保留上一版备份。"
@@ -169,6 +167,13 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			}
 			work := job{batchPanel: *p, threshold: a.threshold.Peek(), emptyOnly: empty.Peek(), backup: a.backup.Peek(), values: media.Tags{}, pending: map[int64]draft{}}
 			work.scope = scope.Peek()
+			if work.scope == match.All || work.scope == match.OnlyLyrics {
+				work.skipInstrumental = skipInst.Peek()
+				if a.work.config.SkipInstrumental != work.skipInstrumental {
+					a.work.config.SkipInstrumental = work.skipInstrumental
+					a.savePrefs()
+				}
+			}
 			work.options = a.onlineOptions()
 			selectedSource := func(k string) string {
 				if work.scope == match.All || work.scope == k {
@@ -207,7 +212,11 @@ func (a *App) runJob(work job) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.jobCancel = cancel
 	a.writing.Set(true)
-	a.status.Set("准备写入…")
+	if len(work.renames) > 0 {
+		a.status.Set("正在核对并重命名音频、外置歌词和播放列表…")
+	} else {
+		a.status.Set("准备写入…")
+	}
 	a.player.reset()
 	go func() {
 		defer cancel()
@@ -224,18 +233,38 @@ func (a *App) runJob(work job) {
 			}
 			return true
 		}
-		for _, id := range work.ids {
-			if ctx.Err() != nil {
-				break
-			}
-			t, err := a.db.Track(id)
+		var renameErr error
+		if len(work.renames) > 0 {
+			renameErr = a.db.RenameBatch(ctx, work.renames)
+		}
+		for i, id := range work.ids {
 			var result string
 			var wrote bool
-			if err == nil {
-				result, wrote, err = a.process(ctx, t, work)
-			}
-			if errors.Is(err, context.Canceled) {
-				break
+			var err error
+			if len(work.renames) > 0 {
+				// The transaction is already complete. Even a late cancel
+				// must not leave committed files out of history or the report.
+				p := work.renames[i]
+				err = renameErr
+				wrote = err == nil
+				if wrote {
+					result = fmt.Sprintf("%s · 外置歌词 %d 份 · 播放列表 %d 份", p.To, len(p.Lyrics), len(p.Playlists))
+					if p.Warning != "" {
+						result += " · " + p.Warning
+					}
+				}
+			} else {
+				if ctx.Err() != nil {
+					break
+				}
+				var t media.Summary
+				t, err = a.db.Track(id)
+				if err == nil {
+					result, wrote, err = a.process(ctx, t, work)
+				}
+				if errors.Is(err, context.Canceled) {
+					break
+				}
 			}
 			if wrote && work.output == "" {
 				saved = append(saved, id)
@@ -288,22 +317,12 @@ func (a *App) runJob(work job) {
 	}()
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
-	if j.renames != nil {
-		p, ok := j.renames[t.ID]
-		if !ok {
-			return "", false, errors.New("缺少重命名预览")
-		}
-		if err := a.db.Rename(ctx, p); err != nil {
-			return "", false, err
-		}
-		return p.To, true, nil
-	}
 	if j.output != "" {
 		r, err := media.Read(t.Path)
 		if err != nil {
 			return "", false, err
 		}
-		names, err := organize.Export(ctx, j.output, r, j.exportWords, j.exportArt)
+		names, err := organize.ExportAs(ctx, j.output, r, j.exportFormat, j.exportArt)
 		if len(names) == 0 && err == nil {
 			return "没有可导出的内嵌内容", false, nil
 		}
@@ -344,6 +363,26 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	return note, true, nil
 }
 func (a *App) batchPatch(ctx context.Context, r media.Record, j job) (media.Patch, string, error) {
+	if !j.drafts && j.skipInstrumental && match.Instrumental(r.DisplayTitle()) {
+		if j.scope == match.OnlyLyrics {
+			return media.Patch{}, "已跳过伴奏歌词", nil
+		}
+		if j.scope == match.All {
+			j.scope = match.TagsAndCover
+			j.options.Routes.Lyrics = ""
+			if j.source == echoSource {
+				j.scope = match.OnlyTags
+			}
+			j.skipInstrumental = false
+			patch, note, err := a.batchPatch(ctx, r, j)
+			for k := range patch.Tags {
+				if media.IsLyrics(k) {
+					delete(patch.Tags, k)
+				}
+			}
+			return patch, strings.TrimSpace(note + "  · 已跳过伴奏歌词"), err
+		}
+	}
 	var patch media.Patch
 	note := ""
 	var err error

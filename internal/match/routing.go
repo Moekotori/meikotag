@@ -25,6 +25,9 @@ func (v Routes) source(scope string) string {
 	return ""
 }
 func (v Routes) categories(scope string) []string {
+	if scope == TagsAndCover {
+		return []string{OnlyTags, OnlyCover}
+	}
 	if scope != All {
 		return []string{scope}
 	}

@@ -4,6 +4,7 @@ package lyrics
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/encoding/unicode"
+	"meikotag/internal/boundedfile"
 )
 
 const MaxBytes = 4 << 20
@@ -65,17 +67,12 @@ func Extension(kind string) string {
 type Document struct{ Text, Encoding string }
 
 func Open(path, charset string) (Document, error) {
-	f, e := os.Open(path)
-	if e != nil {
-		return Document{}, e
-	}
-	defer f.Close()
-	data, e := io.ReadAll(io.LimitReader(f, MaxBytes+1))
-	if e != nil {
-		return Document{}, e
-	}
-	if len(data) > MaxBytes {
+	data, e := boundedfile.Read(context.Background(), path, MaxBytes)
+	if errors.Is(e, boundedfile.ErrTooLarge) {
 		return Document{}, errors.New("歌词文件超过 4 MiB")
+	}
+	if e != nil {
+		return Document{}, e
 	}
 	if Supported(path) && !Writable(path) {
 		return importMIDI(data, charset)

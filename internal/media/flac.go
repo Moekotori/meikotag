@@ -96,7 +96,8 @@ func editComment(b []byte, p Patch) ([]byte, error) {
 // Items are independent splice ranges; large existing pictures never have to
 // be loaded a second time just to write a title.
 func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
-	w := &window{f: src}
+	w := borrowWindow(src)
+	defer w.release()
 	pos := int64(4)
 	var parts []splice
 	var seen, artDone bool
@@ -139,7 +140,9 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 				change = !bytes.Equal(b, data)
 			}
 		case 6:
-			if p.ChangeCover && artIndex == old.CoverIndex {
+			if p.Pictures != nil {
+				change = true
+			} else if p.ChangeCover && artIndex == old.CoverIndex {
 				change, artDone = true, true
 				if len(p.Cover) > 0 {
 					data, e = newPicture(p.Cover)
@@ -181,7 +184,15 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 		}
 		parts = append(parts, splice{pos, pos, block})
 	}
-	if p.ChangeCover && !artDone && len(p.Cover) > 0 {
+	if p.Pictures != nil {
+		for _, pic := range p.Pictures {
+			block, e := pic.flacBlock()
+			if e != nil {
+				return nil, e
+			}
+			parts = append(parts, splice{pos, pos, block})
+		}
+	} else if p.ChangeCover && !artDone && len(p.Cover) > 0 {
 		b, e := newPicture(p.Cover)
 		if e != nil {
 			return nil, e

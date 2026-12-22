@@ -32,7 +32,7 @@ func TestLyricPreviewTiming(t *testing.T) {
 
 func TestLyricPreviewWords(t *testing.T) {
 	for name, raw := range map[string]string{
-		"LRC":  "[offset:100]\n[00:01.10]<00:01.10>青<00:01.60>空<00:02.10>",
+		"LRC":  "[offset:100]\n[00:01.10]<00:01.10>青<00:01.60>空<00:02.10>\n[00:02.10]",
 		"YRC":  "[1000,1000](1000,500,0)青(1500,500,0)空",
 		"QRC":  "[1000,1000]青(1000,500)空(1500,500)",
 		"KRC":  "[1000,1000]<0,500,0>青<500,500,0>空",
@@ -46,13 +46,13 @@ func TestLyricPreviewWords(t *testing.T) {
 				t.Fatalf("missing words: %+v", p.lines)
 			}
 			l := p.lines[0]
-			for _, v := range [][2]int64{{999, -1}, {1000, 0}, {1499, 0}, {1500, 1}, {2000, -1}, {1100, 0}} {
-				if got := l.wordAt(p.at(v[0])); got != int(v[1]) {
-					t.Fatalf("at %d got %d, want %d: %+v", v[0], got, v[1], p)
+			for _, v := range []struct {
+				ms   int64
+				want string
+			}{{999, ""}, {1000, "青"}, {1499, "青"}, {1500, "青空"}, {2000, ""}, {1100, "青"}} {
+				if got := l.Text[:l.sungEnd(p.at(v.ms))]; got != v.want {
+					t.Fatalf("at %d got %q, want %q", v.ms, got, v.want)
 				}
-			}
-			if w := l.words[1]; l.Text[w.from:w.to] != "空" {
-				t.Fatalf("wrong text span: %+v", l)
 			}
 		})
 	}
@@ -62,7 +62,7 @@ func TestLyricPreviewSeparateWords(t *testing.T) {
 	const raw = "[1000,1000](1000,250,0)Go (1500,300,0)Go"
 	p := newLyricPreview(lyrics.PreviewCues("[00:01]Go Go", raw))
 	l := p.lines[0]
-	if len(l.words) != 2 || l.words[1].from != 3 || l.wordAt(p.at(1250)) != -1 || l.wordAt(p.at(1510)) != 1 || l.wordAt(p.at(1800)) != -1 {
+	if len(p.edges) != 3 || l.Text[:l.sungEnd(p.at(1250))] != "Go" || l.Text[:l.sungEnd(p.at(1800))] != "Go Go" || l.sungEnd(p.at(1300)) != 2 {
 		t.Fatalf("repeated word or gap: %+v", p)
 	}
 	if c := lyrics.PreviewCues("[00:01]Other", raw); len(c[0].Words) > 0 {

@@ -1,0 +1,203 @@
+// Package playlist changes only local file references in a supplied playlist.
+// The caller supplies the exact files to move and owns the filesystem commit.
+package playlist
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/url"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Lookup maps a cleaned absolute path (audio or lyric) to its new leaf name
+// and the associated library track. Zero means no change.
+type Lookup func(string) (leaf string, id int64)
+
+const MaxBytes = 16 << 20
+
+func Supported(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".m3u", ".m3u8", ".pls", ".xspf", ".wpl", ".zpl", ".asx":
+		return true
+	}
+	return false
+}
+
+type rewrite struct {
+	data   []byte
+	dir    string
+	lookup Lookup
+	counts map[int64]int
+	out    bytes.Buffer
+	pos    int
+}
+
+func (r *rewrite) replace(start, end int, value string) error {
+	if start < r.pos || end < start || end > len(r.data) || len(value)+r.out.Len()+start-r.pos > MaxBytes*2 {
+		return errors.New("歌单长度或字段位置异常")
+	}
+	r.out.Write(r.data[r.pos:start])
+	r.out.WriteString(value)
+	r.pos = end
+	return nil
+}
+
+// Rewrite preserves the original encoding, line endings and all bytes outside
+// path tokens. Only complete paths resolving to an explicit move are edited.
+func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byte, map[int64]int, error) {
+	if len(raw) > MaxBytes {
+		return nil, nil, errors.New("歌单超过 16 MiB")
+	}
+	data, codec, err := decode(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	r := rewrite{data: data, dir: filepath.Dir(path), lookup: lookup, counts: map[int64]int{}}
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case ".m3u", ".m3u8", ".pls":
+		err = r.lines(ctx, ext == ".pls")
+	case ".xspf", ".wpl", ".zpl", ".asx":
+		err = r.xml(ctx, ext)
+	default:
+		err = errors.New("无法识别的歌单格式")
+	}
+	if err != nil {
+		return nil, r.counts, err
+	}
+	if len(r.counts) == 0 {
+		return raw, nil, nil
+	}
+	r.out.Write(data[r.pos:])
+	result, err := codec.encode(r.out.Bytes())
+	if len(result) > MaxBytes {
+		return nil, r.counts, errors.New("改名后的歌单超过 16 MiB")
+	}
+	return result, r.counts, err
+}
+
+func (r *rewrite) lines(ctx context.Context, pls bool) error {
+	for i := 0; i < len(r.data); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := bytes.IndexAny(r.data[i:], "\r\n")
+		if end < 0 {
+			end = len(r.data) - i
+		}
+		start := i
+		end += i
+		i = end + 1
+		line := bytes.TrimSpace(r.data[start:end])
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if pls {
+			key, val, ok := bytes.Cut(line, []byte("="))
+			key = bytes.TrimSpace(key)
+			if !ok || len(key) < 5 || !bytes.EqualFold(key[:4], []byte("file")) || len(bytes.Trim(key[4:], "0123456789")) != 0 {
+				continue
+			}
+			line = bytes.TrimSpace(val)
+		}
+		if len(line) >= 2 && (line[0] == '"' || line[0] == '\'') && line[len(line)-1] == line[0] {
+			line = line[1 : len(line)-1]
+		}
+		if len(line) == 0 {
+			continue
+		}
+		value, found := r.reference(string(line), false)
+		if !found {
+			continue
+		}
+		at := start + bytes.Index(r.data[start:end], line)
+		if err := r.replace(at, at+len(line), value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Keep the user's directory spelling (relative segments, slash direction,
+// network shares and file URI authority). A template never changes directory.
+func (r *rewrite) reference(ref string, uri bool) (string, bool) {
+	if len(ref) == 0 || len(ref) > 131072 {
+		return "", false
+	}
+	slash := strings.ReplaceAll(ref, "\\", "/")
+	isFile := len(slash) >= 5 && strings.EqualFold(slash[:5], "file:")
+	if !isFile {
+		if i := strings.IndexByte(slash, ':'); i >= 0 && !(i == 1 && len(slash) > 2 && slash[2] == '/') {
+			return "", false
+		}
+	}
+	rawPath := slash
+	tail := ""
+	if isFile || uri {
+		if i := strings.IndexAny(rawPath, "?#"); i >= 0 {
+			rawPath, tail = rawPath[:i], ref[i:]
+		}
+	}
+	rawLeaf := rawPath[strings.LastIndexByte(rawPath, '/')+1:]
+	if rawLeaf == "" {
+		return "", false
+	}
+	prefix := ref[:len(rawPath)-len(rawLeaf)]
+	if isFile {
+		rawPath = rawPath[5:]
+		switch {
+		case strings.HasPrefix(rawPath, "///"):
+			rawPath = rawPath[2:]
+		case len(rawPath) >= 12 && strings.EqualFold(rawPath[:12], "//localhost/"):
+			rawPath = rawPath[11:]
+		case len(rawPath) > 4 && strings.HasPrefix(rawPath, "//") && rawPath[3] == ':':
+			rawPath = rawPath[2:]
+		}
+		if !strings.Contains(prefix, "/") && !strings.Contains(prefix, "\\") {
+			prefix = ref[:5]
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		escaped := isFile || uri || pass == 1
+		p := rawPath
+		if escaped {
+			leaf, err := url.PathUnescape(rawLeaf)
+			if err != nil || strings.ContainsAny(leaf, "/\\\x00") {
+				return "", false
+			}
+			p, err = url.PathUnescape(p)
+			if err != nil || strings.ContainsRune(p, 0) {
+				return "", false
+			}
+		}
+		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+			p = p[1:]
+		}
+		p = filepath.FromSlash(p)
+		if !filepath.IsAbs(p) {
+			if runtime.GOOS == "windows" && strings.HasPrefix(p, "\\") {
+				p = filepath.VolumeName(r.dir) + p
+			} else {
+				p = filepath.Join(r.dir, p)
+			}
+		}
+		leaf, id := r.lookup(filepath.Clean(p))
+		if id != 0 {
+			if escaped {
+				leaf = url.PathEscape(leaf)
+			}
+			if prefix == "" && strings.HasPrefix(leaf, "#") {
+				prefix = "./"
+			}
+			r.counts[id]++
+			return prefix + leaf + tail, true
+		}
+		if escaped || !strings.Contains(rawPath, "%") {
+			break
+		}
+	}
+	return "", false
+}

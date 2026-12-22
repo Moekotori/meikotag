@@ -19,14 +19,15 @@ import (
 )
 
 const (
-	NetEase     = "网易云音乐"
-	LRCLib      = "LRCLIB"
-	MusicBrainz = "MusicBrainz"
-	ITunes      = "iTunes"
-	All         = "all"
-	OnlyLyrics  = "lyrics"
-	OnlyTags    = "tags"
-	OnlyCover   = "cover"
+	NetEase      = "网易云音乐"
+	LRCLib       = "LRCLIB"
+	MusicBrainz  = "MusicBrainz"
+	ITunes       = "iTunes"
+	All          = "all"
+	OnlyLyrics   = "lyrics"
+	OnlyTags     = "tags"
+	OnlyCover    = "cover"
+	TagsAndCover = "tags-cover"
 )
 
 type Client struct {

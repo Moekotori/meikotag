@@ -35,17 +35,12 @@ func (l *layout) mp3() error {
 	}
 	return nil
 }
-func fullMP3(r *Record) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func fullMP3(f *os.File, r *Record) error {
 	r.Tags = make(Tags)
 	r.HasCover = false
 	r.HasLyrics = false
 	l := layout{src: f, r: r, full: true}
-	if err = l.mp3(); err != nil {
+	if err := l.mp3(); err != nil {
 		return err
 	}
 	r.nativeMP3 = true

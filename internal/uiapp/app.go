@@ -32,17 +32,18 @@ type draft struct {
 	hasLyrics, lyricsKnown bool
 }
 type editor struct {
-	external organize.Artwork
-	record   media.Record
-	patch    media.Patch
-	cover    *ui.Signal[*ui.Bitmap]
-	version  *ui.Signal[int]
-	fields   *ui.Signal[int]
-	sidecars *ui.Signal[[]string]
-	receipt  media.Receipt
-	stale    bool
-	lyricKey *ui.Signal[string]
-	echo     []echo.Detail
+	external   organize.Artwork
+	record     media.Record
+	patch      media.Patch
+	cover      *ui.Signal[*ui.Bitmap]
+	version    *ui.Signal[int]
+	fields     *ui.Signal[int]
+	sidecars   *ui.Signal[[]string]
+	sidecarCtx context.Context
+	receipt    media.Receipt
+	stale      bool
+	lyricKey   *ui.Signal[string]
+	echo       []echo.Detail
 }
 
 func (e *editor) values(k string) []string {
@@ -98,6 +99,7 @@ type question struct {
 	run                    func()
 }
 type App struct {
+	work *tagWorkbench
 	qq, amll, smart *ui.Signal[bool]
 	cell            *ui.Signal[cellTarget]
 	plan            *ui.Signal[*reviewPlan]
@@ -141,6 +143,7 @@ type App struct {
 	selectAll                                            *ui.Signal[bool]
 	multi                                                *ui.Signal[bool]
 	echoStart                                            echo.Source
+	echoSelection                                        []int64
 	selectedAnchor                                       int
 	backup, auto, emptyOnly, pinyin                      *ui.Signal[bool]
 	threshold                                            *ui.Signal[int]
@@ -179,6 +182,7 @@ func New(db *library.Store, args []string) *App {
 		threshold:    ui.NewSignal(threshold), settings: b(false), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
 		popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
 	}
+	a.work = newWorkbench(db.Preference(viewSettingsKey))
 	a.plan = ui.NewSignal[*reviewPlan](nil)
 	a.organizer = ui.NewSignal[*organizer](nil)
 	a.cell = ui.NewSignal(cellTarget{})
@@ -247,6 +251,12 @@ func (a *App) connect() {
 	a.player = newPlayback(a)
 	a.thumbs = newArtCache(a)
 	ui.Watch(a.active.Get, func(id, _ int64) { a.load(id) })
+	ui.Watch(func() *editor {
+		if tab := a.tab.Get(); tab == "lyrics" || tab == "preview" || a.studio.Get() != nil {
+			return a.current.Get()
+		}
+		return nil
+	}, func(e, _ *editor) { a.findSidecars(e) })
 	ui.Watch(func() library.Query {
 		return library.Query{Text: a.search.Get(), Filter: a.filter.Get(), Sort: a.sort.Get(), Desc: a.desc.Get()}
 	}, func(q, previous library.Query) {
@@ -285,9 +295,13 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	}
 	a.querySeq++
 	seq := a.querySeq
+	selected := a.active.Peek()
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.queryCancel = cancel
 	q := library.Query{Text: a.search.Peek(), Filter: a.filter.Peek(), Sort: a.sort.Peek(), Desc: a.desc.Peek()}
+	scope:=a.work.scope.Peek()
+	var sortedSource fieldSource
+	if strings.HasPrefix(q.Sort,"field/"){sortedSource=a.fieldSource()}
 	var dirty []int64
 	if q.Filter == "dirty" {
 		dirty = a.dirty.PeekKeys()
@@ -302,16 +316,31 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 		}
 		result, err := a.db.QueryWithDrafts(ctx, q, dirty)
+		if err==nil&&scope!=nil{result.IDs,err=result.IDs.Restrict(ctx,scope.ids)}
+		if err==nil&&sortedSource.db!=nil{
+			result.IDs,err=sortedSource.orderByField(ctx,result.IDs,strings.TrimPrefix(q.Sort,"field/"),q.Desc)
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		row := -1
+		row, selectedRow := -1, -1
 		if target != 0 {
 			row = result.IDs.Index(target)
 		}
-		var firstPage map[int64]media.Summary
+		if row < 0 && selected != 0 {
+			selectedRow = result.IDs.Index(selected)
+		}
+		// Preload the page we will reveal. A file drop or a sort can
+		// land far from the beginning of the result.
+		start := 0
+		if row >= 0 {
+			start = row / pageSize * pageSize
+		} else if reset && selectedRow >= 0 {
+			start = selectedRow / pageSize * pageSize
+		}
+		var initialPage map[int64]media.Summary
 		if result.IDs.Len() > 0 && err == nil && ctx.Err() == nil {
-			firstPage, err = a.db.Page(ctx, result.IDs.Copy(0, min(pageSize, result.IDs.Len())))
+			initialPage, err = a.db.Page(ctx, result.IDs.Copy(start, min(start+pageSize, result.IDs.Len())))
 		}
 		if ctx.Err() != nil {
 			return
@@ -332,8 +361,8 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				p.release()
 			}
 			a.pages = make(map[int64]*page)
-			if len(firstPage) > 0 {
-				a.pages[result.IDs.At(0)] = &page{data: ui.NewSignalFunc(firstPage, nil), last: time.Now()}
+			if len(initialPage) > 0 {
+				a.pages[result.IDs.At(start)] = &page{data: ui.NewSignalFunc(initialPage, nil), last: time.Now()}
 			}
 			if result.IDs.Len() != a.ids.Peek().Len() {
 				// Do not expand "select all" to newly scanned tracks, or
@@ -344,6 +373,12 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				a.selectedAnchor = -1
 			}
 			a.ids.Set(result.IDs)
+			if scope!=nil&&a.work.selectScope==scope{
+				a.work.selectScope=nil
+				a.clearChecks()
+				a.multi.Set(true)
+				a.selectAll.Set(result.IDs.Len()>0)
+			}
 			a.epoch.Update(inc)
 			a.snapshots.Set(result.HasSnapshots)
 			a.counts.Set(result.Counts)
@@ -362,9 +397,12 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				})
 				return
 			}
+			if old != selected {
+				selectedRow = result.IDs.Index(old)
+			}
 			if result.IDs.Len() == 0 {
 				a.active.Set(0)
-			} else if old == 0 || result.IDs.Index(old) < 0 {
+			} else if old == 0 || selectedRow < 0 {
 				a.active.Set(result.IDs.At(0))
 			}
 			if reset || a.focusResults {
@@ -516,11 +554,8 @@ func (a *App) load(id int64) {
 			}
 			d.patch.Tags = d.patch.Tags.Copy()
 			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && d.stamp != r.Stamp}
-			key := "LYRICS"
-			if keys := e.allTags().LyricsKeys(); len(keys) > 0 && !slices.Contains(keys, key) {
-				key = keys[0]
-			}
-			e.lyricKey = ui.NewSignal(key)
+			e.sidecarCtx = ctx
+			e.lyricKey = ui.NewSignal(e.initialLyricKey())
 			e.echo = details
 			if edited && !d.lyricsKnown {
 				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
@@ -549,29 +584,22 @@ func (a *App) load(id int64) {
 					}
 				}
 			}
+			if r.HasCover {
+				return
+			}
 			go func() {
 				select {
 				case <-ctx.Done():
 					return
 				case <-time.After(160 * time.Millisecond):
 				}
-				files := lyrics.FindSidecars(ctx, r.Path)
-				if !r.HasCover && ctx.Err() == nil {
-					if pic, err := organize.FolderCover(ctx, r.Path); err == nil {
-						a.c.Post(func() {
-							if a.current.Peek() == e && ctx.Err() == nil {
-								e.external = pic
-								if !e.patch.ChangeCover {
-									a.thumbs.showActive(e)
-								}
-							}
-						})
-					}
-				}
-				if len(files) > 0 && ctx.Err() == nil {
+				if pic, err := organize.FolderCover(ctx, r.Path); err == nil && ctx.Err() == nil {
 					a.c.Post(func() {
-						if a.current.Peek() == e {
-							e.sidecars.Set(files)
+						if a.current.Peek() == e && ctx.Err() == nil {
+							e.external = pic
+							if !e.patch.ChangeCover {
+								a.thumbs.showActive(e)
+							}
 						}
 					})
 				}

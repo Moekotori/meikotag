@@ -90,30 +90,5 @@ func JPEG(data []byte, sw, sh, side int) *image.RGBA {
 	if orientation == 0 {
 		return nil
 	}
-	if orientation == 1 {
-		return dst
-	}
-	ow, oh := w, h
-	if orientation >= 5 {
-		ow, oh = h, w
-	}
-	upright := image.NewRGBA(image.Rect(0, 0, ow, oh))
-	for y := range h {
-		for x := range w {
-			tx, ty := x, y
-			if orientation >= 5 {
-				tx, ty = y, x
-			}
-			switch orientation {
-			case 2, 3, 6, 7:
-				tx = ow - 1 - tx
-			}
-			switch orientation {
-			case 3, 4, 7, 8:
-				ty = oh - 1 - ty
-			}
-			upright.SetRGBA(tx, ty, dst.RGBAAt(x, y))
-		}
-	}
-	return upright
+	return upright(dst, orientation)
 }

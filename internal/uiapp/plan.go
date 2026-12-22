@@ -8,7 +8,6 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -30,10 +29,14 @@ const (
 )
 
 type planOptions struct {
+	rules *organize.Program
+	backTo *sheetRequest
+	artwork *artworkJob
 	mode                  string
 	ids                   []int64
 	pending               changeset
 	text                  string
+	playlistDir           string
 	tracks                []organize.Track
 	cover                 []byte
 	pattern               *organize.Template
@@ -42,6 +45,8 @@ type planOptions struct {
 	batch                 *job
 }
 type planFile struct {
+	caution string
+	coverInfo string
 	original media.Record
 	before   draft
 	// proposal is retained separately so a skipped field can be re-enabled.
@@ -80,6 +85,7 @@ func (r *planFile) patch() media.Patch {
 		if k == coverChange {
 			p.ChangeCover = false
 			p.Cover = nil
+			p.Pictures=nil
 		} else {
 			delete(p.Tags, k)
 		}
@@ -151,8 +157,9 @@ func (a *App) preparePlan(o planOptions) {
 			a.writing.Set(false)
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
-					if o.mode == pasteMode {
-						a.organizer.Set(&organizer{mode: o.mode, ids: o.ids, text: o.text, empty: o.empty})
+					if o.backTo!=nil{a.work.dialog.Set(o.backTo)}
+					if o.mode == pasteMode || o.mode == renameMode {
+						a.organizer.Set(&organizer{mode: o.mode, ids: o.ids, text: o.text, empty: o.empty, playlistDir: o.playlistDir})
 					}
 					a.notice(err)
 				}
@@ -184,7 +191,8 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 	files := make([]media.Record, len(o.ids))
 	art := make(map[string]organize.Artwork)
 	artErrors := make(map[string]error)
-	dests := map[string]int{}
+	var requests []library.RenameRequest
+	var renameRows []int
 	last := time.Time{}
 	budget := 128 << 20
 	for i, id := range o.ids {
@@ -232,6 +240,7 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
 		}
 		row.original = r
+		if len(r.Cover)>0{row.coverInfo=coverDescription(r.Cover,r.HasCover)}
 		row.original.Cover = nil
 		// A shared album image may already be the embedded cover. Reuse the
 		// proposed bytes for comparisons without retaining one copy per file.
@@ -244,6 +253,16 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			local = r
 		}
 		switch o.mode {
+		case actionsMode:
+			row.proposal,row.note,e=o.rules.Apply(local.Summary,local.Tags)
+			for k,vs:=range row.proposal.Tags{
+				if len(vs)==0{row.caution="将清除标签，请核对后勾选"}
+				budget-=len(k)
+				for _,v:=range vs{budget-=len(v)}
+			}
+		case artworkMode:
+			if !row.before.patch.ChangeCover{local.Cover=r.Cover}
+			row.proposal,row.note,e=o.artwork.propose(ctx,local,&budget)
 		case renameMode:
 			if !row.before.patch.Empty() {
 				row.problem = "请先保存或撤销此曲草稿"
@@ -252,18 +271,9 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			var to string
 			to, e = o.pattern.Filename(r)
 			if e == nil {
-				row.rename, e = a.db.PlanRename(ctx, t, to)
+				requests = append(requests, library.RenameRequest{Track: t, To: to})
+				renameRows = append(renameRows, i)
 				row.note = filepath.Base(to)
-				if e == nil {
-					key := strings.ToLower(to)
-					if j, exists := dests[key]; exists {
-						p.rows[j].problem = "多个文件将使用相同名称"
-						p.rows[j].selected = false
-						row.problem = p.rows[j].problem
-					} else {
-						dests[key] = i
-					}
-				}
 			}
 		case "专辑封面":
 			if !row.before.patch.ChangeCover {
@@ -329,7 +339,31 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 		if e != nil {
 			row.problem = e.Error()
 		}
-		row.selected = row.ready()
+		row.selected = row.ready()&&row.caution==""
+	}
+	if o.rules!=nil{
+		for i,warning:=range o.rules.CreditWarnings(files){
+			row:=&p.rows[i]
+			if warning!=""&&len(row.proposal.Tags["ALBUMARTIST"])>0{
+				row.caution=warning
+				row.selected=false
+			}
+		}
+	}
+	if len(requests) > 0 {
+		a.c.Post(func() { a.status.Set("正在核对外置歌词和播放列表…") })
+		planned, err := a.db.PlanRenames(ctx, requests, o.playlistDir)
+		if err != nil {
+			return nil, err
+		}
+		for j, entry := range planned {
+			row := &p.rows[renameRows[j]]
+			row.rename = entry
+			if entry.Err != nil {
+				row.problem = entry.Err.Error()
+			}
+			row.selected = row.ready() && entry.Warning == ""
+		}
 	}
 	if len(o.tracks) > 0 {
 		p.links = organize.Pair(files, o.tracks)
@@ -355,7 +389,7 @@ func (a *App) acceptPlan(p *reviewPlan) {
 	if a.plan.Peek() != p || !a.canWrite() {
 		return
 	}
-	work := job{backup: a.backup.Peek(), pending: changeset{}, renames: map[int64]library.RenamePlan{}}
+	work := job{backup: a.backup.Peek(), pending: changeset{}}
 	next := changeset{}
 	for i := range p.rows {
 		row := &p.rows[i]
@@ -370,7 +404,7 @@ func (a *App) acceptPlan(p *reviewPlan) {
 		work.ids = append(work.ids, r.ID)
 		switch p.opt.mode {
 		case renameMode:
-			work.renames[r.ID] = row.rename
+			work.renames = append(work.renames, row.rename)
 		case saveMode:
 			work.pending[r.ID] = row.before
 		default:
@@ -391,7 +425,6 @@ func (a *App) acceptPlan(p *reviewPlan) {
 	case renameMode:
 		a.runJob(work)
 	case saveMode:
-		work.renames = nil
 		work.drafts = true
 		a.runJob(work)
 	default:

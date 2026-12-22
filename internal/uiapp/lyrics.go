@@ -15,6 +15,46 @@ import (
 	"meikotag/internal/media"
 )
 
+// Prefer the main lane, otherwise use the first remaining key in the
+// merged view without copying all tag values or sorting a list of lanes.
+func (e *editor) initialLyricKey() string {
+	if len(e.values("LYRICS")) > 0 {
+		return "LYRICS"
+	}
+	var first string
+	for _, tags := range [...]media.Tags{e.record.Tags, e.patch.Tags} {
+		for k := range tags {
+			if (first == "" || k < first) && media.IsLyrics(k) && len(e.values(k)) != 0 {
+				first = k
+			}
+		}
+	}
+	if first == "" {
+		return "LYRICS"
+	}
+	return first
+}
+
+// Defer directory I/O until a lyrics surface needs it. All three surfaces
+// share one result per editor and selecting a different track cancels it.
+func (a *App) findSidecars(e *editor) {
+	if e == nil || e.sidecarCtx == nil {
+		return
+	}
+	ctx := e.sidecarCtx
+	e.sidecarCtx = nil
+	go func() {
+		files := lyrics.FindSidecars(ctx, e.record.Path)
+		if len(files) != 0 && ctx.Err() == nil {
+			a.c.Post(func() {
+				if ctx.Err() == nil && a.current.Peek() == e {
+					e.sidecars.Set(files)
+				}
+			})
+		}
+	}()
+}
+
 func (a *App) importLyrics(e *editor, path, charset string) {
 	if path == "" {
 		return

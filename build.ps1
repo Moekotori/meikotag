@@ -33,7 +33,7 @@ try {
             $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'README.md'))
             $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
             [IO.File]::WriteAllText($guide,$text,[Text.UTF8Encoding]::new($false))
-            Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,PERFORMANCE.md,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
+            Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,PERFORMANCE.md,LICENSE,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
         }
         Get-Item -LiteralPath build/MeikoTag.exe | Select-Object FullName,Length,LastWriteTime
     }

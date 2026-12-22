@@ -37,7 +37,8 @@ func (w *window) ReadAt(dst []byte, off int64) (int, error) {
 
 func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 	var pic pictureFrame
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	h, e := readAt(w, off, 10)
 	if e != nil || string(h[:3]) != "ID3" || h[3] < 3 || h[3] > 4 || h[5] != 0 {
 		return errLayout
@@ -109,19 +110,14 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 	}
 	return pic.readAPIC(w, r)
 }
-func quickMP3(r *Record) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func quickMP3(f *os.File, r *Record) error {
 	start, end := int64(0), r.Size
 	header, e := readAt(f, 0, 10)
 	if e != nil {
 		return e
 	}
 	if string(header[:3]) == "ID3" {
-		if err = scanID3(f, 0, r.Size, r, false); err != nil {
+		if err := scanID3(f, 0, r.Size, r, false); err != nil {
 			return err
 		}
 		start = 10 + syncSize(header[6:])
@@ -236,17 +232,13 @@ func quickMP3(r *Record) error {
 	return errLayout
 }
 
-func readFLAC(r *Record, full bool) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return flacBlocks(f, r, full, false)
-}
 func flacBlocks(f io.ReaderAt, r *Record, full, artOnly bool) error {
+	return flacBlockData(f, r, full, artOnly, false)
+}
+func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error {
 	var pic pictureFrame
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	h, e := readAt(w, 0, 4)
 	if e != nil || string(h) != "fLaC" {
 		return errLayout
@@ -296,7 +288,7 @@ func flacBlocks(f io.ReaderAt, r *Record, full, artOnly bool) error {
 				return e
 			}
 		case 6:
-			if (artOnly || full) && !pic.front {
+			if !textOnly && (artOnly || full) && !pic.front {
 				if size < 4 {
 					return errLayout
 				}

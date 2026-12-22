@@ -74,6 +74,9 @@ func (a *App) displayedTrack() *ui.Signal[*editor] {
 }
 
 func (a *App) libraryKeys() {
+	ui.Shortcut(ui.Cmd|ui.Shift,ui.KeyF,func(){a.openSheet(filtersMode)})
+	ui.Shortcut(ui.Cmd,ui.KeyH,func(){a.openSheet(actionsMode)})
+	ui.Shortcut(ui.Cmd|ui.Shift,ui.KeyC,func(){a.openSheet(columnsMode)})
 	ui.Shortcut(ui.Cmd, ui.KeyI, func() { a.organize(pasteMode) })
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyM, func() { a.organize(albumMode) })
 	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { a.draftHistory(false) })
@@ -153,6 +156,7 @@ func (a *App) header() {
 	})
 }
 func (a *App) openEchoFrom(src echo.Source) {
+	a.echoSelection = nil
 	a.echoStart = src
 	a.openEcho.Set(true)
 }
@@ -265,7 +269,7 @@ func (a *App) navigation() {
 			if i == 2 {
 				separate()
 			}
-			nav(item, true, func() { a.filter.Set(item.id) })
+			nav(item, true, func() { a.clearScope();a.filter.Set(item.id) })
 		}
 		separate()
 		nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })

@@ -9,6 +9,7 @@ import (
 	"weak"
 
 	"github.com/egoist/mygo/ui"
+	"meikotag/internal/library"
 	"meikotag/internal/media"
 )
 
@@ -76,6 +77,48 @@ func (a *App) pageFor(id int64, index int) *page {
 	return result
 }
 
+// A single save in an unfiltered list usually changes neither membership
+// nor ordering. Only reuse the page when both can be established locally.
+func (a *App) updateSavedRow(next media.Summary, counts library.Counts, snapshots bool) bool {
+	if a.querying.Peek() || a.filter.Peek() != "all" || a.search.Peek() != "" || counts.All != a.ids.Peek().Len() {
+		return false
+	}
+	for _, pg := range a.pages {
+		rows := pg.data.Peek()
+		old, ok := rows[next.ID]
+		if !ok {
+			continue
+		}
+		if old.Path != next.Path || !sameSortValue(a.sort.Peek(), old, next) {
+			return false
+		}
+		rows[next.ID] = next
+		pg.data.Set(rows)
+		a.counts.Set(counts)
+		a.snapshots.Set(snapshots)
+		return true
+	}
+	return false
+}
+
+func sameSortValue(key string, old, next media.Summary) bool {
+	switch key {
+	case "":
+		return true
+	case "title":
+		return old.Title == next.Title && old.LibraryTitle == next.LibraryTitle
+	case "artist":
+		return old.Artist == next.Artist
+	case "album":
+		return old.Album == next.Album
+	case "format":
+		return old.Format == next.Format
+	case "duration":
+		return old.Millis == next.Millis
+	}
+	return false
+}
+
 // A removed row's SQLite id can be reused by a different file.
 type artKey struct {
 	path  string
@@ -96,7 +139,9 @@ type artCache struct {
 	a            *App
 	live         map[artKey]cachedThumbnail
 	fifo         []artKey
-	slots        chan struct{}
+	pending      []*thumbnailRequest
+	waiting      bool
+	running      int
 	activeSlot   chan struct{}
 	activeCancel context.CancelFunc
 	small        albumImages
@@ -145,7 +190,7 @@ func (m *albumImages) decode(ctx context.Context, data []byte, side, limit int) 
 }
 
 func newArtCache(a *App) *artCache {
-	return &artCache{a: a, live: map[artKey]cachedThumbnail{}, slots: make(chan struct{}, 2), activeSlot: make(chan struct{}, 1)}
+	return &artCache{a: a, live: map[artKey]cachedThumbnail{}, activeSlot: make(chan struct{}, 1)}
 }
 
 func (c *artCache) cancelActive() {
@@ -248,40 +293,7 @@ func (c *artCache) inactiveThumbnail(t media.Summary, k artKey, size float32) {
 		return
 	}
 	sig := ui.NewSignal[*ui.Bitmap](nil)
-	ctx, cancel := context.WithCancel(c.a.ctx)
-	ui.OnCleanup(cancel)
-	go func() {
-		// Don't start a costly decode for rows that only flash by.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(50 * time.Millisecond):
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case c.slots <- struct{}{}:
-		}
-		defer func() { <-c.slots }()
-		if ctx.Err() != nil {
-			return
-		}
-		art, err := media.ReadCover(t.Path)
-		if ctx.Err() != nil || err != nil {
-			return
-		}
-		b := c.small.decode(ctx, art, thumbEdge, thumbEntries)
-		if ctx.Err() != nil {
-			return
-		}
-		c.a.c.Post(func() {
-			if ctx.Err() != nil {
-				return
-			}
-			c.remember(k, b)
-			sig.Set(b)
-		})
-	}()
+	ui.OnCleanup(c.enqueue(k, sig))
 	ui.DynamicOn(sig.Get, func(b *ui.Bitmap) {
 		view := albumImage(b, size, 4)
 		if b != nil {

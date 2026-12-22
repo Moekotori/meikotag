@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,17 @@ func TestOrganizeRenameThenRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stem := strings.TrimSuffix(file, filepath.Ext(file))
+	line := "[00:01]夜航"
+	playlist := filepath.Join(filepath.Dir(file), "夜间歌单.m3u8")
+	if err := os.WriteFile(playlist, []byte("#EXTM3U\r\n"+filepath.Base(file)+"\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".lrc", ".zh-Hans.lrc", ".wav.word.ttml"} {
+		if err := os.WriteFile(stem+suffix, []byte(line), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	a, tt := newTestView(t, file)
 	eventually(t, tt, func() bool { return !a.scanning.Peek() && !a.querying.Peek() && a.current.Peek() != nil })
 	id := a.current.Peek().record.ID
@@ -187,6 +199,24 @@ func TestOrganizeRenameThenRestore(t *testing.T) {
 	if row := a.plan.Peek().rows[0]; row.rename.To != dest || !row.selected {
 		t.Fatal(row.rename.To, row.problem)
 	}
+	if !tt.HasText("夜间歌单.m3u8") || !tt.HasText("→  03 - 夜航.zh-Hans.lrc") {
+		t.Fatal("missing rename preview", tt.Texts())
+	}
+	if output := os.Getenv("MEIKOTAG_LINKED_PREVIEW"); output != "" {
+		tt.Resize(1600, 900)
+		tt.SetScale(1.6)
+		tt.Advance(time.Second)
+		f, e := os.Create(output)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = png.Encode(f, tt.Image()); e != nil {
+			t.Fatal(e)
+		}
+		if e = f.Close(); e != nil {
+			t.Fatal(e)
+		}
+	}
 	if err := tt.Click("确认重命名"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
@@ -194,6 +224,17 @@ func TestOrganizeRenameThenRestore(t *testing.T) {
 	e := a.current.Peek()
 	if a.report.Peek().Written != 1 || e.record.ID != id || e.record.Path != dest || e.receipt.Path != dest {
 		t.Fatal(a.report.Peek(), e.record.Path, e.receipt)
+	}
+	if got, err := os.ReadFile(playlist); err != nil || string(got) != "#EXTM3U\r\n03 - 夜航.wav\r\n" {
+		t.Fatal(string(got), err)
+	}
+	for _, suffix := range []string{".lrc", ".zh-Hans.lrc", ".wav.word.ttml"} {
+		if got, err := os.ReadFile(strings.TrimSuffix(dest, ".wav") + suffix); err != nil || string(got) != line {
+			t.Fatal(suffix, err)
+		}
+	}
+	if issues := tt.Untracked(); len(issues) > 0 {
+		t.Errorf("untracked: %.400s", issues)
 	}
 	a.c.Post(func() {
 		a.report.Set(nil)

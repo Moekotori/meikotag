@@ -209,11 +209,21 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 						key = "$PIC"
 					}
 				}
+			case id == "UFID" && bytes.HasPrefix(b, []byte(mbOwner)):
+				// A UFID owned by another application is opaque, even if its
+				// identifier happens to be a valid recording UUID.
+				key = "MUSICBRAINZ_TRACKID"
+				value := bytes.TrimRight(b[len(mbOwner):], "\x00")
+				if !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0 {
+					t.unsafe = true
+				} else {
+					r.Tags.addID3Values(key, string(value))
+				}
 			case id == "TXXX":
 				desc, rest := splitText(enc, b[1:])
-				key = strings.ToUpper(desc)
+				key = id3CustomKey(desc)
 				if key != "" {
-					r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, rest), "\x00")...)
+					r.Tags.addID3Values(key, strings.Split(decodeText(enc, rest), "\x00")...)
 				}
 			case strings.HasPrefix(id, "T") && key != "":
 				r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, b[1:]), "\x00")...)
@@ -276,6 +286,9 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 	// first (default) lyric and its language do not switch on a round trip.
 	replaced := make(map[string]bool)
 	for _, f := range t.frames {
+		if p.Pictures != nil && string(f.raw[:4]) == "APIC" {
+			continue
+		}
 		vs, change := p.Tags[f.key]
 		if !change {
 			if !p.ChangeCover || f.key != "$PIC" {
@@ -314,6 +327,13 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 		if replaced[key] || len(vs) == 0 {
 			continue
 		}
+		if key == "MUSICBRAINZ_TRACKID" {
+			if err := validateRecordingID(vs[0]); err != nil {
+				return nil, err
+			}
+			push("UFID", append([]byte(mbOwner), vs[0]...))
+			continue
+		}
 		id := "TXXX"
 		for frame, field := range id3Keys {
 			if field == key && frame != "TYER" {
@@ -346,12 +366,20 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 		}
 		b := []byte{enc}
 		if id == "TXXX" {
-			b = append(b, encodeText(enc, key, true)...)
+			b = append(b, encodeText(enc, id3CustomName(key), true)...)
 		}
 		b = append(b, encodeText(enc, strings.Join(vs, "\x00"), false)...)
 		push(id, b)
 	}
-	if p.ChangeCover && len(p.Cover) > 0 {
+	if p.Pictures != nil {
+		for _, pic := range p.Pictures {
+			frame, err := pic.apic(t.version, enc)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, frame...)
+		}
+	} else if p.ChangeCover && len(p.Cover) > 0 {
 		mime, err := CheckCover(p.Cover)
 		if err != nil {
 			return nil, err

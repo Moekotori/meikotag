@@ -104,7 +104,7 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 	if scope != OnlyLyrics {
 		providers[MusicBrainz] = c.brainz
 	}
-	if scope == All || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
+	if scope == All || scope == TagsAndCover || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
 		providers[ITunes] = c.itunes
 	}
 	if opt.QQ || opt.Routes.Tags == QQ || opt.Routes.Lyrics == QQ || opt.Routes.Cover == QQ {

@@ -152,6 +152,11 @@ func (a *App) trackHero(e *editor) {
 	if e.stale {
 		ui.Text("文件已在外部更改，请先重新读取。").Style(caption, s.TextColor(danger), s.Padding(0, 20))
 	}
+	if e.record.Tags.HasIDConflict() {
+		ui.Show(func() bool { e.fields.Get(); return e.allTags().HasIDConflict() }, func() {
+			action("circle-alert", "MusicBrainz 标识冲突 · 前往扩展页选择正确的 ID", ghost, func() { a.tab.Set("extra") }).Style(smallStyle, s.TextColor(amber), s.Padding(0, 20))
+		})
+	}
 }
 
 // The same record as on the opening screen slides a little way out of
@@ -212,40 +217,35 @@ func (a *App) tabs(e *editor) {
 }
 func (a *App) editorActions(e *editor) {
 	dirty := func() bool { return a.dirty.Has(e.record.ID) }
+	clean := func() bool { return !dirty() }
 	review := ui.NewSignal(false)
+	changes := ui.NewMemo(func() int {
+		e.fields.Get()
+		n := len(e.patch.Tags)
+		if e.patch.ChangeCover {
+			n++
+		}
+		return n
+	})
+	// Typing and erasing the first edit toggles this bar often. Keep
+	// its small controls mounted, out of layout and focus when hidden.
 	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel, soft), a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8)).Children(func() {
-		ui.Show(dirty, func() {
-			ui.Column().Style(s.Gap(1)).Children(func() {
-				ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(func() { review.Set(true) }).Children(func() {
-					dot(amber, 6)
-					ui.Text(func() string {
-						e.fields.Get()
-						n := len(e.patch.Tags)
-						if e.patch.ChangeCover {
-							n++
-						}
-						return fmt.Sprintf("已修改 %d 项", n)
-					}).Style(figures)
-					icon("chevron-right", 15)
-				})
-				ui.Show(func() bool { return !a.backup.Get() }, func() {
-					ui.Text("备份已关闭").Style(caption, s.TextColor(amber), s.Padding(0, 6))
-				})
-			})
-		}, func() {
-			ui.Button("").Label("打开所在位置").Tooltip(e.record.Path+"\n在文件夹中显示").OnClick(a.reveal).
-				Style(ghost, grow, s.Height(34), s.Padding(0, 5), s.Gap(7), s.Justify(s.Start), s.TextColor(muted), appear).Children(func() {
-				icon("folder-open", 16)
-				ui.Text(filepath.Base(e.record.Path)).Style(grow, s.SingleLine(true), s.FontSize(12.5))
-			})
-			ui.Show(func() bool { return !a.backup.Get() }, func() {
-				ui.Text("备份已关闭").Style(caption, s.TextColor(amber), s.NoShrink(true))
-			})
+		ui.Button("").Label("打开所在位置").Tooltip(e.record.Path+"\n在文件夹中显示").OnClick(a.reveal).
+			Style(ghost, s.MinWidth(28), s.Height(34), s.Padding(0, 5), s.Gap(7), s.Justify(s.Start), s.TextColor(muted), s.When(clean, s.Grow(1))).Children(func() {
+			icon("folder-open", 16)
+			ui.Text(filepath.Base(e.record.Path)).Hidden(dirty).Style(grow, s.SingleLine(true), s.FontSize(12.5))
 		})
-		ui.Show(dirty, func() {
-			ui.Spacer()
-			action("rotate-ccw", "放弃修改", ghost, a.reload).Style(smallStyle, s.Height(34)).Tooltip("放弃当前歌曲的草稿并重新读取")
+		ui.Column().Hidden(clean).Style(s.Gap(1)).Children(func() {
+			ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(func() { review.Set(true) }).Children(func() {
+				dot(amber, 6)
+				ui.Text(func() string { return fmt.Sprintf("已修改 %d 项", changes.Get()) }).Style(figures)
+				icon("chevron-right", 15)
+			})
+			ui.Text("备份已关闭").Hidden(a.backup).Style(caption, s.TextColor(amber), s.Padding(0, 6))
 		})
+		ui.Spacer().Hidden(clean)
+		action("rotate-ccw", "放弃修改", ghost, a.reload).Hidden(clean).Style(smallStyle, s.Height(34)).Tooltip("放弃当前歌曲的草稿并重新读取")
+		ui.Text("备份已关闭").Hidden(func() bool { return a.backup.Get() || dirty() }).Style(caption, s.TextColor(amber), s.NoShrink(true))
 		action("save", "保存标签", primary, a.save).Style(s.Height(37), s.Padding(0, 15)).Disabled(func() bool { return !dirty() || e.stale || a.scanning.Get() || a.writing.Get() }).Tooltip(func() string {
 			if e.stale {
 				return "文件已更改，请先重新读取"
@@ -260,7 +260,13 @@ func (a *App) editorActions(e *editor) {
 }
 func (a *App) field(e *editor, k string, paired bool) {
 	text := ui.NewSignal(fieldText(k, e.values(k)))
-	edited := func() bool { e.fields.Get(); _, ok := e.patch.Tags[k]; return ok }
+	// A keystroke changes one field. Leave the other rows' layout, border
+	// and restore controls alone until their own draft state changes.
+	edited := ui.NewMemo(func() bool {
+		e.fields.Get()
+		_, ok := e.patch.Tags[k]
+		return ok
+	}).Get
 	change := func() {
 		values := fieldValues(k, text.Peek())
 		if len(e.record.Tags[k]) > 1 && !media.IsLyrics(k) {
@@ -363,6 +369,18 @@ func (a *App) moreFields(e *editor) {
 		action("plus", "自定义标签", ghost, func() { add.Set(true) }).Style(smallStyle, s.TextColor(blue))
 	})
 	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(6, 21, 22, 21)).Children(func() {
+		for _, key := range []string{"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID"} {
+			if !e.record.Tags.ConflictingID(key) {
+				continue
+			}
+			ui.Show(func() bool { e.fields.Get(); return media.Tags{key: e.values(key)}.ConflictingID(key) }, func() {
+				action("circle-alert", fieldName(key)+" · 选择保留的标识", gentle, nil).Style(smallStyle, s.TextColor(amber)).Menu(func(m *ui.Menu) {
+					for _, id := range e.values(key) {
+						m.Item(id).OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{key: {id}}}) })
+					}
+				})
+			})
+		}
 		ui.DynamicOn(query.Get, func(q string) {
 			q = strings.ToLower(strings.TrimSpace(q))
 			fields := slices.Clone(extraFields)
@@ -462,6 +480,12 @@ func (a *App) artEditor(e *editor) {
 				action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
 				action("trash-2", "移除", ghost, func() { a.apply(e, media.Patch{ChangeCover: true}) }).Style(s.TextColor(danger)).Disabled(func() bool { return e.cover.Get() == nil })
 			})
+		})
+		ui.Row().Style(s.Gap(9)).Children(func(){
+			action("sliders-horizontal","调整图片",button,func(){a.singleArt(e)})
+			if e.record.CanManagePictures(){
+				action("image","管理多图",gentle,func(){a.work.pictures.Set(e)})
+			}
 		})
 		ui.Text("JPG、PNG、WebP、GIF  ·  最大 20 MiB").Style(caption)
 	})

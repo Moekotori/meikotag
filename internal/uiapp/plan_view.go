@@ -77,6 +77,9 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
 			summary := fmt.Sprintf("已勾选 %d / %d 首", p.selectedCount(), len(p.rows))
+			if p.opt.mode == renameMode {
+				summary += p.linkSummary()
+			}
 			if len(p.links) > 0 {
 				n := 0
 				for _, l := range p.links {
@@ -107,10 +110,13 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 				p.rev.Update(inc)
 			}).Style(smallStyle).Tooltip("对整张曲目表互换，重新配对并重置手动调整")
 		}
+		if p.opt.backTo!=nil{
+			action("arrow-left","返回调整",ghost,func(){close();a.work.dialog.Set(p.opt.backTo)}).Style(smallStyle)
+		}
 		action("check-check", "勾选可用项", ghost, func() {
 			for i := range p.rows {
 				r := &p.rows[i]
-				r.selected = r.ready() && (len(p.links) == 0 || p.links[i].Trusted)
+				r.selected = r.ready() && r.caution=="" && r.rename.Warning == "" && (len(p.links) == 0 || p.links[i].Trusted)
 			}
 			p.rev.Update(inc)
 		}).Style(smallStyle).Tooltip("跳过有冲突和配对不确定的行")
@@ -130,7 +136,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			ui.DynamicOn(p.onlyProblems.Get, func(only bool) {
 				var ids []int
 				for i, r := range p.rows {
-					if !only || r.problem != "" || len(p.links) > 0 && !p.links[i].Trusted || !r.ready() {
+					if !only || r.problem != "" || r.caution!="" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted || !r.ready() {
 						ids = append(ids, i)
 					}
 				}
@@ -153,6 +159,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 							tip := func() string {
 								p.rev.Get()
 								p.editing.Get()
+								if r.caution!=""{return r.caution}
 								if r.problem != "" {
 									return r.problem
 								}
@@ -160,6 +167,9 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 									return r.note + "  ·  " + first(r.proposal.Tags.First("TITLE"), p.opt.tracks[p.links[i].Index].Tags.First("TITLE"))
 								}
 								if r.rename.To != "" {
+									if r.rename.Warning != "" {
+										return "有未核对的歌单，请检查"
+									}
 									return "→  " + r.note
 								}
 								if !r.ready() {
@@ -167,7 +177,10 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 								}
 								return first(r.note, "修改标签") + "  ·  " + first(r.proposal.Tags.First("TITLE"), r.original.DisplayTitle())
 							}
-							ui.Text(tip).Style(caption, s.When(func() bool { p.rev.Get(); return r.problem != "" || len(p.links) > 0 && !p.links[i].Trusted }, s.TextColor(amber))).Tooltip(tip)
+							ui.Text(tip).Style(caption, s.When(func() bool {
+								p.rev.Get()
+								return r.problem != "" || r.caution!="" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
+							}, s.TextColor(amber))).Tooltip(tip)
 						})
 						icon("chevron-right", 14).Style(s.TextColor(muted))
 					})
@@ -195,7 +208,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 		}
 	}
 	if p.opt.mode == renameMode {
-		hint = "立即重命名音频并同步备份。外置歌词和播放列表保持原名。"
+		hint = "确认后一起改名并更新歌单路径。歌单原件保存在各自目录的 .meikotag-backups 中。"
 		ok = "确认重命名"
 	}
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
@@ -209,7 +222,7 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 	r := &p.rows[i]
 	ui.Text(filepath.Base(r.original.Path)).Style(subhead).Tooltip(r.original.Path)
 	if r.problem != "" {
-		ui.Text(r.problem).Style(label, s.TextColor(amber), s.MaxLines(4))
+		ui.Text(r.problem).Style(label, s.TextColor(amber), s.MaxLines(4)).Tooltip(r.problem)
 		return
 	}
 	if len(p.links) > 0 {
@@ -265,15 +278,14 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 		}
 	}
 	if p.opt.mode == renameMode {
-		ui.Text(r.original.Path).Style(caption, s.MaxLines(4))
-		ui.Text("新文件名").Style(label)
-		ui.Text(r.note).Style(subhead, s.TextColor(blue), s.MaxLines(4))
+		showLinkedRename(r.rename)
 		return
 	}
 	if r.proposal.Empty() {
 		ui.Text(first(r.note, "没有可应用的差异")).Style(caption, s.MaxLines(3))
 		return
 	}
+	if r.caution!=""{ui.Text(r.caution).Style(label,s.TextColor(amber),s.MaxLines(2))}
 	local := r.local()
 	saving := p.opt.mode == saveMode
 	if saving {
@@ -299,7 +311,11 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 			if k == coverChange {
 				name = "封面"
 				old = coverDescription(local.Cover, local.HasCover)
+				if len(local.Cover)==0&&local.HasCover&&r.coverInfo!=""{old=r.coverInfo}
 				next = coverDescription(r.proposal.Cover, false)
+				if r.proposal.Pictures!=nil{next=gallerySummary(r.proposal.Pictures)}
+			} else if len(r.proposal.Tags[k])==0 {
+				next="清除字段"
 			}
 			ui.Row().Style(s.Gap(9), s.NoShrink(true), s.MinHeight(38)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Width(108), s.NoShrink(true)).Children(func() {

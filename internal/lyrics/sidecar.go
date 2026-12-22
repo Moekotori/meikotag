@@ -137,6 +137,33 @@ func PreviewWordFile(path string, group []string) string {
 	return echo
 }
 
+func pairedSuffix(suffix string) bool {
+	marker, ext, ok := strings.Cut(suffix, ".")
+	return ok && (laneMarker(marker) != "" || languageMarker(marker)) &&
+		ext != "tlrc" && ext != "rlrc" && !strings.HasSuffix(ext, ".lrc") && slices.Contains(sidecarExtensions, ext)
+}
+
+// SidecarBases lists possible stems or complete audio names without deciding
+// ownership. For example, "a.en.lrc" can belong to "a.flac" or "a.en.mp3".
+// The rename planner must detect that ambiguity before moving anything.
+func SidecarBases(name string) []string {
+	var bases []string
+	end := len(name)
+	// At most a language/role and a two-part extension.
+	for range 3 {
+		at := strings.LastIndexByte(name[:end], '.')
+		if at <= 0 {
+			break
+		}
+		suffix := strings.ToLower(name[at+1:])
+		if slices.Contains(sidecarExtensions, suffix) || pairedSuffix(suffix) {
+			bases = append(bases, name[:at])
+		}
+		end = at
+	}
+	return bases
+}
+
 // Reuse the single directory enumeration for both "song.lrc" and
 // "song.flac.lrc". Explicit paired lanes follow the primary candidates.
 func sidecarMatches(path string, found map[string]string) []string {
@@ -155,11 +182,7 @@ func sidecarMatches(path string, found map[string]string) []string {
 			if !ok || slices.Contains(sidecarExtensions, rest) {
 				continue
 			}
-			marker, ext, ok := strings.Cut(rest, ".")
-			if !ok || laneMarker(marker) == "" && !languageMarker(marker) || !slices.Contains(sidecarExtensions, ext) {
-				continue
-			}
-			if ext == "tlrc" || ext == "rlrc" || strings.HasSuffix(ext, ".lrc") {
+			if !pairedSuffix(rest) {
 				continue
 			}
 			paired = append(paired, filepath.Join(filepath.Dir(path), name))

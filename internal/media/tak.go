@@ -13,13 +13,9 @@ import (
 
 // TAK stores stream properties at the head and APEv2 at the tail. Metadata
 // offsets use little-endian numbers, including the packed 35-bit sample count.
-func readTAK(r *Record, full bool) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	w := &window{f: f}
+func readTAK(f *os.File, r *Record, full bool) error {
+	w := borrowWindow(f)
+	defer w.release()
 	h, err := readAt(w, 0, 10)
 	if err != nil {
 		return err

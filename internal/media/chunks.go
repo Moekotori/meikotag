@@ -39,15 +39,6 @@ type layout struct {
 	pcm                      *PCMDecoder
 }
 
-func inspectChunks(r *Record, full bool) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	l := layout{src: f, r: r, full: full}
-	return l.inspect()
-}
 func (l *layout) inspect() error {
 	h, err := readAt(l.src, 0, min(40, l.r.Size))
 	if err != nil {

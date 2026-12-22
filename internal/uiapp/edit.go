@@ -1,7 +1,6 @@
 package uiapp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,10 +10,12 @@ import (
 
 	"github.com/egoist/mygo"
 	"meikotag/internal/echo"
+	"meikotag/internal/library"
 	"meikotag/internal/media"
 )
 
 var fields = map[string]string{
+	"MUSICBRAINZ_RELEASETRACKID":"MusicBrainz 发行曲目 ID",
 	"ORIGINALTITLE": "原曲", "MIXER": "混音",
 	"BWF_DESCRIPTION": "广播描述", "BWF_ORIGINATOR": "制作机构", "BWF_DATE": "录音日期",
 	"TITLE": "曲名", "ARTIST": "艺术家", "ALBUM": "专辑", "ALBUMARTIST": "专辑艺术家", "TRACKNUMBER": "音轨号", "DISCNUMBER": "碟号", "DATE": "发行日期", "GENRE": "流派", "COMPOSER": "作曲", "BPM": "BPM", "COMMENT": "备注", "LYRICIST": "作词", "LABEL": "发行厂牌", "ISRC": "ISRC", "COPYRIGHT": "版权", "RELEASEDATE": "发布日", "TITLESORT": "曲名排序", "ARTISTSORT": "艺术家排序", "ALBUMSORT": "专辑排序", "ALBUMARTISTSORT": "专辑艺术家排序", "LYRICS": "歌词", "LANGUAGE": "语言", "CONDUCTOR": "指挥", "ARRANGER": "编曲", "MOOD": "情绪", "INITIALKEY": "调性", "GROUPING": "分组", "CATALOGNUMBER": "目录编号", "BARCODE": "条形码", "TRACKTOTAL": "总音轨数", "DISCTOTAL": "总碟数", "ENCODEDBY": "编码者", "SUBTITLE": "副标题", "ENCODING": "编码工具", "RELEASECOUNTRY": "发行地", "MUSICBRAINZ_TRACKID": "MusicBrainz 录音 ID", "MUSICBRAINZ_ALBUMID": "MusicBrainz 专辑 ID", "MUSICBRAINZ_ARTISTID": "艺人 ID", "MUSICBRAINZ_ALBUMARTISTID": "专辑艺人 ID", "MUSICBRAINZ_RELEASEGROUPID": "发行组 ID", "COMPILATION": "合辑", "PERFORMER": "演奏者",
@@ -55,15 +56,16 @@ func (a *App) apply(e *editor, p media.Patch) {
 	if a.current.Peek() != e || a.writing.Peek() {
 		return
 	}
+	if p.ChangeCover && e.patch.Pictures!=nil && p.Pictures==nil{
+		p.Pictures=e.patch.Pictures.ReplaceMain(p.Cover)
+		p.Cover=p.Pictures.Patch().Cover
+		if err:=p.Pictures.Validate();err!=nil{a.notice(err);return}
+	}
 	for k, v := range p.Tags {
 		e.changeField(k, v)
 	}
 	if p.ChangeCover {
-		e.patch.ChangeCover = !bytes.Equal(p.Cover, e.record.Cover) || len(p.Cover) == 0 && e.record.HasCover
-		e.patch.Cover = p.Cover
-		if !e.patch.ChangeCover {
-			e.patch.Cover = nil
-		}
+		e.changeArtwork(p)
 		a.thumbs.showActive(e)
 	}
 	a.changed(e)
@@ -92,7 +94,9 @@ func (a *App) pickCover(e *editor) {
 	a.readArt(e, a.chooseFile("选择封面", []string{"jpg", "jpeg", "png", "webp", "gif"}))
 }
 func (a *App) exportCover(e *editor) {
-	b := e.art()
+	a.exportPicture(e,e.art(),"cover")
+}
+func (a *App) exportPicture(e *editor,b []byte, stem string) {
 	mime, err := media.CheckCover(b)
 	if err != nil {
 		a.notice(err)
@@ -102,7 +106,7 @@ func (a *App) exportCover(e *editor) {
 	if ext == "jpeg" {
 		ext = "jpg"
 	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出封面", DefaultPath: filepath.Join(filepath.Dir(e.record.Path), "cover."+ext), Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{ext}}}})
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: a.win, Title: "导出封面", DefaultPath: filepath.Join(filepath.Dir(e.record.Path), stem+"."+ext), Filters: []mygo.FileFilter{{Name: "图片", Extensions: []string{ext}}}})
 	if err != nil || path == "" {
 		a.notice(err)
 		return
@@ -169,6 +173,9 @@ func (a *App) save() {
 	p := e.patch
 	p.Tags = p.Tags.Copy()
 	backup := a.backup.Peek()
+	plain := a.filter.Peek() == "all" && a.search.Peek() == "" && !a.querying.Peek()
+	seq := a.querySeq
+	cover := e.cover.Peek()
 	go func() {
 		defer cancel()
 		id := e.record.ID
@@ -179,8 +186,15 @@ func (a *App) save() {
 			after, rec, err = media.Save(ctx, e.record, p, backup)
 		}
 		var ix error
+		var counts library.Counts
+		var snapshots, counted bool
 		if err == nil {
 			ix = a.db.RecordSave(after.Summary, rec)
+			if ix == nil && plain {
+				var statErr error
+				counts, snapshots, statErr = a.db.Statistics(ctx)
+				counted = statErr == nil
+			}
 		}
 		a.c.Post(func() {
 			a.writing.Set(false)
@@ -192,10 +206,21 @@ func (a *App) save() {
 			a.forgetHistory([]int64{id})
 			delete(a.drafts, id)
 			a.dirty.Delete(id)
+			if ix == nil && cover != nil && len(after.Cover) > 0 {
+				// Save verified the artwork bytes, even for a text-only edit.
+				a.thumbs.remember(artKey{after.Path, after.Stamp}, cover)
+			}
 			if a.active.Peek() == id {
+				// load checks both the index and the live file stamp before
+				// reusing the record that Save just read for verification.
+				if ix == nil {
+					a.opening = &after
+				}
 				a.load(id)
 			}
-			a.refresh(0, false)
+			if !counted || seq != a.querySeq || !a.updateSavedRow(after.Summary, counts, snapshots) {
+				a.refresh(0, false)
+			}
 			if ix != nil {
 				a.notice(fmt.Errorf("音频已保存，索引更新失败 · %w", ix))
 				return
@@ -223,9 +248,9 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 	a.player.reset()
 	a.writing.Set(true)
 	go func() {
+		var r media.Record
 		err := a.db.CheckEcho(a.ctx, id, receipt.Path)
 		if err == nil {
-			var r media.Record
 			r, err = media.Restore(receipt)
 			if err == nil {
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
@@ -239,6 +264,8 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 			}
 			a.forgetHistory([]int64{id})
 			if a.active.Peek() == id {
+				r.ID = id
+				a.opening = &r
 				a.load(id)
 			}
 			a.refresh(0, false)

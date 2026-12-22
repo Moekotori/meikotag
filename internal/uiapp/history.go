@@ -20,7 +20,7 @@ type draftStep struct {
 }
 
 func sameDraft(x, y draft) bool {
-	return x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
+	return x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && x.patch.Pictures.Equal(y.patch.Pictures) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
 }
 func (a *App) setDrafts(next changeset) {
 	for id, d := range next {
@@ -33,6 +33,36 @@ func (a *App) setDrafts(next changeset) {
 		}
 	}
 }
+
+// Typing creates a private, single-track step. While that step is open
+// only replace its endpoint, retaining the immutable starting snapshot.
+func (a *App) continueTyping(id int64, key string, next draft) bool {
+	n := len(a.past)
+	if key == "" || n == 0 || len(a.future) != 0 {
+		return false
+	}
+	prev := &a.past[n-1]
+	if _, ok := prev.after[id]; !ok || prev.typing != key || len(prev.after) != 1 {
+		return false
+	}
+	now := time.Now()
+	if now.Sub(prev.at) >= 900*time.Millisecond {
+		return false
+	}
+	if next.patch.Empty() {
+		next = draft{}
+	}
+	if sameDraft(a.drafts[id], next) {
+		return true
+	}
+	prev.after[id], prev.at = next, now
+	a.setDrafts(prev.after)
+	if sameDraft(prev.before[id], next) {
+		a.past = slices.Delete(a.past, n-1, n)
+	}
+	return true
+}
+
 func (a *App) publish(next changeset, typing string) {
 	old := changeset{}
 	for id, d := range next {
@@ -50,19 +80,6 @@ func (a *App) publish(next changeset, typing string) {
 		return
 	}
 	step := draftStep{old, next, typing, time.Now()}
-	if n := len(a.past); n > 0 && typing != "" && len(next) == 1 && len(a.future) == 0 {
-		prev := a.past[n-1]
-		for id := range next {
-			if _, ok := prev.after[id]; ok && prev.typing == typing && step.at.Sub(prev.at) < 900*time.Millisecond {
-				step.before = prev.before
-				a.past = slices.Delete(a.past, n-1, n)
-				if sameDraft(step.before[id], next[id]) {
-					a.setDrafts(next)
-					return
-				}
-			}
-		}
-	}
 	a.setDrafts(next)
 	a.future = nil
 	a.past = append(a.past, step)
@@ -115,6 +132,9 @@ func (a *App) draftHistory(redo bool) {
 }
 func (a *App) refreshDrafts(changes changeset) {
 	if _, ok := changes[a.active.Peek()]; ok {
+		if e := a.current.Peek(); e != nil && e.record.ID == a.active.Peek() {
+			a.opening = &e.record
+		}
 		a.load(a.active.Peek())
 	}
 	if a.filter.Peek() == "dirty" {
@@ -131,9 +151,31 @@ func (a *App) publishEditor(e *editor, key string) {
 	if e.stale {
 		stamp = a.drafts[id].stamp
 	}
-	p := e.patch
-	p.Tags = p.Tags.Copy()
-	a.publish(changeset{id: {stamp: stamp, patch: p, hasLyrics: e.hasLyrics(), lyricsKnown: true}}, key)
+	prev := a.drafts[id]
+	next := draft{stamp: stamp, patch: e.patch, lyricsKnown: true}
+	if key != "" && prev.lyricsKnown && prev.stamp == stamp {
+		// Only this field changed. Reuse the other frozen value slices,
+		// never the editor's writable slices or a mutable history map.
+		next.patch.Tags = maps.Clone(prev.patch.Tags)
+		if values, ok := e.patch.Tags[key]; ok {
+			if next.patch.Tags == nil {
+				next.patch.Tags = make(media.Tags, 1)
+			}
+			next.patch.Tags[key] = slices.Clone(values)
+		} else {
+			delete(next.patch.Tags, key)
+		}
+		next.hasLyrics = prev.hasLyrics
+		if media.IsLyrics(key) {
+			next.hasLyrics = e.hasLyrics()
+		}
+	} else {
+		next.patch.Tags = e.patch.Tags.Copy()
+		next.hasLyrics = e.hasLyrics()
+	}
+	if !a.continueTyping(id, key, next) {
+		a.publish(changeset{id: next}, key)
+	}
 	e.fields.Update(inc)
 }
 func (e *editor) changeField(k string, values []string) {
@@ -147,6 +189,15 @@ func (a *App) set(e *editor, k string, values []string) {
 	e.changeField(k, values)
 	a.publishEditor(e, k)
 }
+func (e *editor) changeArtwork(add media.Patch) {
+	if add.Pictures==nil&&e.patch.Pictures!=nil{
+		add=e.patch.Pictures.ReplaceMain(add.Cover).Patch()
+	}
+	e.patch.Pictures=add.Pictures
+	e.patch.ChangeCover=add.Pictures!=nil||!bytes.Equal(add.Cover,e.record.Cover)||len(add.Cover)==0&&e.record.HasCover
+	e.patch.Cover=nil
+	if e.patch.ChangeCover{e.patch.Cover=add.Cover}
+}
 func patchOn(r media.Record, existing, add media.Patch) draft {
 	e := editor{record: r, patch: existing}
 	e.patch.Tags = existing.Tags.Copy()
@@ -154,11 +205,7 @@ func patchOn(r media.Record, existing, add media.Patch) draft {
 		e.changeField(k, v)
 	}
 	if add.ChangeCover {
-		e.patch.ChangeCover = !bytes.Equal(add.Cover, r.Cover) || len(add.Cover) == 0 && r.HasCover
-		e.patch.Cover = nil
-		if e.patch.ChangeCover {
-			e.patch.Cover = add.Cover
-		}
+		e.changeArtwork(add)
 	}
 	return draft{stamp: r.Stamp, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}
 }

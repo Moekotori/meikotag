@@ -132,7 +132,7 @@ func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Reso
 			}
 		}
 	}
-	if scope == OnlyCover || scope == All {
+	if scope == OnlyCover || scope == All || scope == TagsAndCover {
 		if cand.ArtURL != "" {
 			b, e := c.get(ctx, cand.ArtURL, media.MaxCover)
 			if e == nil {
@@ -159,7 +159,7 @@ func (c *Client) Resolve(ctx context.Context, cand Candidate, scope string) Reso
 func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly bool) media.Patch {
 	p := media.Patch{Tags: media.Tags{}}
 	add := func(k string, v []string) {
-		if len(v) == 0 || strings.TrimSpace(v[0]) == "" || emptyOnly && len(existing[k]) > 0 {
+		if len(v) == 0 || strings.TrimSpace(v[0]) == "" || existing.ConflictingID(k) || emptyOnly && len(existing[k]) > 0 {
 			return
 		}
 		if k == "TRACKTOTAL" || k == "DISCTOTAL" {
@@ -188,8 +188,11 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 			p.Tags[k] = v
 		}
 	}
-	if scope == OnlyTags || scope == All {
+	if scope == OnlyTags || scope == All || scope == TagsAndCover {
 		for k, v := range r.Candidate.Tags {
+			if media.IsLyrics(k) && scope != All {
+				continue
+			}
 			add(k, v)
 		}
 	}
@@ -199,7 +202,7 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 		add("LYRICS:ROMANIZATION", []string{r.Candidate.Romanization})
 		add("LYRICS:WORD", []string{r.Candidate.WordLyrics})
 	}
-	if (scope == OnlyCover || scope == All) && len(r.Cover) > 0 && (!emptyOnly || !hasCover) {
+	if (scope == OnlyCover || scope == All || scope == TagsAndCover) && len(r.Cover) > 0 && (!emptyOnly || !hasCover) {
 		p.ChangeCover = true
 		p.Cover = r.Cover
 	}

@@ -130,6 +130,7 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 				name = "封面"
 				old = coverDescription(e.record.Cover, e.record.HasCover)
 				next = coverDescription(e.art(), false)
+				if e.patch.Pictures!=nil{next=gallerySummary(e.patch.Pictures)}
 			} else {
 				old, next = compareText(fieldText(key, e.record.Tags[key]), fieldText(key, e.patch.Tags[key]))
 			}
@@ -182,6 +183,7 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 				if k == coverChange {
 					e.patch.ChangeCover = false
 					e.patch.Cover = nil
+					e.patch.Pictures = nil
 					a.thumbs.showActive(e)
 				} else {
 					delete(e.patch.Tags, k)

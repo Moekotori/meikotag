@@ -1,0 +1,202 @@
+package uiapp
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"meikotag/internal/library"
+	"meikotag/internal/media"
+)
+
+var batchFieldPairs = [][2]string{{"ARTIST", "ALBUMARTIST"}, {"ALBUM", "GENRE"}, {"DATE", "DISCNUMBER"}, {"COMPOSER", "LYRICIST"}, {"LABEL", "COPYRIGHT"}}
+
+type sharedValue struct {
+	values           []string
+	different        bool
+	present, missing int
+}
+
+func (v *sharedValue) add(values []string) {
+	if len(values) == 0 {
+		v.missing++
+		return
+	}
+	if v.present == 0 {
+		v.values = values
+	} else if !slices.Equal(v.values, values) {
+		v.different = true
+	}
+	v.present++
+}
+func (v sharedValue) label() string {
+	if v.present == 0 {
+		return "全部为空"
+	}
+	suffix := ""
+	if v.missing > 0 {
+		suffix = fmt.Sprintf(" · %d 空", v.missing)
+	}
+	if v.different {
+		return "多个值" + suffix
+	}
+	return fmt.Sprintf("%d 同值", v.present) + suffix
+}
+func (v sharedValue) text(k string) string {
+	if v.different || v.present == 0 {
+		return ""
+	}
+	text := fieldText(k, v.values)
+	// Never flatten an unknown embedded separator or a non-editable list.
+	if len(text) > 4096 || strings.ContainsAny(text, "\r\n") || !slices.Equal(v.values, fieldValues(k, text)) {
+		return ""
+	}
+	return text
+}
+
+type sharedSummary struct {
+	fields                    map[string]*sharedValue
+	checked, failed, excluded int
+	problem                   string
+}
+
+func (src fieldSource) common(ctx context.Context, ids []int64) *sharedSummary {
+	out := &sharedSummary{fields: map[string]*sharedValue{}}
+	for _, pair := range batchFieldPairs {
+		for _, k := range pair {
+			out.fields[k] = &sharedValue{}
+		}
+	}
+	usable := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if _, pending := src.drafts[id]; pending {
+			out.excluded++
+			continue
+		}
+		usable = append(usable, id)
+	}
+	err := src.walk(ctx, library.IDs(usable), true, func(t media.Summary, tags media.Tags, err error) error {
+		if err != nil {
+			out.failed++
+			if out.problem == "" {
+				out.problem = err.Error()
+			}
+			return nil
+		}
+		out.checked++
+		for k, v := range out.fields {
+			v.add(tags[k])
+		}
+		return nil
+	})
+	if err != nil {
+		out.problem = err.Error()
+		out.failed++
+	}
+	return out
+}
+
+func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*ui.Signal[string], empty *ui.Signal[bool]) {
+	panel.Style(s.Width(624), s.MaxWidth(s.Percent(94)), s.Height(666), s.Gap(11))
+	state := ui.NewSignal[*sharedSummary](nil)
+	loading := ui.NewSignal(false)
+	ctx, stop := context.WithCancel(a.ctx)
+	ui.OnCleanup(stop)
+	start := func() {
+		if loading.Peek() {
+			return
+		}
+		loading.Set(true)
+		source := a.fieldSource()
+		go func() {
+			info := source.common(ctx, p.ids)
+			if ctx.Err() == nil {
+				a.c.Post(func() {
+					if ctx.Err() == nil {
+						state.Set(info)
+						loading.Set(false)
+					}
+				})
+			}
+		}()
+	}
+	if len(p.ids) <= 100 {
+		start()
+	}
+	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Height(31)).Children(func() {
+		ui.DynamicOn(state.Get, func(info *sharedSummary) {
+			if info == nil {
+				ui.Text(func() string {
+					if loading.Get() {
+						return "正在核对各字段…"
+					}
+					return "未填写的字段保持原值"
+				}).Style(label, grow)
+				action("", "查看共同值", gentle, start).Style(smallStyle).Disabled(loading.Get)
+			} else {
+				line := fmt.Sprintf("已核对 %d 首", info.checked)
+				if info.excluded > 0 {
+					line += fmt.Sprintf(" · 跳过 %d 份草稿", info.excluded)
+				}
+				if info.failed > 0 {
+					line += fmt.Sprintf(" · %d 首未核对", info.failed)
+				} else {
+					line += " · 点击同值可补空"
+				}
+				ui.Text(line).Style(caption, grow).Tooltip(first(info.problem, line))
+			}
+		})
+		action("sliders-horizontal", "批量规则", gentle, func() {
+			if len(p.ids) > 10000 {
+				a.c.Toast("每次可预览 10,000 首，请先缩小选区")
+				return
+			}
+			a.openSheet(actionsMode)
+			if a.work.dialog.Peek() != nil {
+				a.batch.Set(nil)
+			}
+		}).Style(smallStyle)
+	})
+	ui.ScrollView().Style(grow, s.Gap(9), s.Padding(0, 6, 4, 0)).Children(func() {
+		for _, pair := range batchFieldPairs {
+			ui.Row().Style(s.Gap(16), s.NoShrink(true)).Children(func() {
+				for _, k := range pair {
+					v := ui.NewSignal("")
+					fields[k] = v
+					ui.Column().Style(grow, s.Gap(4)).Children(func() {
+						ui.Row().Style(s.Height(23), s.Gap(6)).Children(func() {
+							ui.Text(fieldName(k)).Style(label, grow)
+							ui.DynamicOn(state.Get, func(info *sharedSummary) {
+								if info == nil || info.checked == 0 {
+									return
+								}
+								group := info.fields[k]
+								shared := group.text(k)
+								if shared == "" || group.missing == 0 || info.failed > 0 {
+									ui.Text(group.label()).Style(caption).Tooltip(first(shared, group.label()))
+								} else {
+									action("", group.label(), ghost, func() {
+										if v.Peek() != "" && v.Peek() != shared {
+											a.c.Toast("请先清空此输入框")
+											return
+										}
+										v.Set(shared)
+										empty.Set(true)
+									}).Style(smallStyle, s.Height(23), s.TextColor(blue), s.Padding(0, 5)).Tooltip("填入「" + shared + "」并开启仅填空")
+								}
+							})
+						})
+						ui.TextInput(v).Placeholder("保持原值").Label("批量"+fieldName(k)).Style(fieldStyle, s.Height(35), s.Width(s.Fill))
+					})
+				}
+			})
+		}
+	})
+	ui.Row().Style(s.Gap(14), s.NoShrink(true)).Children(func() {
+		ui.Checkbox(empty, "只填入空字段")
+		ui.Text("未填写的字段不变。艺术家和流派用「；」分隔多值。").Style(caption, grow)
+	})
+}

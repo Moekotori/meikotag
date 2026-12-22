@@ -14,10 +14,11 @@ import (
 )
 
 type organizer struct {
-	mode  string
-	ids   []int64
-	text  string
-	empty bool
+	mode        string
+	ids         []int64
+	text        string
+	playlistDir string
+	empty       bool
 }
 
 func (a *App) organizeDisabled() bool {
@@ -26,6 +27,9 @@ func (a *App) organizeDisabled() bool {
 
 func (a *App) organizeMenu(m *ui.Menu) {
 	off := a.organizeDisabled()
+	m.Item(actionsMode+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(ui.Cmd,ui.KeyH).Disabled(off).OnClick(func(){a.openSheet(actionsMode)})
+	m.Item(artworkMode+"…").Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func(){a.openSheet(artworkMode)})
+	m.Separator()
 	for _, name := range []string{pasteMode, albumMode, folderMode, numberMode, extractMode, renameMode, exportMode} {
 		if name == numberMode || name == exportMode {
 			m.Separator()
@@ -66,8 +70,34 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	}
 	if w.mode == exportMode {
 		words, art := ui.NewSignal(true), ui.NewSignal(true)
-		ui.Text("导出文件中已保存的内容，保留歌词各轨及原始图片。重名自动追加序号。").Style(label, s.MaxLines(2))
-		ui.Row().Style(s.Gap(24)).Children(func() { ui.Checkbox(words, "所有歌词轨"); ui.Checkbox(art, "主封面") })
+		format := ui.NewSignal("原文")
+		ui.Text("使用音频中已保存的内容。重名自动追加序号，保留已有文件。").Style(label, s.MaxLines(2))
+		ui.Row().Style(s.Gap(16), s.Align(s.Center)).Children(func() {
+			ui.Checkbox(words, "歌词")
+			ui.Button("").Label("歌词导出格式").Style(button, s.Gap(8)).Disabled(func() bool { return !words.Get() }).Children(func() {
+				ui.Text(func() string {
+					if kind := format.Get(); kind != "原文" {
+						return kind
+					}
+					return "原始分轨"
+				}).Style(s.NoWrap(true))
+				icon("chevron-down", 14)
+			}).Menu(func(m *ui.Menu) {
+				m.Item("原始分轨").Subtitle("保留所有歌词轨道").OnClick(func() { format.Set("原文") })
+				m.Separator()
+				lyricFormatMenu(m, func(kind string) { format.Set(kind) })
+			})
+			ui.Checkbox(art, "主封面")
+		})
+		ui.Text(func() string {
+			if !words.Get() {
+				return "只导出主封面，不转换图片。"
+			}
+			if format.Get() == "原文" {
+				return "每个歌词轨道单独保存，保留原有时间和标记。"
+			}
+			return "每首歌转换为一份 " + format.Get() + "。仅保留该格式支持的时间与附加轨，失败原因会列在处理报告中。"
+		}).Style(caption, s.MaxLines(2))
 		ui.Row().Style(s.Gap(9)).Children(func() {
 			ui.Spacer()
 			action("", "取消", button, close)
@@ -81,12 +111,17 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 					return
 				}
 				close()
-				a.runJob(job{batchPanel: batchPanel{ids: w.ids}, output: dirs[0], exportWords: words.Peek(), exportArt: art.Peek()})
+				kind := format.Peek()
+				if !words.Peek() {
+					kind = ""
+				}
+				a.runJob(job{batchPanel: batchPanel{ids: w.ids}, output: dirs[0], exportFormat: kind, exportArt: art.Peek()})
 			}).Disabled(func() bool { return !art.Get() && !words.Get() })
 		})
 		return
 	}
 	text := ui.NewSignal(w.text)
+	playlistDir := ui.NewSignal(w.playlistDir)
 	firstTrack, disc := ui.NewSignal("1"), ui.NewSignal("1")
 	autoDisc, totals := ui.NewSignal(true), ui.NewSignal(false)
 	switch w.mode {
@@ -100,7 +135,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 		if w.mode == renameMode {
 			pattern = "{艺术家} - {曲名}"
 		}
-		text.Set(pattern)
+		text.Set(first(w.text, pattern))
 		ui.TextInput(text).Label("文件名模板").Style(fieldStyle).AutoFocus()
 		ui.Text("可用 {曲名}、{艺术家}、{专辑}、{音轨号:02}、{碟号}、{年份} 等，省略扩展名。").Style(caption, s.MaxLines(2))
 		ui.Row().Style(s.Gap(6)).Children(func() {
@@ -109,7 +144,24 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 			}
 		})
 		if w.mode == renameMode {
-			ui.Text("预览时跳过重名、已有草稿和 ECHO 关联文件。确认后直接更名，不会改动外置歌词。").Style(label, s.TextColor(amber), s.MaxLines(3))
+			ui.Text("同名外置歌词会一起改名。自动检查歌曲目录、上一级及常用歌单文件夹中的播放列表。").Style(label, s.MaxLines(2), s.LineHeight(1.45))
+			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+				action("folder-plus", "额外歌单目录", button, func() {
+					dirs, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: "选择额外的播放列表目录（包含子目录）", Directory: true})
+					if err != nil {
+						a.notice(err)
+						return
+					}
+					if len(dirs) > 0 {
+						playlistDir.Set(dirs[0])
+					}
+				}).Style(smallStyle)
+				ui.Text(func() string { return first(playlistDir.Get(), "可选，包含子目录") }).Style(caption, grow).Tooltip(playlistDir.Get)
+				ui.Show(func() bool { return playlistDir.Get() != "" }, func() {
+					tool("x", "移除额外歌单目录", func() { playlistDir.Set("") })
+				})
+			})
+			ui.Text("跳过重名、已有草稿和 ECHO 关联文件。预览后确认才会改名。").Style(caption, s.TextColor(amber), s.MaxLines(2))
 		}
 	case numberMode:
 		ui.Row().Style(s.Gap(12)).Children(func() {
@@ -128,7 +180,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 		ui.Spacer()
 		action("", "取消", button, close)
 		action("table-2", "识别并预览", primary, func() {
-			o := planOptions{ids: w.ids, mode: w.mode, empty: empty.Peek(), text: text.Peek(), byDisc: autoDisc.Peek(), totals: totals.Peek()}
+			o := planOptions{ids: w.ids, mode: w.mode, empty: empty.Peek(), text: text.Peek(), playlistDir: playlistDir.Peek(), byDisc: autoDisc.Peek(), totals: totals.Peek()}
 			var err error
 			switch w.mode {
 			case extractMode, renameMode:

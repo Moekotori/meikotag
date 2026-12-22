@@ -11,15 +11,16 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"go.senan.xyz/taglib"
 	_ "golang.org/x/image/webp"
+	"meikotag/internal/boundedfile"
 )
 
 const (
@@ -121,12 +122,17 @@ type Patch struct {
 	Tags        Tags
 	ChangeCover bool
 	Cover       []byte
+	// nil edits only the primary cover. A non-nil list is an explicit gallery edit.
+	Pictures PictureList
 }
 
-func (p Patch) Empty() bool { return len(p.Tags) == 0 && !p.ChangeCover }
+func (p Patch) Empty() bool { return len(p.Tags) == 0 && !p.ChangeCover && p.Pictures == nil }
 func (p Patch) Validate() error {
 	size := 0
 	for k, values := range p.Tags {
+		if singleIdentifier(k) && len(values) > 1 {
+			return fmt.Errorf("%s 存在多个标识，请只保留一个值", k)
+		}
 		if k == "" || strings.TrimSpace(k) != k || strings.ContainsAny(k, "=\r\n\t\v\x00") || len(k) > 256 || !utf8.ValidString(k) {
 			return fmt.Errorf("无效的标签名 %q", k)
 		}
@@ -140,6 +146,12 @@ func (p Patch) Validate() error {
 	}
 	if size > MaxText {
 		return errors.New("本次标签文字超过 4 MiB")
+	}
+	if p.Pictures != nil {
+		if !p.ChangeCover || !bytes.Equal(p.Cover, p.Pictures.Patch().Cover) {
+			return errors.New("图片列表与主封面不一致")
+		}
+		return p.Pictures.Validate()
 	}
 	if p.ChangeCover && len(p.Cover) > 0 {
 		_, err := CheckCover(p.Cover)
@@ -163,12 +175,10 @@ func CoverInfo(data []byte) (string, image.Config, error) {
 	return "image/" + kind, c, nil
 }
 func LoadCover(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+	b, err := boundedfile.Read(context.Background(), path, MaxCover)
+	if errors.Is(err, boundedfile.ErrTooLarge) {
+		return nil, errors.New("封面大小超过 20 MiB")
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, MaxCover+1))
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +186,9 @@ func LoadCover(path string) ([]byte, error) {
 	return b, err
 }
 func FileStamp(path string) (Stamp, error) {
-	fi, err := os.Stat(path)
+	return regularStamp(os.Stat(path))
+}
+func regularStamp(fi os.FileInfo, err error) (Stamp, error) {
 	if err != nil {
 		return Stamp{}, err
 	}
@@ -204,7 +216,7 @@ func ReadCover(path string) ([]byte, error) {
 			return data, nil
 		}
 	}
-	if isChunked(format) || matroska(format) || format == "TAK" || format == "FLAC" || format == "MP3" || format == "MP1" || format == "MP2" || format == "MPA" || format == "MPGA" || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
+	if isChunked(format) || matroska(format) || format == "TAK" || format == "FLAC" || mpegAudio(format) || ((format == "OGG" || format == "OGA") && detectOggFLAC(path)) {
 		r, err := Read(path)
 		return r.Cover, err
 	}
@@ -225,13 +237,30 @@ func ReadCover(path string) ([]byte, error) {
 	return taglib.ReadImageOptions(path, index)
 }
 
+func mpegAudio(format string) bool {
+	return format == "MP3" || format == "MP1" || format == "MP2" || format == "MPA" || format == "MPGA"
+}
+
 func read(path string, full bool) (r Record, err error) {
-	r.Path = path
-	r.Stamp, err = FileStamp(path)
+	r.Path, r.Format = path, fileFormat(path)
+	var src *os.File
+	// Native readers use the same handle for the stamp and the bytes.
+	// Keep the path check for other backends and before opening a
+	// possible FIFO on Unix. Save still rechecks the path before commit.
+	native := isChunked(r.Format) || mpegAudio(r.Format) || matroska(r.Format) || r.Format == "FLAC" || r.Format == "TAK" || r.Format == "CAF"
+	if !native || runtime.GOOS != "windows" {
+		r.Stamp, err = FileStamp(path)
+	}
+	if native && err == nil {
+		src, err = os.Open(path)
+		if err == nil {
+			defer src.Close()
+			r.Stamp, err = regularStamp(src.Stat())
+		}
+	}
 	if err != nil {
 		return r, err
 	}
-	r.Format = fileFormat(path)
 	r.Tags = make(Tags)
 	if !Supported(path) || r.Size < 10 {
 		return r, errors.New("不支持或已截断的音频文件")
@@ -242,13 +271,14 @@ func read(path string, full bool) (r Record, err error) {
 			err = genericRead(&r, full)
 		}
 	case "WAV", "WAVE", "RIFX", "RF64", "BW64", "W64", "DSF", "DFF", "DSD", "DSDIFF", "AAC", "AIF", "AIFF", "AIFC":
-		err = inspectChunks(&r, full)
+		l := layout{src: src, r: &r, full: full}
+		err = l.inspect()
 	case "TAK":
-		err = readTAK(&r, full)
+		err = readTAK(src, &r, full)
 	case "CAF":
-		err = readCAF(&r, full)
+		err = readCAF(src, &r, full)
 	case "MKA", "WEBM", "WEBA":
-		err = readMatroska(&r, full)
+		_, err = inspectMK(src, &r, full)
 	case "OGA", "OGG":
 		if detectOggFLAC(r.Path) {
 			err = readOggFLAC(&r, full)
@@ -256,9 +286,9 @@ func read(path string, full bool) (r Record, err error) {
 			err = genericRead(&r, full)
 		}
 	case "MP3", "MP1", "MP2", "MPA", "MPGA":
-		err = quickMP3(&r)
+		err = quickMP3(src, &r)
 		if err == nil && full {
-			err = fullMP3(&r)
+			err = fullMP3(src, &r)
 		}
 		if err != nil {
 			r.HasLyrics = false
@@ -266,7 +296,7 @@ func read(path string, full bool) (r Record, err error) {
 			err = genericRead(&r, full)
 		}
 	case "FLAC":
-		err = readFLAC(&r, full)
+		err = flacBlocks(src, &r, full, false)
 		if err != nil {
 			if strings.EqualFold(filepath.Ext(path), ".fla") {
 				return r, err

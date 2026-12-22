@@ -75,6 +75,19 @@ func lyricSuffix(key, value string) string {
 // Export writes unconverted text and the primary picture. Exclusive creates
 // also protect against another application exporting at the same time.
 func Export(ctx context.Context, dir string, r media.Record, words, art bool) ([]string, error) {
+	format := ""
+	if words {
+		format = "原文"
+	}
+	return ExportAs(ctx, dir, r, format, art)
+}
+
+// ExportAs writes the original lanes, one converted document, or only a
+// cover when format is empty. Conversion never changes the audio record.
+func ExportAs(ctx context.Context, dir string, r media.Record, format string, art bool) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []string
 	stem := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
 	write := func(suffix string, data []byte) error {
@@ -112,7 +125,9 @@ func Export(ctx context.Context, dir string, r media.Record, words, art bool) ([
 		}
 		return errors.New("导出文件重名过多")
 	}
-	if words {
+	switch format {
+	case "":
+	case "原文":
 		for _, key := range r.Tags.LyricsKeys() {
 			for _, v := range r.Tags[key] {
 				if strings.TrimSpace(v) == "" {
@@ -121,6 +136,16 @@ func Export(ctx context.Context, dir string, r media.Record, words, art bool) ([
 				if err := write(lyricSuffix(key, v), []byte(lyrics.UTF8Text(v))); err != nil {
 					return out, err
 				}
+			}
+		}
+	default:
+		text, err := convertedLyrics(r, format)
+		if err != nil {
+			return out, err
+		}
+		if text != "" {
+			if err := write(lyrics.Suffix(lyrics.Main, format), []byte(lyrics.UTF8Text(text))); err != nil {
+				return out, err
 			}
 		}
 	}

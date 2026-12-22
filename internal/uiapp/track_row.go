@@ -31,6 +31,9 @@ func (a *App) numberWidth() s.Length {
 	return s.Px(max(25, min(58, float32(len(strconv.Itoa(a.ids.Get().Len())))*8)))
 }
 func (a *App) trackHeadings() {
+	ui.DynamicOn(a.columnSlice,a.columnHeadings)
+}
+func (a *App) columnHeadings(p columnPart) {
 	ui.Row().Style(columns, rowline, s.Height(36), s.Margin(0, 0, 4, 0), s.NoShrink(true)).Children(func() {
 		heading := func(key, name string, width s.Attr, alignEnd bool) {
 			on := func() bool { return a.sort.Get() == key }
@@ -55,7 +58,7 @@ func (a *App) trackHeadings() {
 				if alignEnd {
 					arrow()
 				}
-				ui.Text(name).Style(s.NoWrap(true))
+				ui.Text(name).Style(s.SingleLine(true),s.MinWidth(0))
 				if !alignEnd {
 					arrow()
 				}
@@ -63,6 +66,10 @@ func (a *App) trackHeadings() {
 		}
 		ui.Text("#").Style(caption, s.Width(a.numberWidth), s.TextAlign(s.Center), s.NoShrink(true))
 		heading("title", "曲名", grow, false)
+		if p.layout!=nil{
+			for _,k:=range p.layout.keys[p.start:p.end]{heading("field/"+k,displayField(k),colStyle(k),false)}
+			return
+		}
 		ui.Show(a.albumColumn, func() { heading("album", "专辑", albumCol, false) })
 		heading("format", "格式", s.Of(soundCol, s.When(a.tightList, s.Width(78))), false)
 		ui.Text("歌词").Style(caption, lyricCol)
@@ -70,7 +77,7 @@ func (a *App) trackHeadings() {
 	})
 }
 
-func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) {
+func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element,p columnPart) {
 	id := t.ID
 	dirty := func() bool { return a.dirty.Has(id) }
 	selected := func() bool { return a.selectAll.Get() != a.checked.Has(id) }
@@ -133,7 +140,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 				})
 				a.cellView(id, "ARTIST", hits, s.Width(s.Fill), func() ui.Element {
 					return ui.Text(func() string {
-						if a.albumColumn() {
+						if p.layout!=nil||a.albumColumn() {
 							return first(artist(), "未知艺术家")
 						}
 						return subtitle()
@@ -141,6 +148,10 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 				})
 			})
 		})
+		if p.layout!=nil{
+			a.extraCells(t,p.layout.keys[p.start:p.end],hits)
+			return
+		}
 		ui.Show(a.albumColumn, func() {
 			a.cellView(id, "ALBUM", hits, albumCol, func() ui.Element {
 				return ui.Text(func() string { return first(album(), "—") }).Style(label, albumCol, s.FontSize(13), s.TextColor(body)).Tooltip(album)
@@ -163,7 +174,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 				}).Style(caption, figures, s.FontSize(11.5))
 			}
 		})
-		hasLyrics := func() bool {
+		hasLyrics := ui.NewMemo(func() bool {
 			if dirty() {
 				if row.Selected() {
 					if e := a.current.Get(); e != nil && e.record.ID == id {
@@ -182,7 +193,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 				}
 			}
 			return t.HasLyrics
-		}
+		}).Get
 		tip := func() string {
 			if t.Modified < 0 {
 				return "ECHO 歌词状态，打开后核对文件"
@@ -197,7 +208,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element) 
 			ui.Show(hasLyrics, func() {
 				icon("captions", 16).Style(s.TextColor(body), s.When(row.Selected, s.TextColor(blue)))
 			}, func() {
-				icon("plus", 14).Style(s.Opacity(.65))
+				icon("plus", 14).Style(s.TextColor(muted.Alpha(.78)))
 			})
 		})
 		duration := timeCode(t.Millis)

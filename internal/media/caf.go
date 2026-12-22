@@ -29,12 +29,7 @@ var cafNames = map[string]string{
 	"TRACKNUMBER": "track number", "DATE": "year", "BPM": "tempo",
 }
 
-func readCAF(r *Record, full bool) error {
-	f, err := os.Open(r.Path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
+func readCAF(f *os.File, r *Record, full bool) error {
 	info, err := inspectCAF(f, r)
 	if err != nil {
 		return err
@@ -52,7 +47,8 @@ func readCAF(r *Record, full bool) error {
 
 func inspectCAF(f *os.File, r *Record) (cafInfo, error) {
 	var info cafInfo
-	w := &window{f: f}
+	w := borrowWindow(f)
+	defer w.release()
 	h, err := readAt(w, 0, 52)
 	if err != nil || string(h[:12]) != "caff\x00\x01\x00\x00desc" || be.Uint64(h[12:]) != 32 {
 		return info, errLayout

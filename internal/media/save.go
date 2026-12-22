@@ -137,6 +137,9 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 	if err := p.Validate(); err != nil {
 		return fail(err)
 	}
+	if p.Pictures != nil && !old.CanManagePictures() {
+		return fail(errors.New("此文件不支持多图写入"))
+	}
 	path := old.Path
 	if !Supported(path) {
 		return fail(errLayout)
@@ -223,6 +226,15 @@ func Save(ctx context.Context, old Record, p Patch, backup bool) (Record, Receip
 	if err = verify(old, after, p); err != nil {
 		return fail(err)
 	}
+	if p.Pictures != nil {
+		got, err := ReadPictures(ctx, after)
+		if err != nil {
+			return fail(fmt.Errorf("多图回读失败 · %w", err))
+		}
+		if !got.Equal(p.Pictures) {
+			return fail(errors.New("图片顺序、类型、描述或内容回读不一致，已取消替换"))
+		}
+	}
 	ready, err := os.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
 		return fail(err)
@@ -264,8 +276,17 @@ func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
 				return e
 			}
 			previous = f.Name()
+			slot,statErr:=f.Stat()
 			f.Close()
-			if err = os.Rename(r.Backup, previous); err != nil {
+			if statErr!=nil{
+				os.Remove(previous)
+				return statErr
+			}
+			// A scanner can also briefly hold the old backup during a
+			// sequence of saves. Guard both stamps throughout the retry.
+			prevStamp:=Stamp{info.Size(),info.ModTime().UnixNano()}
+			slotStamp:=Stamp{slot.Size(),slot.ModTime().UnixNano()}
+			if err = renameVerified(ctx,r.Backup,previous,prevStamp,slotStamp,os.Rename); err != nil {
 				os.Remove(previous)
 				return fmt.Errorf("无法保留上一版备份 · %w", err)
 			}
@@ -297,7 +318,7 @@ func replaceVerified(ctx context.Context, name string, r Receipt) (err error) {
 }
 
 // A scanner may briefly open either file without FILE_SHARE_DELETE.
-// Retry just the final rename. The existing backup rollback still owns
+// Retry just the guarded rename. The existing backup rollback still owns
 // every failure, including cancellation and changes during the wait.
 func renameVerified(ctx context.Context, name, path string, source, target Stamp, rename func(string, string) error) error {
 	for attempt := 0; ; attempt++ {
