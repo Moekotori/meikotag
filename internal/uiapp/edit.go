@@ -137,9 +137,11 @@ func (a *App) reload() {
 	}
 	fn := func() {
 		a.forgetHistory([]int64{id})
-		delete(a.drafts, id)
-		a.dirty.Delete(id)
-		a.rememberDraft(id)
+		if _, dirty := a.drafts[id]; dirty {
+			delete(a.drafts, id)
+			a.dirty.Delete(id)
+			a.rememberDrafts(changeset{id: {}})
+		}
 		a.load(id)
 		a.afterRestore(id)
 	}

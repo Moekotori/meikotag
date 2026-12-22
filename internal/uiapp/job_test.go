@@ -283,6 +283,15 @@ func TestStopFromStatusAndContinueAfterReopening(t *testing.T) {
 	eventually(t, tt, func() bool { return strings.Contains(a.status.Peek(), "已写入 1") })
 	clickControl(t, tt, "停止")
 	eventually(t, tt, func() bool { return a.report.Peek() != nil && !a.writing.Peek() })
+	rows, err := a.db.ReportPage(t.Context(), a.report.Peek().Started, library.Pending, 0)
+	if err != nil || len(rows) != 6 {
+		t.Fatal("pending page", len(rows), err)
+	}
+	for _, row := range rows {
+		if row.State != library.Pending || row.Title == "Song2" {
+			t.Fatal(row)
+		}
+	}
 	if r := a.report.Peek(); r.Written != 1 || r.Done != 1 || r.Total != 7 || first.peak.Load() < 2 {
 		t.Fatal(r, first.peak.Load())
 	}

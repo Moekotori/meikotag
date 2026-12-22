@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"sync"
 	"time"
 
@@ -48,17 +47,18 @@ func (j *draftJournal) schedule(delay time.Duration) {
 		}
 	})
 }
-func (j *draftJournal) queue(id int64, d draft) {
+
+// Keep one undo step together, even if another flush was already scheduled.
+// Published patches are immutable. Only the live editor owns a mutable map.
+func (j *draftJournal) queue(changes changeset) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.pending == nil {
-		j.pending = make(map[int64]library.TableChange)
+		j.pending = make(map[int64]library.TableChange, len(changes))
 	}
-	p := d.patch
-	// UI mutations replace a field's slice or the entire cover; only the
-	// top-level map is mutable. No JSON or image work runs on the UI thread.
-	p.Tags = maps.Clone(p.Tags)
-	j.pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Profile: d.filled, Patch: p}
+	for id, d := range changes {
+		j.pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Profile: d.filled, Patch: d.patch}
+	}
 	delay := 250 * time.Millisecond
 	if len(j.pending) >= 128 {
 		delay = 0
@@ -136,10 +136,10 @@ func (j *draftJournal) discard() error {
 	j.pending, j.desk = nil, nil
 	return nil
 }
-func (a *App) rememberDraft(id int64) {
+func (a *App) rememberDrafts(changes changeset) {
 	a.draftSeq++
 	if a.journal != nil {
-		a.journal.queue(id, a.drafts[id])
+		a.journal.queue(changes)
 	}
 }
 func (a *App) readDraft(ctx context.Context, id int64) (draft, error) {

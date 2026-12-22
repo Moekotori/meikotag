@@ -35,8 +35,8 @@ func (a *App) setDrafts(next changeset) {
 			a.drafts[id] = d
 			a.dirty.Add(id)
 		}
-		a.rememberDraft(id)
 	}
+	a.rememberDrafts(next)
 }
 func (a *App) publish(next changeset, typing string) {
 	old := changeset{}

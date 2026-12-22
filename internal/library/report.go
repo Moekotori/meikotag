@@ -32,6 +32,7 @@ const (
 	Written
 	Skipped
 	Failed
+	Pending        // only used by the viewer. Stored state zero means pending.
 	ReportPageSize = 32
 )
 
@@ -97,13 +98,15 @@ func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
 }
 
 func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) ([]OutcomeRow, error) {
-	if page < 0 || state < AnyState || state > Failed {
+	if page < 0 || state < AnyState || state > Pending {
 		return nil, errors.New("无效的报告页")
 	}
 	// Limit the indexed result first, then fetch names for only this page.
 	where := " WHERE state<>0"
 	var args []any
-	if state != AnyState {
+	if state == Pending {
+		where = " WHERE state=0"
+	} else if state != AnyState {
 		where = " WHERE state=?"
 		args = append(args, state)
 	}
@@ -120,6 +123,10 @@ func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) 
 		var row OutcomeRow
 		if e = rows.Scan(&row.ID, &row.State, &row.Note, &row.Path, &row.Title); e != nil {
 			return nil, e
+		}
+		if state == Pending {
+			row.State = Pending
+			row.Note = row.Path
 		}
 		if row.ID == 0 {
 			row.Title = "已移出曲库"

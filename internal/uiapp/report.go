@@ -58,10 +58,17 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 		ui.Text(r.Issue).Style(s.TextColor(danger), s.FontSize(13))
 	}
 	type page struct{ state, num int }
-	sel := ui.NewSignal(page{})
-	names := []string{"全部", "已写入", "已跳过", "失败"}
+	initial := page{}
+	names := []string{"已处理", "已写入", "已跳过", "失败"}
 	sizes := []int{r.Done, r.Written, r.Skipped, r.Failed}
 	colors := []s.Color{body, green, muted, danger}
+	if r.Options != "" && r.Total > r.Done {
+		initial.state = library.Pending
+		names = append(names, "未处理")
+		sizes = append(sizes, r.Total-r.Done)
+		colors = append(colors, blue)
+	}
+	sel := ui.NewSignal(initial)
 	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
 		for i, n := range names {
 			action("", n+"  "+count(sizes[i]), ghost, func() { sel.Set(page{state: i}) }).Style(smallStyle, s.When(func() bool { return sel.Get().state == i }, s.Background(tint), s.TextColor(blue)))

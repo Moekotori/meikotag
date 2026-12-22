@@ -610,8 +610,9 @@ func (a *App) load(id int64) {
 				header.stamp, header.revision = d.stamp, d.revision
 				a.drafts[id] = header
 			}
-			d.patch.Tags = d.patch.Tags.Copy()
-			e := &editor{record: r, patch: d.patch, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
+			mutable := d.patch
+			mutable.Tags = d.patch.Tags.Copy()
+			e := &editor{record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
 			key := "LYRICS"
 			if keys := e.allTags().LyricsKeys(); len(keys) > 0 && !slices.Contains(keys, key) {
 				key = keys[0]
@@ -620,9 +621,7 @@ func (a *App) load(id int64) {
 			e.echo = details
 			if edited && !d.lyricsKnown {
 				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
-				stored := d
-				stored.patch.Tags = d.patch.Tags.Copy()
-				a.drafts[id] = stored
+				a.drafts[id] = d
 			}
 			a.thumbs.showActive(e)
 			a.current.Set(e)

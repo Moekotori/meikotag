@@ -106,7 +106,11 @@ func (a *App) runJob(work job) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.jobCancel = cancel
 	a.writing.Set(true)
-	a.status.Set("正在准备批量任务…")
+	if work.source == webSource && work.scope != "" {
+		a.status.Set(fmt.Sprintf("正在匹配  ·  并发 %d  ·  等待首批结果…", work.concurrency()))
+	} else {
+		a.status.Set("正在准备批量任务…")
+	}
 	a.player.reset()
 	// The journal is flushed before the worker starts. Only load drafts
 	// belonging to the current page from SQLite, never clone the library.
@@ -220,6 +224,8 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 	pending := make([]library.QueueResult, 0, 128)
 	last := time.Time{}
 	committed := time.Now()
+	start := committed
+	processed := 0
 	flush := func() {
 		if len(pending) == 0 || report.Issue != "" {
 			return
@@ -232,6 +238,7 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 		committed = time.Now()
 	}
 	for c := range results {
+		processed++
 		if c.wrote && j.output == "" {
 			saved(c.result.ID)
 		}
@@ -254,7 +261,14 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 		}
 		if time.Since(last) > 140*time.Millisecond {
 			last = time.Now()
-			progress(fmt.Sprintf("并发 %d  ·  %s / %s  ·  已写入 %s  ·  跳过 %s  ·  失败 %s", workers, count(report.Done), count(report.Total), count(report.Written), count(report.Skipped), count(report.Failed)))
+			status := fmt.Sprintf("并发 %d  ·  %s / %s  ·  已写入 %s  ·  跳过 %s  ·  失败 %s", workers, count(report.Done), count(report.Total), count(report.Written), count(report.Skipped), count(report.Failed))
+			if j.retry {
+				status = fmt.Sprintf("重试 %s / %s  ·  已写入 %s  ·  剩余失败 %s", count(processed), count(b.Failed), count(report.Written), count(report.Failed))
+			}
+			if seconds := time.Since(start).Seconds(); seconds >= 1 && processed > 1 {
+				status += fmt.Sprintf("  ·  %.1f 首/秒", float64(processed)/seconds)
+			}
+			progress(status)
 		}
 	}
 	flush()
