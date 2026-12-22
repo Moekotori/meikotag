@@ -182,6 +182,13 @@ func (s *Store) followMove(ctx context.Context, t *media.Summary) (bool, error) 
 	if _, e = os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
 		return false, nil
 	}
+	// A moved image without its companion must not silently hide an
+	// independently edited sidecar still at the original path.
+	if media.MayHaveCompanion(path) {
+		if _, err := os.Lstat(media.TagPath(path)); !errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+	}
 	if e = s.Relink(ctx, id, path, *t, true); e != nil {
 		return false, e
 	}

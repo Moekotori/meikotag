@@ -1,6 +1,9 @@
 package library
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"meikotag/internal/media"
 	"os"
 	"path/filepath"
@@ -75,5 +78,65 @@ func TestRenamePreservesIndexAndBackup(t *testing.T) {
 	}
 	if _, err = s.PlanRename(ctx, found, from); err == nil {
 		t.Fatal("moved an ECHO track")
+	}
+}
+func TestRenameAfterRestartKeepsCompanionAndRestore(t *testing.T) {
+	s := newStore(t)
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "a.dsd"), filepath.Join(dir, "b.dsd")
+	original := bytes.Repeat([]byte{0x66, 0x99}, 65536)
+	if e := os.WriteFile(from, original, 0600); e != nil {
+		t.Fatal(e)
+	}
+	r, e := media.Read(from)
+	if e != nil {
+		t.Fatal(e)
+	}
+	list := []media.Summary{r.Summary}
+	if e = s.Put(list); e != nil {
+		t.Fatal(e)
+	}
+	r.ID = list[0].ID
+	r, rec, e := media.Save(t.Context(), r, media.Patch{Tags: media.Tags{"TITLE": {"First"}, "LYRICS": {"one", "two"}}}, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.RecordSave(r.Summary, rec); e != nil {
+		t.Fatal(e)
+	}
+	p, e := s.PlanRename(t.Context(), r.Summary, to)
+	if e != nil {
+		t.Fatal(e)
+	}
+	encoded, e := json.Marshal(p)
+	var resume RenamePlan
+	if e != nil || json.Unmarshal(encoded, &resume) != nil {
+		t.Fatal(e)
+	}
+	invalid := resume
+	invalid.Identity[1] = ""
+	if e = s.Rename(t.Context(), invalid); !errors.Is(e, media.ErrChanged) {
+		t.Fatal("missing proof", e)
+	}
+	if e = s.Rename(t.Context(), resume); e != nil {
+		t.Fatal(e)
+	}
+	if b, e := os.ReadFile(to); e != nil || !bytes.Equal(b, original) {
+		t.Fatal("source changed", e)
+	}
+	if _, e = os.Stat(media.TagPath(from)); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("orphan companion", e)
+	}
+	moved, e := media.Read(to)
+	if e != nil || moved.Title != "First" || len(moved.Tags["LYRICS"]) != 2 {
+		t.Fatal(moved.Tags, e)
+	}
+	got, ok := s.Receipt(to)
+	if !ok || got.AfterRevision != r.Revision || got.BeforeRevision != rec.BeforeRevision || got.Backup != backupOf(media.TagPath(to)) {
+		t.Fatal(got)
+	}
+	restored, e := media.Restore(got)
+	if e != nil || restored.Revision != rec.BeforeRevision {
+		t.Fatal("restore", restored.Tags, e)
 	}
 }

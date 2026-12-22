@@ -103,3 +103,37 @@ func TestAuxiliaryLyricsAreNotOriginal(t *testing.T) {
 		}
 	}
 }
+func TestGuardDetectsInPlaceEditDuringSave(t *testing.T) {
+	path := fixture(t, "flac", flacFixture())
+	r, e := Read(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, _, e = Save(t.Context(), r, Patch{Tags: Tags{"TITLE": {"Alpha"}}}, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	swap := func() error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !bytes.Contains(b, []byte("Alpha")) {
+			t.Fatal("fixture")
+		}
+		if err = os.WriteFile(path, bytes.Replace(b, []byte("Alpha"), []byte("Gamma"), 1), 0600); err != nil {
+			return err
+		}
+		return os.Chtimes(path, info.ModTime(), info.ModTime())
+	}
+	if _, _, e = SaveGuarded(t.Context(), r, Patch{Tags: Tags{"TITLE": {"Omega"}}}, true, swap); !errors.Is(e, ErrChanged) {
+		t.Fatal("guard missed edit", e)
+	}
+	if now, e := Read(path); e != nil || now.Title != "Gamma" {
+		t.Fatal(now.Title, e)
+	}
+}

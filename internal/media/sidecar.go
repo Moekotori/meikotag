@@ -254,6 +254,11 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	return after, rec, nil
 }
 func restoreSidecar(rec Receipt, guard func() error) (Record, error) {
+	if guard != nil {
+		if err := guard(); err != nil {
+			return Record{}, err
+		}
+	}
 	side := TagPath(rec.Path)
 	curr, e := sideVersion(rec.Path, side)
 	if e != nil {
@@ -278,11 +283,6 @@ func restoreSidecar(rec Receipt, guard func() error) (Record, error) {
 	before, e := sideVersion(rec.Path, prior)
 	if e != nil || before.Stamp != rec.Before || before.Revision != rec.BeforeRevision {
 		return Record{}, ErrChanged
-	}
-	if guard != nil {
-		if e = guard(); e != nil {
-			return Record{}, e
-		}
 	}
 	if prior == "" {
 		e = os.Remove(side)

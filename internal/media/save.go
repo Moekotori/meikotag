@@ -245,16 +245,19 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if err = sameFile(path, old.Stamp); err != nil {
 		return fail(err)
 	}
-	if old.token != "" && old.token != fileToken(path) {
-		if err = checkRevision(old); err != nil {
-			return fail(err)
-		}
-	}
 	receipt := Receipt{Path: path, Before: old.Stamp, After: after.Stamp, BeforeRevision: old.Revision, AfterRevision: after.Revision}
 	if backup {
 		receipt.Backup = backupPath(path)
 	}
-	if err = replaceVerified(ctx, name, receipt, guard); err != nil {
+	// A guard may block on another program's database. Check the file
+	// after that wait and after staging the backup, not just before copying.
+	if err = replaceVerified(ctx, name, receipt, guard, func() error {
+		current, e := os.Lstat(path)
+		if e != nil || !os.SameFile(fi, current) || !current.Mode().IsRegular() {
+			return ErrChanged
+		}
+		return checkRevision(old)
+	}); err != nil {
 		return fail(err)
 	}
 	after.token = fileToken(path)
@@ -405,6 +408,11 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	if fi, e := os.Lstat(receipt.Backup); e != nil || !fi.Mode().IsRegular() {
 		return Record{}, errLayout
 	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			return Record{}, err
+		}
+	}
 	for _, v := range []struct{ path, rev string }{{receipt.Path, receipt.AfterRevision}, {receipt.Backup, receipt.BeforeRevision}} {
 		if v.rev == "" {
 			continue
@@ -412,11 +420,6 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 		record, e := readAs(v.path, receipt.Path, true)
 		if e != nil || record.Revision != v.rev {
 			return Record{}, ErrChanged
-		}
-	}
-	if guard != nil {
-		if err := guard(); err != nil {
-			return Record{}, err
 		}
 	}
 	if err := os.Rename(receipt.Backup, receipt.Path); err != nil {

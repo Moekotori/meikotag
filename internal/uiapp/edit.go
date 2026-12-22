@@ -274,8 +274,13 @@ func (a *App) relink() {
 	if path == "" {
 		return
 	}
+	pending, hasDraft := a.drafts[id]
+	version := a.draftSeq
 	go func() {
 		old, err := a.db.Track(id)
+		if err == nil && hasDraft && pending.onDisk {
+			pending, err = a.readDraft(a.ctx, id)
+		}
 		if err != nil {
 			a.c.Post(func() { a.notice(err) })
 			return
@@ -298,14 +303,22 @@ func (a *App) relink() {
 			if backups > 0 {
 				detail += " 上一版备份仍在原目录。"
 			}
-			if d, ok := a.drafts[id]; ok {
-				if d.revision == "" || d.revision != r.Revision || d.stamp != r.Stamp {
+			if version != a.draftSeq {
+				a.c.Toast("草稿已变更，请重新选择文件")
+				return
+			}
+			if hasDraft {
+				if pending.revision == "" || pending.revision != r.Revision || pending.stamp != r.Stamp {
 					a.c.Toast("新文件与草稿原件不匹配，请先导出或撤销草稿")
 					return
 				}
 				detail += " 已核对并保留当前草稿。"
 			}
 			a.ask("将「"+old.DisplayTitle()+"」关联到此文件？", detail, "重新关联", func() {
+				if version != a.draftSeq {
+					a.c.Toast("草稿已变更，请重新选择文件")
+					return
+				}
 				if !a.canWrite() {
 					return
 				}

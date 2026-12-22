@@ -41,12 +41,15 @@ func TestMoreAudioFormats(t *testing.T) {
 			if err != nil || r.Rate != 44100 {
 				t.Fatal(err, r.Summary)
 			}
-			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"春风"}, "LYRICS": {"[00:00.01]雨"}, "LYRICS:TRANSLATION": {"rain"}}}, false)
+			r, rec, err := Save(ctx, r, Patch{Tags: Tags{"TITLE": {"春风"}, "LYRICS": {"[00:00.01]雨"}, "LYRICS:TRANSLATION": {"rain"}}}, true)
 			if err != nil || !r.HasLyrics || r.Title != "春风" {
 				t.Fatal(err, r.Summary)
 			}
 			if len(before) == 0 || !bytes.Equal(before, decode()) {
 				t.Fatal("audio changed")
+			}
+			if orig, err := Restore(rec); err != nil || orig.Revision != rec.BeforeRevision {
+				t.Fatalf("restore %s: %v", tc.ext, err)
 			}
 		})
 	}
@@ -102,7 +105,7 @@ func TestExternalAudioRoundTrip(t *testing.T) {
 			if err != nil || !slices.Equal(r.Tags["ARTIST"], multi) || !slices.Equal(r.Tags["GENRE"], multi) || r.Tags.First("LYRICS:TRANSLATION") != translation {
 				t.Fatal(err, r.Tags.First("ARTIST"))
 			}
-			r, _, err = Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
+			r, receipt, err := Save(ctx, r, Patch{Tags: Tags{"TITLE": {"New"}, "LYRICS:TRANSLATION": nil}, ChangeCover: true}, true)
 			if err != nil || r.Tags.First("LYRICS:TRANSLATION") != "" || r.HasCover || r.Tags.First("LYRICS:ROMANIZATION") != "tsuki" {
 				t.Fatal(err)
 			}
@@ -122,9 +125,16 @@ func TestExternalAudioRoundTrip(t *testing.T) {
 				if n, e := d.Read(buf); n <= 0 {
 					t.Fatal(n, e)
 				}
+				if err := d.Close(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if !bytes.Equal(before, decode()) {
+			if !bytes.Equal(before, decode()) { // also verifies the stream after seeking
 				t.Fatal("decoded audio changed")
+			}
+			r, err = Restore(receipt)
+			if err != nil || r.Revision != receipt.BeforeRevision || !r.HasCover || r.Tags.First("LYRICS:TRANSLATION") != translation {
+				t.Fatalf("restore %s: %v", tc.ext, err)
 			}
 		})
 	}

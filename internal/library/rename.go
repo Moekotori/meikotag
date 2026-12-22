@@ -13,11 +13,16 @@ import (
 )
 
 type RenamePlan struct {
-	ID       int64
-	From, To string
-	Stamp    media.Stamp
-	original os.FileInfo
-	backup   os.FileInfo
+	ID        int64
+	From, To  string
+	Stamp     media.Stamp
+	original  os.FileInfo
+	backup    os.FileInfo
+	companion os.FileInfo
+	// Persist identities for a restart. The live file handles themselves
+	// deliberately never enter the job options.
+	Identity [3]string
+	External bool
 }
 
 func checkDestination(path string) error {
@@ -73,18 +78,73 @@ func (s *Store) PlanRename(ctx context.Context, t media.Summary, to string) (Ren
 	if err != nil {
 		return p, err
 	}
-	if err = checkDestination(backupOf(to)); err != nil {
+	p.Identity[0], err = media.MoveIdentity(t.Path, p.original)
+	if err != nil {
 		return p, err
 	}
-	if rec, ok := s.Receipt(t.Path); ok {
-		if rec.Backup != backupOf(t.Path) || rec.After != t.Stamp {
+	fromTag, toTag := t.Path, to
+	if media.MayHaveCompanion(t.Path) {
+		r, e := media.Read(t.Path)
+		if e != nil {
+			return p, e
+		}
+		p.External = r.ExternalTags()
+		if p.External {
+			fromTag, toTag = media.TagPath(t.Path), media.TagPath(to)
+			if e = checkDestination(toTag); e != nil {
+				return p, e
+			}
+			info, statErr := os.Lstat(fromTag)
+			if statErr == nil {
+				if !info.Mode().IsRegular() {
+					return p, media.ErrChanged
+				}
+				p.companion = info
+				p.Identity[1], err = media.MoveIdentity(fromTag, p.companion)
+				if err != nil {
+					return p, err
+				}
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return p, statErr
+			}
+		}
+	}
+	if err = checkDestination(backupOf(toTag)); err != nil {
+		return p, err
+	}
+	rec, lookup := s.readReceipt(ctx, t.Path)
+	switch {
+	case errors.Is(lookup, sql.ErrNoRows):
+		if _, e := os.Lstat(backupOf(fromTag)); !errors.Is(e, os.ErrNotExist) {
+			if e != nil {
+				return p, e
+			}
+			return p, errors.New("找到未登记的备份，无法确认归属，已保留原名")
+		}
+	case lookup != nil:
+		return p, lookup
+	default:
+		if rec.Backup != backupOf(fromTag) || rec.After != t.Stamp {
 			return p, errors.New("恢复记录已过期")
 		}
 		dir, e := os.Lstat(filepath.Dir(rec.Backup))
 		if e != nil || !dir.IsDir() || dir.Mode()&os.ModeSymlink != 0 {
 			return p, errors.New("无法验证备份目录")
 		}
-		p.backup, err = regular(rec.Backup, rec.Before)
+		if p.External {
+			if p.companion == nil {
+				return p, media.ErrChanged
+			}
+			p.backup, err = os.Lstat(rec.Backup)
+			if err == nil && !p.backup.Mode().IsRegular() {
+				return p, media.ErrChanged
+			}
+		} else {
+			p.backup, err = regular(rec.Backup, rec.Before)
+		}
+		if err == nil {
+			p.Identity[2], err = media.MoveIdentity(rec.Backup, p.backup)
+		}
 	}
 	return p, err
 }
@@ -98,16 +158,31 @@ func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
 	if err != nil {
 		return err
 	}
-	if t.Path != p.From || t.Stamp != p.Stamp || p.original == nil {
+	if t.Path != p.From || t.Stamp != p.Stamp {
 		return media.ErrChanged
 	}
 	fresh, err := s.PlanRename(ctx, t, p.To)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(fresh.original, p.original) || (fresh.backup != nil) != (p.backup != nil) || p.backup != nil && !os.SameFile(fresh.backup, p.backup) {
+	if p.External != fresh.External || p.Identity != fresh.Identity {
 		return media.ErrChanged
 	}
+	if p.original == nil {
+		// A deserialized plan has no live identities. Never infer a match from
+		// the path, size and modification time alone.
+		if p.Identity[0] == "" || fresh.companion != nil && p.Identity[1] == "" || fresh.backup != nil && p.Identity[2] == "" {
+			return media.ErrChanged
+		}
+	} else {
+		identical := func(a, b os.FileInfo) bool {
+			return a == nil && b == nil || a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+		}
+		if !identical(fresh.original, p.original) || !identical(fresh.companion, p.companion) || !identical(fresh.backup, p.backup) {
+			return media.ErrChanged
+		}
+	}
+	p = fresh
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{})
 	if err != nil {
 		return err
@@ -141,8 +216,19 @@ func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
 			err = errors.Join(err, fmt.Errorf("回退失败，请核对 %s · %w", dst, e))
 		}
 	}
+	tagFrom, tagTo := p.From, p.To
+	if p.External {
+		tagFrom, tagTo = media.TagPath(p.From), media.TagPath(p.To)
+	}
+	confirmMove := func(path string, expected os.FileInfo) error {
+		moved, e := os.Lstat(path)
+		if e != nil || !os.SameFile(moved, expected) || moved.Size() != expected.Size() || !moved.ModTime().Equal(expected.ModTime()) {
+			return media.ErrChanged
+		}
+		return nil
+	}
 	if p.backup != nil {
-		before, after := backupOf(p.From), backupOf(p.To)
+		before, after := backupOf(tagFrom), backupOf(tagTo)
 		// Change the parent key without leaving a dangling revision record, even
 		// on databases created without an ON UPDATE cascade.
 		if res, err = tx.ExecContext(ctx, "INSERT INTO history SELECT ?,?,before_size,before_mod,after_size,after_mod FROM history WHERE path=? AND backup=?", p.To, after, p.From, before); err != nil {
@@ -161,6 +247,18 @@ func (s *Store) Rename(ctx context.Context, p RenamePlan) (err error) {
 			return err
 		}
 		defer revert(before, after, p.backup)
+		if err = confirmMove(after, p.backup); err != nil {
+			return err
+		}
+	}
+	if p.companion != nil {
+		if err = moveNew(tagFrom, tagTo); err != nil {
+			return err
+		}
+		defer revert(tagFrom, tagTo, p.companion)
+		if err = confirmMove(tagTo, p.companion); err != nil {
+			return err
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return err
