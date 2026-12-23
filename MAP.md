@@ -291,7 +291,8 @@
 
 - `media/rhythm.go` 按目录名、谱面与游戏文件识别，任务内最多缓存 1,024 个目录。
 - `library/scan.go` 跳过整目录，手动打开单曲时保留索引并标记隐藏。
-- `library/rhythm.go` 在旧索引首次后台查询时分批检查路径和已关联 ECHO 的 `scan_game`，查询、搜索与统计排除 `rhythm_hidden` 中的编号，不删除草稿和恢复记录。
+- `library/rhythm.go` 的 `PrepareIndex` 在旧索引首次查询前读取关联 ECHO 的 `scan_game`，仅对尚未隐藏的路径分批检查目录。全部完成后才记录升级标记。查询、搜索与统计排除 `rhythm_hidden` 中的编号，保留草稿和恢复记录。
+- `uiapp/startup.go` 在首屏等待超过 180 ms 时显示当前步骤、已检查数量和总数。恢复自定义列排序时可切回添加顺序，旧查询的结果和进度随之失效。
 - 仅当前手动打开的编号由 `uiapp/app.go` 临时传入 `Query.RevealRhythm`，切歌或重新隐藏后清除。
 - `uiapp/online.go` 将该曲的联网请求和应用限制为歌词，保留 `CheckEcho`。批量补全、整专预览和 ECHO 分析继续跳过音游。
 
@@ -403,7 +404,7 @@
 
 - [mygo-overlay.ps1](tools/mygo-overlay.ps1) 核对上游文件 SHA-256，每处替换必须精确命中约定次数。只改副本，保留模块缓存。
 - [ci.yml](.github/workflows/ci.yml) 校验依赖 → [build.ps1](build.ps1) 用 MyGo 原生副本运行测试、构建并打包程序、文档、`LICENSE` 和第三方许可 → 用同一份 `native.mod` 执行 `go vet` → 上传便携 ZIP。
-- [首页](README.md) 与[使用手册](GUIDE.md) 一起打包，离线副本省略徽标和截图。
+- [首页](README.md)、[使用手册](GUIDE.md) 和[音频后缀清单](docs/audio-formats.md) 一起打包。离线副本省略徽标和截图，未打包的源码链接指向对应标签或提交。
 - CI 的 Go 缓存路径与 [with-build-env.ps1](tools/with-build-env.ps1) 保持一致。
 - `go.mod` 将生成目录 `build` 和 `scratch` 排除在包发现范围外。
 - [release.yml](.github/workflows/release.yml) 在正式版标签推送时核对版本，用 `TestPortableUpdate` 隔离安装打好的 ZIP 后再发布。

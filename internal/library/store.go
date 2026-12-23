@@ -479,7 +479,7 @@ func (s *Store) RemoveSet(ctx context.Context, ids iter.Seq[int64]) error {
 }
 
 func (s *Store) Statistics(ctx context.Context) (c Counts, snapshots bool, err error) {
-	if err = s.migrateRhythm(ctx); err != nil {
+	if err = s.PrepareIndex(ctx, nil); err != nil {
 		return
 	}
 	var hidden bool
@@ -493,7 +493,7 @@ func (s *Store) Query(ctx context.Context, q Query) (Results, error) {
 // QueryWithDrafts uses a snapshot of the editor's unsaved IDs for the
 // "dirty" filter. Restrict the SQL query before sorting and paging.
 func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, views ...*DraftView) (out Results, err error) {
-	if err = s.migrateRhythm(ctx); err != nil {
+	if err = s.PrepareIndex(ctx, nil); err != nil {
 		return out, err
 	}
 	filterEdits, textEdits, err := s.draftMatches(ctx, q, views)

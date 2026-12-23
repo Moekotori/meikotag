@@ -69,22 +69,37 @@ func (s *Store) hideLinkedGames(ctx context.Context) error {
 	return rows.Err()
 }
 
-// Upgrade a pre-filter library once, on the background query worker. Read
-// paths in index order and release each page before touching the filesystem.
-func (s *Store) migrateRhythm(ctx context.Context) error {
+// PrepareIndex upgrades a pre-filter library once on the query worker.
+// A zero total means the linked catalogs are still being checked.
+func (s *Store) PrepareIndex(ctx context.Context, report func(checked, total int)) error {
 	s.rhythmMu.Lock()
 	defer s.rhythmMu.Unlock()
 	if !s.legacyRhythm {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if report != nil {
+		report(0, 0)
+	}
 	if err := s.hideLinkedGames(ctx); err != nil {
 		return err
+	}
+	// The catalog and previous partial runs have already protected these
+	// IDs. Only the remaining paths need to be checked on disk.
+	var checked, total int
+	if report != nil {
+		if err := s.db.QueryRowContext(ctx, "SELECT n,(SELECT count(*) FROM rhythm_hidden) FROM totals WHERE single=1").Scan(&total, &checked); err != nil {
+			return err
+		}
+		report(checked, total)
 	}
 	var folders media.RhythmFolders
 	var cursor, lastDir string
 	var game bool
 	for {
-		rows, err := s.db.QueryContext(ctx, "SELECT path FROM tracks WHERE path>? ORDER BY path LIMIT 512", cursor)
+		rows, err := s.db.QueryContext(ctx, "SELECT path FROM tracks WHERE path>? AND id NOT IN rhythm_hidden ORDER BY path LIMIT 512", cursor)
 		if err != nil {
 			return err
 		}
@@ -119,6 +134,10 @@ func (s *Store) migrateRhythm(ctx context.Context) error {
 		}
 		if err := s.hideRhythmFiles(ctx, blocked); err != nil {
 			return err
+		}
+		if report != nil && len(paths) > 0 {
+			checked += len(paths)
+			report(checked, total)
 		}
 		if len(paths) < 512 {
 			break

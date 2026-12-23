@@ -29,13 +29,23 @@ try {
         if ($Package) {
             # Keep the portable guide self-contained without bundling the
             # repository's high-DPI screenshots in every Windows download.
-            foreach ($name in 'README.md', 'GUIDE.md') {
+            $revision = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { 'main' }
+            $repo = 'https://github.com/Moekotori/meikotag'
+            $package = @('build/MeikoTag.exe','LICENSE','licenses')
+            foreach ($name in 'README.md', 'GUIDE.md', 'docs/audio-formats.md', 'PERFORMANCE.md', 'THIRD_PARTY.md') {
                 $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))
                 $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
                 $text = $text -replace '(?m)^<p align="center"><img src="internal/uiapp/assets/logo.png".*</p>\r?\n\r?\n',''
-                [IO.File]::WriteAllText((Join-Path $PSScriptRoot "build/$name"),$text,[Text.UTF8Encoding]::new($false))
+                $text = $text.Replace('](docs/audio-formats.md)', '](audio-formats.md)').Replace('](../GUIDE.md', '](GUIDE.md')
+                # Keep the format list offline. Links to unbundled sources
+                # must resolve against the revision the package came from.
+                $text = $text -replace '\]\((tools/[^/)]+/\))', ("]($repo/tree/$revision/" + '$1')
+                $text = $text -replace '\]\((?=(?:internal|tools|docs)/)', "]($repo/blob/$revision/"
+                $output = Join-Path $PSScriptRoot "build/$([IO.Path]::GetFileName($name))"
+                [IO.File]::WriteAllText($output,$text,[Text.UTF8Encoding]::new($false))
+                $package += $output
             }
-            Compress-Archive -LiteralPath build/MeikoTag.exe,build/README.md,build/GUIDE.md,PERFORMANCE.md,LICENSE,THIRD_PARTY.md,licenses -DestinationPath build/MeikoTag-windows-x64.zip -Force
+            Compress-Archive -LiteralPath $package -DestinationPath build/MeikoTag-windows-x64.zip -Force
         }
         Get-Item -LiteralPath build/MeikoTag.exe | Select-Object FullName,Length,LastWriteTime
     }

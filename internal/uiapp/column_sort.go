@@ -19,9 +19,12 @@ type fieldRank struct {
 	empty        bool
 }
 
-func (src fieldSource) orderByField(ctx context.Context, ids library.Order, k string, desc bool) (library.Order, error) {
+func (src fieldSource) orderByField(ctx context.Context, ids library.Order, k string, desc bool, progress func(int, int)) (library.Order, error) {
 	if ids.Len() < 2 {
 		return ids, nil
+	}
+	if progress != nil {
+		progress(0, ids.Len())
 	}
 	numeric := false
 	switch k {
@@ -53,6 +56,9 @@ func (src fieldSource) orderByField(ctx context.Context, ids library.Order, k st
 			return errors.New("排序内容过大，请先缩小筛选范围")
 		}
 		ranks = append(ranks, r)
+		if progress != nil {
+			progress(len(ranks), ids.Len())
+		}
 		return nil
 	})
 	if err != nil {

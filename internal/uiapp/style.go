@@ -15,7 +15,7 @@ import (
 var assets embed.FS
 
 const Name = "MeikoTag"
-const Version = "0.1.1"
+const Version = "0.2.0"
 
 var icons = make(map[string]*ui.SVG)
 

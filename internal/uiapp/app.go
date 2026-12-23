@@ -136,6 +136,7 @@ type App struct {
 	thumbs          *artCache
 	reduceMotion    *ui.Signal[bool]
 	loader          trackLoader
+	opening         *ui.Signal[openingProgress]
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -211,6 +212,7 @@ func New(db *library.Store, args []string) *App {
 		tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
 	}
 	a.journal = &draftJournal{store: db}
+	a.opening = ui.NewSignal(openingProgress{})
 	sheet, remaining, initialErr := db.RecoveryHint()
 	a.recoveryReady = b(sheet)
 	a.resumeCount = remaining
@@ -420,6 +422,10 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	}
 	dirty := a.draftIDs
 	views, restore := a.listDrafts(q)
+	starting := a.loading.Peek()
+	if starting {
+		a.opening.Set(openingProgress{})
+	}
 	a.querying.Set(true)
 	go func() {
 		if delay > 0 {
@@ -437,6 +443,9 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				views = append(views, view)
 			}
 		}
+		if err == nil && starting {
+			err = a.db.PrepareIndex(ctx, a.openingReporter(ctx, seq, "正在检查旧曲库中的音游文件", false))
+		}
 		var result library.Results
 		if err == nil {
 			result, err = a.db.QueryWithDrafts(ctx, q, dirty, views...)
@@ -445,7 +454,12 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			result.IDs, err = result.IDs.Restrict(ctx, scope.ids)
 		}
 		if err == nil && sortedSource.db != nil {
-			result.IDs, err = sortedSource.orderByField(ctx, result.IDs, strings.TrimPrefix(q.Sort, "field/"), q.Desc)
+			field := strings.TrimPrefix(q.Sort, "field/")
+			var progress func(int, int)
+			if starting {
+				progress = a.openingReporter(ctx, seq, "正在按"+fieldName(field)+"排序", true)
+			}
+			result.IDs, err = sortedSource.orderByField(ctx, result.IDs, field, q.Desc, progress)
 		}
 		if ctx.Err() != nil {
 			return
@@ -478,6 +492,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				return
 			}
 			a.loading.Set(false)
+			a.opening.Set(openingProgress{})
 			a.querying.Set(false)
 			a.revealTarget = 0
 			if err != nil {

@@ -174,7 +174,7 @@ func (a *App) openEchoFrom(src echo.Source) {
 }
 func (a *App) welcome() {
 	ui.Column().Style(grow, a.wallFill(wallPage, paper), s.Align(s.Center), s.Justify(s.Center), s.Padding(12, 25, 32, 25)).Children(func() {
-		ui.Show(func() bool { return a.loading.Get() || len(a.args) > 0 && (a.scanning.Get() || a.querying.Get()) }, func() { ui.Spinner() }, func() {
+		ui.Show(func() bool { return a.loading.Get() || len(a.args) > 0 && (a.scanning.Get() || a.querying.Get()) }, a.openingView, func() {
 			ui.Column().Style(s.Width(s.Percent(75)), s.MaxWidth(860), s.MinWidth(780), s.Gap(36),
 				s.When(func() bool { return a.c.Size().Get().Height < 710 }, s.Gap(19))).Children(func() {
 				a.startPanel()
