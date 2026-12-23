@@ -1,8 +1,6 @@
 package uiapp
 
 import (
-	"strconv"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -83,7 +81,7 @@ func (a *App) appearanceSettings() {
 	ui.Button("").Label("主题与背景").OnClick(func() { a.page.Set(appearancePage) }).
 		Style(button, s.Height(80), s.Gap(14), s.Justify(s.Start), s.BorderColor(line)).Children(func() {
 		ui.DynamicOn(a.appearance.preset.Get, func(p *preset) {
-			ui.Box().Style(s.Width(88), s.Height(52), s.Radius(5), s.Overflow(s.Clip), border).Draw(p.sample)
+			ui.Box().Style(s.Width(88), s.Height(52), s.Radius(5), s.Overflow(s.Clip), border).Draw(a.appearance.sample(p))
 			ui.Column().Style(grow, s.Gap(4)).Children(func() {
 				ui.Text("主题与背景").Style(subhead)
 				ui.Text(p.name).Style(caption)
@@ -119,13 +117,8 @@ func (a *App) matchSettings() {
 		a.savePrefs()
 	})
 	ui.Checkbox(a.auto, "匹配结果明确时自动填入草稿").OnChange(a.savePrefs).Tooltip("达到下方匹配度且没有冲突时生效。保存后才写入文件。")
-	ui.Row().Style(s.Gap(15)).Children(func() {
-		ui.Text("自动填入和批量补全的最低匹配度").Style(label)
-		ui.Spacer()
-		value := ui.NewSignal(strconv.Itoa(a.threshold.Peek()))
-		ui.SelectNamed(value, []string{"90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100"}, func(v string) string { return v + "%" }).
-			OnChange(func() { n, _ := strconv.Atoi(value.Peek()); a.threshold.Set(n); a.savePrefs() }).Style(s.Width(112))
-	})
+	a.thresholdRow()
+	ui.Text("单曲自动填入和批量补全共用此分数。低于最低分或版本有冲突时，由你手选。").Style(caption, s.LineHeight(1.45))
 	ui.Text("补全不上传音频或路径。AMLL 查询会向 GitHub 发送歌曲编号。").Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
 }
 

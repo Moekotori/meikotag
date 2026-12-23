@@ -24,7 +24,7 @@ func TestEchoSnapshotAndGuards(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	exec(`CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,file_size INTEGER,modified_ms INTEGER,missing INTEGER,cue_file TEXT,bpm REAL);
+	exec(`PRAGMA application_id=0x4543484f; CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,file_size INTEGER,modified_ms INTEGER,missing INTEGER,cue_file TEXT,bpm REAL);
         CREATE TABLE liked_tracks(track_id INTEGER);
         CREATE TABLE catalog_folders(path TEXT,watch_enabled INTEGER);
         CREATE TABLE track_tag_writes(path BLOB);

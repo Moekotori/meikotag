@@ -37,10 +37,6 @@ func (a *App) scopeBar() {
 			if scope.filter != nil {
 				ui.Show(func() bool { return !a.choosing() && a.ids.Get().Len() > 0 }, func() {
 					ui.Button("").Label("对筛选结果应用规则").Style(ghost, smallStyle, s.TextColor(blue), s.NoShrink(true)).Disabled(func() bool { return a.querying.Get() || a.writing.Get() || a.scanning.Get() }).OnClick(func() {
-						if a.ids.Peek().Len() > 10000 {
-							a.c.Toast("请先将范围缩小到 10,000 首以内")
-							return
-						}
 						a.toggleAll()
 						a.openSheet(actionsMode)
 					}).Children(func() {

@@ -239,11 +239,7 @@ func writeOggFLAC(ctx context.Context, dst, src *os.File, old Record, p Patch) e
 		pkt[0] &= 127
 		switch pkt[0] {
 		case 4:
-			payload, err := editComment(pkt[4:], p)
-			if err != nil {
-				return err
-			}
-			pkt, e = flacBlock(4, payload)
+			pkt, e = editCommentBlock(pkt, p)
 			if e != nil {
 				return e
 			}
@@ -254,11 +250,7 @@ func writeOggFLAC(ctx context.Context, dst, src *os.File, old Record, p Patch) e
 				if len(p.Cover) == 0 {
 					continue
 				}
-				pic, err := newPicture(p.Cover)
-				if err != nil {
-					return err
-				}
-				pkt, e = flacBlock(6, pic)
+				pkt, e = (Picture{Kind: 3, Data: p.Cover}).flacBlock()
 				if e != nil {
 					return e
 				}
@@ -267,11 +259,7 @@ func writeOggFLAC(ctx context.Context, dst, src *os.File, old Record, p Patch) e
 		list = append(list, pkt)
 	}
 	if p.ChangeCover && len(p.Cover) != 0 && !changed {
-		pic, err := newPicture(p.Cover)
-		if err != nil {
-			return err
-		}
-		pkt, e := flacBlock(6, pic)
+		pkt, e := (Picture{Kind: 3, Data: p.Cover}).flacBlock()
 		if e != nil {
 			return e
 		}

@@ -32,6 +32,9 @@ func Decoder() (string, error) {
 			}
 		}
 	}
+	if p := steamDecoder(); p != "" {
+		return p, nil
+	}
 	if p, e := exec.LookPath(name); e == nil && filepath.IsAbs(p) {
 		return p, nil
 	}

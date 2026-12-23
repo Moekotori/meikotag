@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
 )
 
 // listPicture reuses the container walkers, but skips lyrics, padding and
@@ -155,10 +154,11 @@ func scanComments(f io.ReaderAt, pos, n int64, r *Record, artOnly bool) error {
 				return e
 			}
 		}
-		if !utf8.Valid(value) {
-			return errLayout
+		text, err := commentText(value)
+		if err != nil {
+			return err
 		}
-		r.Tags[k] = append(r.Tags[k], string(value))
+		r.Tags[k] = append(r.Tags[k], text)
 	}
 	return nil
 }

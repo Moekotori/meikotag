@@ -20,7 +20,7 @@ func Open(path, format string) (*audio.Player, error) {
 	}
 	var d audio.Decoder
 	switch format {
-	case "CAF", "WAV", "WAVE", "BWF", "RIFX", "RF64", "BW64", "W64":
+	case "AU", "SND", "CAF", "WAV", "WAVE", "BWF", "RIFX", "RF64", "BW64", "W64":
 		d, err = media.OpenPCM(f)
 	case "MKA", "WEBM", "WEBA":
 		d, err = openMatroska(f)

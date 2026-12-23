@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -83,8 +84,38 @@ func (a *App) columnHeadings(p columnPart) {
 	})
 }
 
-func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, p columnPart) {
+// Prefer the differing part of the path. "CD 1/track.flac" next to
+// "CD 2/track.flac" needs the folder, while copies in one folder need
+// the file name. Leave the full path available on hover.
+func trackLocation(t media.Summary, peer string) string {
+	if peer == "" {
+		if t.Title == "" && t.LibraryTitle == "" {
+			return filepath.Base(filepath.Dir(t.Path))
+		}
+		return ""
+	}
+	name, other := filepath.Base(t.Path), filepath.Base(peer)
+	if !strings.EqualFold(name, other) {
+		return name
+	}
+	dir, otherDir := filepath.Dir(t.Path), filepath.Dir(peer)
+	suffix := name
+	for {
+		left, right := filepath.Base(dir), filepath.Base(otherDir)
+		if !strings.EqualFold(left, right) || filepath.Dir(dir) == dir || filepath.Dir(otherDir) == otherDir {
+			if volume := filepath.VolumeName(dir); volume != "" && filepath.Dir(dir) == dir {
+				left = volume + string(filepath.Separator)
+			}
+			return filepath.Join(left, suffix)
+		}
+		suffix = filepath.Join("…", name)
+		dir, otherDir = filepath.Dir(dir), filepath.Dir(otherDir)
+	}
+}
+
+func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, p columnPart, peer string) {
 	id := t.ID
+	location := trackLocation(t, peer)
 	dirty := func() bool { return a.dirty.Has(id) }
 	selected := func() bool { return a.selectAll.Get() != a.checked.Has(id) }
 	// Read only the three displayed fields. Building e.track() on each
@@ -98,7 +129,18 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 				e.fields.Get()
 			}
 		}
-		if v, ok := a.drafts[id].patch.Tags[k]; ok {
+		d := a.drafts[id]
+		if d.view != nil {
+			switch k {
+			case "TITLE":
+				return d.view.Track.Title
+			case "ARTIST":
+				return d.view.Track.Artist
+			case "ALBUM":
+				return d.view.Track.Album
+			}
+		}
+		if v, ok := d.patch.Tags[k]; ok {
 			if k == "ARTIST" {
 				return strings.Join(v, " / ")
 			}
@@ -118,7 +160,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 		hovering := ui.NewSignal(false)
 		ui.Box().Style(s.Width(a.numberWidth), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center), s.Height(34), s.Cursor(s.CursorPointer)).
 			OnHover(hovering.Set).OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) }).
-			Label("勾选 " + t.DisplayTitle()).Role(ui.RoleCheckBox).Checked(selected).Tooltip("勾选曲目  ·  Shift 连选").Children(func() {
+			Label(func() string { return "勾选 " + titleText() }).Role(ui.RoleCheckBox).Checked(selected).Tooltip("勾选曲目  ·  Shift 连选").Children(func() {
 			ui.Show(func() bool { return a.choosing() || hovering.Get() }, func() {
 				ui.DynamicOn(selected, func(on bool) {
 					if on {
@@ -145,12 +187,20 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 					})
 				})
 				a.cellView(id, "ARTIST", hits, s.Width(s.Fill), func() ui.Element {
-					return ui.Text(func() string {
+					line := func() string {
 						if p.layout != nil || a.albumColumn() {
 							return first(artist(), "未知艺术家")
 						}
 						return subtitle()
-					}).Style(caption, s.FontSize(12.5)).Tooltip(subtitle)
+					}
+					if location == "" {
+						return ui.Text(line).Style(caption, s.FontSize(12.5)).Tooltip(subtitle)
+					}
+					return ui.Row().Style(s.Width(s.Fill), s.Gap(5)).Tooltip(t.Path).Children(func() {
+						ui.Text(line).Style(caption, s.MaxWidth(s.Percent(42)), s.MinWidth(0))
+						ui.Text("·").Style(caption, s.NoShrink(true))
+						ui.Text(location).Style(caption, grow, s.FontSize(11.5))
+					})
 				})
 			})
 		})
@@ -210,7 +260,7 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 			return "添加歌词"
 		}
 		ui.Button("").Style(ghost, lyricCol, s.Height(32), s.Padding(0), s.TextColor(muted), s.Hover(s.TextColor(blue))).
-			OnClick(func() { a.active.Set(id); a.tab.Set("lyrics") }).Label(tip).Tooltip(tip).Children(func() {
+			OnClick(func() { a.editSongLyrics(id) }).Label(tip).Tooltip(tip).Children(func() {
 			ui.Show(hasLyrics, func() {
 				icon("captions", 16).Style(s.TextColor(body), s.When(row.Selected, s.TextColor(blue)))
 			}, func() {
@@ -222,5 +272,11 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 			duration = "—"
 		}
 		ui.Text(duration).Style(label, timeCol, s.FontSize(13), s.TextColor(muted), s.When(row.Selected, s.TextColor(blue)), wash)
-	}).Label(fmt.Sprintf("%s · %s", t.DisplayTitle(), t.Artist))
+	}).Label(func() string {
+		name := titleText() + " · " + artist()
+		if location != "" {
+			name += " · " + location
+		}
+		return name
+	})
 }

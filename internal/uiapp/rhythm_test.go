@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -51,12 +52,77 @@ func TestRhythmImport(t *testing.T) {
 	if r, err := db.Track(p.FirstID); err != nil || r.Path != regular {
 		t.Fatal(r, err)
 	}
-	for _, paths := range [][]string{{game}, {nested}, {filepath.Dir(nested)}, {game, nested}} {
+	for _, paths := range [][]string{{filepath.Dir(nested)}, {game, nested}} {
 		p, r, err := db.OpenForEdit(t.Context(), paths, nil)
 		if err != nil || r != nil || p.Blocked != len(paths) || p.FirstID != 0 || p.Stored != 0 {
 			t.Fatal(paths, p, err)
 		}
 	}
+	for _, path := range []string{game, nested} {
+		p, r, err := db.OpenForEdit(t.Context(), []string{path}, nil)
+		if err != nil || !p.ManualRhythm || r == nil || r.ID == 0 || r.Path != path {
+			t.Fatal(p, err)
+		}
+		visible, err := db.Query(t.Context(), library.Query{RevealRhythm: r.ID})
+		if err != nil || visible.Counts.All != 2 || visible.IDs.Len() != 2 || visible.IDs.Index(r.ID) < 0 {
+			t.Fatal(visible, err)
+		}
+	}
+	for _, q := range []library.Query{{}, {Filter: "lyrics"}, {Sort: "title"}, {Text: "music"}} {
+		res, err := db.Query(t.Context(), q)
+		if err != nil || res.Counts.All != 1 || res.Counts.Lyrics != 1 || res.IDs.Len() > 1 || res.IDs.Len() > 0 && res.IDs.At(0) != p.FirstID {
+			t.Fatal(q, res, err)
+		}
+	}
+}
+
+type rhythmClient struct{ onlineClient }
+
+func (rhythmClient) SearchWith(_ context.Context, _ match.Query, scope string, _ match.Options, _ *match.Result, receive func(match.Result)) match.Result {
+	if scope != match.OnlyLyrics {
+		return match.Result{}
+	}
+	r := match.Result{Finished: 1, Total: 1, List: []match.Candidate{{Source: match.NetEase, ID: "1", Tags: media.Tags{"TITLE": {"unwanted"}}, Lyrics: "[00:01.00]lyrics"}}}
+	receive(r)
+	return r
+}
+
+func (rhythmClient) ResolveWith(_ context.Context, c match.Candidate, scope string, _ match.Options) match.Resolved {
+	if scope != match.OnlyLyrics {
+		return match.Resolved{}
+	}
+	return match.Resolved{Candidate: c, Cover: []byte("unwanted")}
+}
+
+func TestRhythmManualLyrics(t *testing.T) {
+	path := tempWave(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "hard.osu"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, path)
+	defer a.shutdown()
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && tt.HasText("重新隐藏") })
+	a.online = rhythmClient{}
+	a.startMatch(match.OnlyCover)
+	eventually(t, tt, func() bool { return tt.HasText("应用所选  ·  1 项") })
+	if !tt.HasText("仅歌词") || tt.HasText("仅封面") || a.tab.Peek() != "lyrics" {
+		t.Fatal("unexpected scope", tt.Texts())
+	}
+	if err := tt.Click("应用所选  ·  1 项"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, tt, func() bool { return a.current.Peek().patch.Tags.First("LYRICS") != "" })
+	a.save()
+	eventually(t, tt, func() bool {
+		return !a.writing.Peek() && !a.querying.Peek() && a.current.Peek() != nil && a.current.Peek().record.HasLyrics
+	})
+	if r, err := media.Read(path); err != nil || r.Title != "" || r.HasCover || !r.HasLyrics {
+		t.Fatal(r.Summary, err)
+	}
+	if err := tt.Click("重新隐藏"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, tt, func() bool { return a.ids.Peek().Len() == 0 && a.current.Peek() == nil })
 }
 
 func TestRhythmSingleLookup(t *testing.T) {
@@ -72,6 +138,23 @@ func TestRhythmSingleLookup(t *testing.T) {
 	if a.dirty.PeekLen() != 0 {
 		t.Fatal("created a game draft")
 	}
+}
+
+func TestRhythmSwitchAway(t *testing.T) {
+	game, regular := tempWave(t), tempWave(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(game), "song.sm"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, regular)
+	defer a.shutdown()
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() })
+	id := a.active.Peek()
+	a.importPaths([]string{game})
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.current.Peek().lyricsOnly && a.ids.Peek().Len() == 2 })
+	a.active.Set(id)
+	eventually(t, tt, func() bool {
+		return a.ids.Peek().Len() == 1 && a.current.Peek() != nil && a.current.Peek().record.Path == regular && !a.current.Peek().lyricsOnly
+	})
 }
 
 func TestRhythmCompletion(t *testing.T) {

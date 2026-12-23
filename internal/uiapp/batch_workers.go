@@ -5,24 +5,10 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	"meikotag/internal/match"
 )
 
 func (j job) networkMatch() bool {
 	return !j.drafts && j.scope != "" && j.source != fileSource && j.source != echoSource
-}
-
-func (j job) workers() int {
-	switch {
-	case j.output != "" || len(j.renames) != 0:
-		// Exports can compete for the same name. A rename is one transaction.
-		return 1
-	case j.networkMatch() && (j.scope == match.OnlyTags || j.scope == match.OnlyLyrics):
-		return 4
-	default:
-		return 3
-	}
 }
 
 // Show completions immediately even when an earlier track is still waiting

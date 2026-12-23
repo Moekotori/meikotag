@@ -3,6 +3,7 @@ package uiapp
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -59,18 +60,20 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 	}
 	type page struct{ state, num int }
 	initial := page{}
-	names := []string{"已处理", "已写入", "已跳过", "失败"}
-	sizes := []int{r.Done, r.Written, r.Skipped, r.Failed}
-	colors := []s.Color{body, green, muted, danger}
+	names := []string{"已处理", "已写入", "已跳过", "失败", "未处理", "待手选"}
+	sizes := []int{r.Done, r.Written, r.Skipped, r.Failed, r.Total - r.Done, r.ToReview}
+	colors := []s.Color{body, green, muted, danger, blue, amber}
 	if r.Options != "" && r.Total > r.Done {
 		initial.state = library.Pending
-		names = append(names, "未处理")
-		sizes = append(sizes, r.Total-r.Done)
-		colors = append(colors, blue)
+	} else if r.ToReview > 0 && r.Failed == 0 {
+		initial.state = library.MatchReview
 	}
 	sel := ui.NewSignal(initial)
 	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
 		for i, n := range names {
+			if i == library.Pending && (r.Options == "" || sizes[i] <= 0) || i == library.MatchReview && r.ToReview == 0 {
+				continue
+			}
 			action("", n+"  "+count(sizes[i]), ghost, func() { sel.Set(page{state: i}) }).Style(smallStyle, s.When(func() bool { return sel.Get().state == i }, s.Background(tint), s.TextColor(blue)))
 		}
 	})
@@ -104,10 +107,29 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 				}
 				ui.ScrollView().Style(grow).Children(func() {
 					for _, row := range rows {
-						ui.Button("").Label("定位 "+row.Title).Style(ghost, rowline, s.Radius(0), s.Height(47), s.NoShrink(true), s.Padding(0, 12), s.Gap(12)).Disabled(row.ID == 0).OnClick(func() { a.openResult(row.ID) }).Children(func() {
+						review := row.State == library.Skipped && strings.HasPrefix(row.Note, reviewPrefix)
+						labelText := "定位 " + row.Title
+						if review {
+							labelText = "手选 " + row.Title
+						}
+						ui.Button("").Label(labelText).Style(ghost, rowline, s.Radius(0), s.Height(47), s.NoShrink(true), s.Padding(0, 12), s.Gap(12)).Disabled(row.ID == 0).OnClick(func() {
+							if review && !a.dirty.PeekHas(row.ID) {
+								a.reviewReportMatch(r, row.ID)
+								return
+							}
+							a.openResult(row.ID)
+						}).Children(func() {
 							ui.Text(names[row.State]).Style(caption, s.TextColor(colors[row.State]), s.Width(46), s.NoShrink(true))
 							ui.Text(row.Title).Style(label, s.Width(s.Percent(36))).Tooltip(row.Path)
-							ui.Text(row.Note).Style(caption, grow).Tooltip(row.Note)
+							ui.Text(strings.TrimPrefix(row.Note, reviewPrefix)).Style(caption, grow).Tooltip(row.Note)
+							if review {
+								ui.Text(func() string {
+									if a.dirty.Has(row.ID) {
+										return "已暂存"
+									}
+									return "手选"
+								}).Style(subhead, s.TextColor(blue), s.NoShrink(true))
+							}
 							icon("chevron-right", 14).Style(s.TextColor(muted))
 						})
 					}
@@ -128,6 +150,8 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 				if r.Done < r.Total {
 					action("list-restart", "继续未完成项", gentle, func() { a.resumeJob(r, false) }).Style(smallStyle)
 				}
+			} else if p.state == library.MatchReview {
+				ui.Text("点击手选，结果先存入草稿").Style(caption)
 			} else {
 				ui.Text("点击曲目定位到文件").Style(caption)
 			}

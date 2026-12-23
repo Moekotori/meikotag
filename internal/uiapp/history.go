@@ -27,14 +27,8 @@ func sameDraft(x, y draft) bool {
 }
 func (a *App) setDrafts(next changeset) {
 	for id, d := range next {
-		if d.patch.Empty() {
-			delete(a.drafts, id)
-			a.dirty.Delete(id)
-		} else {
-			d.onDisk = false
-			a.drafts[id] = d
-			a.dirty.Add(id)
-		}
+		d.onDisk = false
+		a.replaceDraft(id, d)
 	}
 	a.rememberDrafts(next)
 }
@@ -142,7 +136,7 @@ func (a *App) refreshDrafts(changes changeset) {
 		}
 		a.load(a.active.Peek())
 	}
-	if a.filter.Peek() == "dirty" {
+	if a.usesDrafts() {
 		a.clearChecks()
 		a.refresh(0, false)
 	} else {
@@ -179,8 +173,17 @@ func (a *App) publishProfile(e *editor, key, profile string) {
 		next.patch.Tags = e.patch.Tags.Copy()
 		next.hasLyrics = e.hasLyrics()
 	}
+	if key != "" && key != "TITLE" && key != "ARTIST" && key != "ALBUM" && prev.view != nil && prev.hasLyrics == next.hasLyrics && prev.stamp == stamp {
+		next.view = prev.view
+	} else {
+		next = next.projected(e.record.Summary)
+	}
 	if !a.continueTyping(id, key, next) {
 		a.publish(changeset{id: next}, key)
+	}
+	// Allow the user to finish the field that just satisfied a filter.
+	if a.usesDrafts() {
+		a.refreshOnLeave = id
 	}
 	e.fields.Update(inc)
 }
@@ -218,7 +221,7 @@ func patchOn(r media.Record, existing, add media.Patch) draft {
 	if add.ChangeCover {
 		e.changeArtwork(add)
 	}
-	return draft{stamp: r.Stamp, revision: r.Revision, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}
+	return draft{stamp: r.Stamp, revision: r.Revision, patch: e.patch, hasLyrics: e.hasLyrics(), lyricsKnown: true}.projected(r.Summary)
 }
 func (a *App) pruneSaved(ids *selection) {
 	prune := func(steps []draftStep) []draftStep {

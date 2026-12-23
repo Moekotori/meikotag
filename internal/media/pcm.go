@@ -39,7 +39,18 @@ func OpenPCM(f *os.File) (*PCMDecoder, error) {
 	}
 	d := &PCMDecoder{f: f}
 	r := Record{Summary: Summary{Path: f.Name(), Format: fileFormat(f.Name()), Stamp: Stamp{Size: fi.Size()}}, Tags: Tags{}}
-	if r.Format == "CAF" {
+	if r.Format == "AU" || r.Format == "SND" {
+		head, e := readAt(f, 0, 24)
+		if e != nil {
+			return nil, e
+		}
+		a, e := inspectAU(&r, head)
+		if e != nil {
+			return nil, e
+		}
+		d.add(a.start, a.size)
+		d.codec, d.order, d.signed8, d.bits, d.block = a.codec, be, true, r.Bits, r.Bits*r.Channels/8
+	} else if r.Format == "CAF" {
 		info, e := inspectCAF(f, &r)
 		if e != nil {
 			return nil, e

@@ -106,7 +106,9 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 		})
 	})
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.TextInput(term).OnChange(reset).OnSubmit(search).Label("搜索专辑名").Placeholder("专辑名或艺术家").Style(fieldStyle, grow).Disabled(busy.Get)
+		input := ui.TextInput(term).OnChange(reset).OnSubmit(search)
+		ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(input, term) })
+		input.Label("搜索专辑名").Placeholder("专辑名或艺术家").Style(fieldStyle, grow).Disabled(busy.Get)
 		action("search", "搜索专辑", primary, search).Disabled(busy.Get)
 	})
 	ui.Row().Style(grow, s.Gap(16), s.Align(s.Stretch)).Children(func() {
@@ -117,13 +119,18 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 					ui.Text("搜索结果将在这里显示").Style(caption, s.Padding(18))
 					return
 				}
-				ui.List(items, func(x match.Album) string { return x.ID }, func(x match.Album, row ui.ListRow) {
+				list := ui.List(items, func(x match.Album) string { return x.ID }, func(x match.Album, row ui.ListRow) {
 					active := func() bool { return selected.Get() == row.Index() }
 					ui.Column().Style(s.Height(62), s.Justify(s.Center), s.Padding(0, 14), s.Gap(5), rowline, s.Hover(s.Background(hover)), s.When(active, s.Background(tint)), s.Cursor(s.CursorPointer)).OnClick(func() { choose(ui.Untrack(row.Index), x) }).Children(func() {
 						ui.Text(x.Title).Style(subhead, s.When(active, s.TextColor(blue))).Tooltip(x.Title)
 						ui.Text(fmt.Sprintf("%s  ·  %s  %s  ·  %d 首", x.Artist, x.Date, x.Country, x.Count)).Style(caption)
 					})
-				}).RowHeight(62).Style(grow)
+				}).RowHeight(62)
+				list.Style(grow).Label("专辑候选").Tooltip("Alt+↑ / ↓ 切换专辑")
+				candidateKeys(len(items), selected.Peek, func(i int) {
+					choose(i, items[i])
+					list.ScrollTo(i, 0)
+				})
 			})
 		})
 		ui.Column().Style(s.Width(207), s.Gap(11), s.Align(s.Center)).Children(func() {
@@ -140,7 +147,7 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 			a.organizer.Set(nil)
 			a.preparePlan(planOptions{mode: "专辑封面", ids: w.ids, empty: empty.Peek(), cover: pic})
 		}).Disabled(func() bool { return cover.Get() == nil || busy.Get() })
-		action("album", "整专配对", primary, func() {
+		dialogAction("album", "整专配对", func() {
 			i := selected.Peek()
 			if i < 0 || i >= len(records.Peek()) {
 				return
@@ -173,6 +180,6 @@ func (a *App) albumSearch(w *organizer, panel ui.Element, empty *ui.Signal[bool]
 					a.preparePlan(o)
 				})
 			}()
-		}).Disabled(func() bool { return selected.Get() < 0 || busy.Get() })
+		}, func() bool { return selected.Get() < 0 || busy.Get() })
 	})
 }

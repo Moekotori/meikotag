@@ -13,8 +13,8 @@ import (
 
 func TestTrackPoolOrderAndLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		workers := (job{batchPanel: batchPanel{scope: match.OnlyLyrics}, source: webSource}).workers()
-		if workers <= 1 || workers > 4 || (job{output: "folder"}).workers() != 1 {
+		workers := (job{batchPanel: batchPanel{scope: match.OnlyLyrics}, source: webSource}).concurrency()
+		if workers != defaultParallel || (job{output: "folder"}).concurrency() != 1 {
 			t.Fatal("unexpected fanout", workers)
 		}
 		var current, peak atomic.Int32

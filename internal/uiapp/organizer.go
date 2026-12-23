@@ -14,6 +14,7 @@ import (
 )
 
 type organizer struct {
+	collection    *collectionView
 	mode          string
 	ids           []int64
 	text          string
@@ -27,21 +28,17 @@ func (a *App) organizeDisabled() bool {
 }
 
 func (a *App) organizeMenu(m *ui.Menu) {
+	a.collectionMenu(m)
+	m.Separator()
 	off := a.organizeDisabled()
 	m.Item(actionsMode+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
-	m.Item(artworkMode + "…").Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
+	m.Item(artworkMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyP).Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
 	m.Separator()
-	for _, name := range []string{pasteMode, albumMode, folderMode, numberMode, extractMode, renameMode, exportMode} {
-		if name == numberMode || name == exportMode {
+	for _, k := range a.organizeKeys() {
+		if k.name == numberMode || k.name == exportMode {
 			m.Separator()
 		}
-		item := m.Item(name + "…").Disabled(off).OnClick(func() { a.organize(name) })
-		if name == pasteMode {
-			item.Shortcut(ui.Cmd, ui.KeyI)
-		}
-		if name == albumMode {
-			item.Shortcut(ui.Cmd|ui.Shift, ui.KeyM)
-		}
+		m.Item(k.name+"…").Shortcut(k.mods, k.key).Disabled(off).OnClick(k.run)
 	}
 	m.Separator()
 	m.Item("撤销草稿修改").Disabled(len(a.past) == 0 || a.writing.Peek()).Shortcut(ui.Cmd, ui.KeyZ).OnClick(func() { a.draftHistory(false) })
@@ -60,12 +57,8 @@ func (a *App) organize(mode string) {
 		a.organizer.Set(&organizer{mode: mode, exportTargets: selection})
 		return
 	}
-	maxRows := 10000
-	if mode == pasteMode || mode == albumMode {
-		maxRows = 2000
-	}
-	if selection.n > maxRows {
-		a.c.Toast("请选择不超过 " + count(maxRows) + " 首歌曲进行预览")
+	if (mode == pasteMode || mode == albumMode) && selection.n > 2000 {
+		a.c.Toast("整专配对每次至多 2,000 首")
 		return
 	}
 	ids := slices.AppendSeq(make([]int64, 0, selection.n), selection.ids)
@@ -73,6 +66,10 @@ func (a *App) organize(mode string) {
 }
 
 func (a *App) organizeDialog(w *organizer, panel ui.Element) {
+	if w.collection != nil {
+		a.collectionDialog(w.collection, panel)
+		return
+	}
 	panel.Style(s.Width(670), s.MaxWidth(s.Percent(93)), s.MaxHeight(s.Percent(91)), s.Gap(16), s.Padding(23), s.Radius(13), enter)
 	close := func() { a.organizer.Set(nil) }
 	dialogTitle("album", w.mode, close)
@@ -157,7 +154,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	autoDisc, totals := ui.NewSignal(c.ByDisc), ui.NewSignal(c.Totals)
 	switch w.mode {
 	case pasteMode:
-		ui.Text("粘贴官网曲目、Markdown 表格或多行署名。支持 DISC、Vocal、作曲、原曲和編曲等字段。").Style(caption, s.MaxLines(2))
+		a.tracklistImport(w, text)
 		ui.TextArea(text).Label("曲目表原文").Placeholder("DISC 1\n01. Artist - Title 03:45\n02. Another song\nVocal：歌手\nArrange：编曲者").Style(fieldStyle, s.Height(285), s.LineHeight(1.45)).AutoFocus()
 	case folderMode:
 		ui.Text("按 cover、folder、front、album 查找同目录图片。CD1、Disc 2 等目录还会查找上一级。仅预览不会改动音频。").Style(label, s.MaxLines(3), s.LineHeight(1.6))
@@ -225,7 +222,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 	ui.Row().Style(s.Gap(9)).Children(func() {
 		ui.Spacer()
 		action("", "取消", button, close)
-		action("table-2", "识别并预览", primary, func() {
+		dialogAction("table-2", "识别并预览", func() {
 			o := planOptions{ids: w.ids, mode: w.mode, empty: empty.Peek(), text: text.Peek(), playlistDir: playlistDir.Peek(), byDisc: autoDisc.Peek(), totals: totals.Peek()}
 			var err error
 			switch w.mode {
@@ -247,7 +244,7 @@ func (a *App) organizeDialog(w *organizer, panel ui.Element) {
 			}
 			close()
 			a.preparePlan(o)
-		})
+		}, nil)
 	})
 }
 

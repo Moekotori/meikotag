@@ -58,10 +58,11 @@ func (o Order) Restrict(ctx context.Context, allowed Order) (Order, error) {
 // A report may be replaced between opening the dialog and requesting the
 // selection. Read both the run identifier and all matching IDs together.
 func (s *Store) ReportSelection(ctx context.Context, started int64, state int) (Order, error) {
-	if state < AnyState || state > Failed {
+	where, args := reportFilter(state)
+	if where == "" {
 		return Order{}, errors.New("无效的报告分组")
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT track_id FROM job_items WHERE track_id IS NOT NULL AND (?=0 OR state=?) AND (SELECT started FROM last_job WHERE single=1)=? ORDER BY track_id", state, state, started)
+	rows, err := s.db.QueryContext(ctx, "SELECT track_id FROM job_items"+where+" AND track_id IS NOT NULL AND (SELECT started FROM last_job WHERE single=1)=? ORDER BY track_id", append(args, started)...)
 	if err != nil {
 		return Order{}, err
 	}

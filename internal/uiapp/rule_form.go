@@ -7,6 +7,7 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"meikotag/internal/charset"
 	"meikotag/internal/organize"
 )
 
@@ -140,8 +141,7 @@ func (a *App) rulesDialog(req *sheetRequest, panel ui.Element) {
 			back.initial = v
 			a.preparePlan(planOptions{mode: actionsMode, ids: req.ids, rules: program, backTo: &back})
 		}
-		ui.Shortcut(ui.Cmd, ui.KeyEnter, apply)
-		action(ico, cta, primary, apply).Tooltip(cta + "  ·  Ctrl+Enter")
+		dialogAction(ico, cta, apply, nil)
 	})
 }
 
@@ -215,7 +215,7 @@ func (f *ruleForm) step(i int, l formLine) {
 				icon("arrow-right", 13).Style(s.TextColor(muted))
 				input(l.to, "替换为", "替换为")
 			case "encoding":
-				sets := []string{"Latin-1", "Windows-1252", "Windows-1251", "UTF-8", "GB18030", "Big5", "Shift JIS", "EUC-JP", "EUC-KR"}
+				sets := charset.Names()
 				ui.SelectNamed(l.from, sets, func(v string) string { return v }).Style(grow, s.Height(34)).Label("原显示编码")
 				icon("arrow-right", 13).Style(s.TextColor(muted))
 				ui.SelectNamed(l.to, sets, func(v string) string { return v }).Style(grow, s.Height(34)).Label("正确编码")

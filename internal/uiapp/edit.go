@@ -130,7 +130,7 @@ func (a *App) exportPicture(e *editor, b []byte, stem string) {
 // Remove a completed draft from the filtered list only after an explicit
 // restore. Requerying on every keystroke can unmount an active text field.
 func (a *App) afterRestore(id int64) {
-	if a.filter.Peek() == "dirty" && !a.dirty.PeekHas(id) {
+	if a.usesDrafts() && (a.filter.Peek() != "dirty" || !a.dirty.PeekHas(id) || a.search.Peek() != "") {
 		a.clearChecks()
 		a.refresh(0, false)
 	}
@@ -144,8 +144,7 @@ func (a *App) reload() {
 	fn := func() {
 		a.forgetHistory([]int64{id})
 		if _, dirty := a.drafts[id]; dirty {
-			delete(a.drafts, id)
-			a.dirty.Delete(id)
+			a.replaceDraft(id, draft{})
 			a.rememberDrafts(changeset{id: {}})
 		}
 		a.load(id)
@@ -203,6 +202,7 @@ func (a *App) save() {
 		var counts library.Counts
 		var snapshots, counted bool
 		if err == nil {
+			a.notifyEchoSaved(after.Path)
 			ix = a.db.RecordFill(after, rec, filled)
 			if ix == nil && plain {
 				var statErr error
@@ -223,8 +223,7 @@ func (a *App) save() {
 				return
 			}
 			a.forgetHistory([]int64{id})
-			delete(a.drafts, id)
-			a.dirty.Delete(id)
+			a.replaceDraft(id, draft{})
 			if ix == nil && cover != nil && len(after.Cover) > 0 {
 				// Save verified the artwork bytes, even for a text-only edit.
 				a.thumbs.remember(artKey{after.Path, after.Stamp}, cover)
@@ -244,6 +243,9 @@ func (a *App) save() {
 			if ix != nil {
 				a.notice(fmt.Errorf("音频已保存，索引更新失败 · %w", ix))
 				return
+			}
+			if a.mode.Peek() == simpleMode {
+				a.hideTips.Set(true)
 			}
 			message := "已保存 · " + after.DisplayTitle()
 			if after.ExternalTags() {
@@ -277,6 +279,7 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 		if err == nil {
 			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(ctx, id, receipt.Path) })
 			if err == nil {
+				a.notifyEchoSaved(r.Path)
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
 			}
 		}

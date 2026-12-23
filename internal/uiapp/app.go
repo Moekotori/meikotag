@@ -26,6 +26,7 @@ import (
 )
 
 type draft struct {
+	view                   *library.DraftView
 	filled                 string
 	onDisk                 bool
 	stamp                  media.Stamp
@@ -34,6 +35,7 @@ type draft struct {
 	hasLyrics, lyricsKnown bool
 }
 type editor struct {
+	lyricsOnly bool
 	external   organize.Artwork
 	record     media.Record
 	patch      media.Patch
@@ -102,6 +104,9 @@ type question struct {
 }
 type App struct {
 	choices         toolChoices
+	mode            *ui.Signal[int]
+	hideTips        *ui.Signal[bool]
+	practice        *ui.Signal[bool]
 	prefPending     func()
 	prefSaved       map[string]string // prefLock protects the last successful snapshot
 	updates         *updatePanel
@@ -115,6 +120,7 @@ type App struct {
 	draftSeq        uint64
 	qq, amll, smart *ui.Signal[bool]
 	cell            *ui.Signal[cellTarget]
+	submitCell      func(then func())
 	plan            *ui.Signal[*reviewPlan]
 	organizer       *ui.Signal[*organizer]
 	past, future    []draftStep
@@ -124,6 +130,8 @@ type App struct {
 	win             *mygo.Window
 	c               *ui.Context
 	args            []string
+	completion      *echoCompletion
+	echoSaves       *echoReceipts
 	online          onlineClient
 	player          *playback
 	thumbs          *artCache
@@ -135,6 +143,8 @@ type App struct {
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
+	diskCounts, draftDelta                               library.Counts
+	refreshOnLeave                                       int64
 	snapshots                                            *ui.Signal[bool]
 	filter, search, sort, tab                            *ui.Signal[string]
 	desc, scanning, loading, dragging, writing, querying *ui.Signal[bool]
@@ -147,6 +157,8 @@ type App struct {
 	queryCancel, scanCancel, loadCancel                  context.CancelFunc
 	querySeq, loadSeq                                    int
 	revealTarget                                         int64
+	reviewSeq                                            uint64
+	rhythmID                                             int64
 	opening                                              *media.Record
 	pages                                                map[int64]*page
 	epoch                                                *ui.Signal[int]
@@ -182,15 +194,14 @@ func New(db *library.Store, args []string) *App {
 	b := ui.NewSignal[bool]
 	str := ui.NewSignal[string]
 	threshold, _ := strconv.Atoi(db.Preference("threshold"))
-	if threshold < 90 || threshold > 100 {
-		threshold = 96
-	}
+	threshold = match.Threshold(threshold)
 	parallel, _ := strconv.Atoi(db.Preference("parallel"))
-	if parallel < 1 || parallel > 8 {
-		parallel = 4
+	if parallel < 1 || parallel > maxParallel {
+		parallel = defaultParallel
 	}
 	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
 		page:      ui.NewSignal(workspacePage),
+		practice:  b(false),
 		studio:    ui.NewSignal[*lyricDesk](nil),
 		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
@@ -304,7 +315,17 @@ func (a *App) connect() {
 	a.restoreWallpaper()
 	a.player = newPlayback(a)
 	a.thumbs = newArtCache(a)
-	ui.Watch(a.active.Get, func(id, _ int64) { a.load(id) })
+	ui.Watch(a.active.Get, func(id, previous int64) {
+		if previous != 0 && previous == a.refreshOnLeave && id != previous && !a.querying.Peek() {
+			a.refresh(0, false)
+		}
+		if a.rhythmID != 0 && previous == a.rhythmID && id != previous {
+			a.rhythmID = 0
+			a.clearChecks()
+			a.refresh(0, false)
+		}
+		a.load(id)
+	})
 	ui.Watch(func() *editor {
 		if tab := a.tab.Get(); tab == "lyrics" || tab == "preview" || a.studio.Get() != nil {
 			return a.current.Get()
@@ -316,7 +337,7 @@ func (a *App) connect() {
 	}, func(q, previous library.Query) {
 		// An explicit audio file will refresh and reveal its own row when
 		// indexed. Don't decode an unrelated first track while it opens.
-		if previous == (library.Query{}) && len(a.args) == 1 && media.Supported(a.args[0]) {
+		if previous == (library.Query{}) && (a.completion != nil || len(a.args) == 1 && media.Supported(a.args[0])) {
 			return
 		}
 		a.focusResults = false
@@ -355,7 +376,9 @@ func (a *App) connect() {
 			}
 		})
 	}
-	if len(a.args) != 0 {
+	if a.completion != nil {
+		a.c.Post(a.openEchoSelection)
+	} else if len(a.args) != 0 {
 		a.c.Post(func() { a.importSources(a.args, true) })
 	}
 }
@@ -376,6 +399,8 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.queryCancel = cancel
 	q := library.Query{Text: a.search.Peek(), Filter: a.filter.Peek(), Sort: a.sort.Peek(), Desc: a.desc.Peek()}
+	a.refreshOnLeave = 0
+	q.RevealRhythm = a.rhythmID
 	scope := a.work.scope.Peek()
 	if scope != nil && target != 0 && scope.ids.Index(target) < 0 {
 		a.work.scope.Set(nil)
@@ -391,6 +416,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	if q.Filter == "dirty" {
 		dirty = a.dirty.PeekKeys()
 	}
+	views, restore := a.listDrafts(q)
 	a.querying.Set(true)
 	go func() {
 		if delay > 0 {
@@ -400,7 +426,18 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			case <-time.After(delay):
 			}
 		}
-		result, err := a.db.QueryWithDrafts(ctx, q, dirty)
+		var recovered map[int64]*library.DraftView
+		var err error
+		if len(restore) > 0 {
+			recovered, err = a.db.DraftViews(ctx, restore)
+			for _, view := range recovered {
+				views = append(views, view)
+			}
+		}
+		var result library.Results
+		if err == nil {
+			result, err = a.db.QueryWithDrafts(ctx, q, dirty, views...)
+		}
 		if err == nil && scope != nil {
 			result.IDs, err = result.IDs.Restrict(ctx, scope.ids)
 		}
@@ -426,8 +463,9 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			start = selectedRow / pageSize * pageSize
 		}
 		var initialPage map[int64]media.Summary
+		var peers map[int64]string
 		if result.IDs.Len() > 0 && err == nil && ctx.Err() == nil {
-			initialPage, err = a.db.Page(ctx, result.IDs.Copy(start, min(start+pageSize, result.IDs.Len())))
+			initialPage, peers, err = a.db.DisplayPage(ctx, result.IDs.Copy(start, min(start+pageSize, result.IDs.Len())))
 		}
 		if ctx.Err() != nil {
 			return
@@ -449,7 +487,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 			a.pages = make(map[int64]*page)
 			if len(initialPage) > 0 {
-				a.pages[result.IDs.At(start)] = &page{data: ui.NewSignalFunc(initialPage, nil), last: time.Now()}
+				a.pages[result.IDs.At(start)] = &page{data: ui.NewSignalFunc(initialPage, nil), peers: peers, last: time.Now()}
 			}
 			if result.IDs.Len() != a.ids.Peek().Len() {
 				// Do not expand "select all" to newly scanned tracks, or
@@ -460,6 +498,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 				a.selectedAnchor = -1
 			}
 			a.ids.Set(result.IDs)
+			a.prepareEchoCompletion(scope, result.IDs)
 			if scope != nil && a.work.selectScope == scope {
 				a.work.selectScope = nil
 				a.clearChecks()
@@ -468,7 +507,13 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 			a.epoch.Update(inc)
 			a.snapshots.Set(result.HasSnapshots)
-			a.counts.Set(result.Counts)
+			for id, view := range recovered {
+				if d := a.drafts[id]; d.onDisk && d.view == nil {
+					d.view, d.hasLyrics, d.lyricsKnown = view, view.Track.HasLyrics, true
+					a.replaceDraft(id, d)
+				}
+			}
+			a.setCounts(result.Counts)
 			if row >= 0 {
 				a.opening = record
 				if old == target {
@@ -563,6 +608,10 @@ func (a *App) load(id int64) {
 	if resume {
 		a.player.auditionID = id
 	}
+	complete := a.completion != nil && a.completion.single == id && id != 0
+	if a.completion != nil && a.completion.single != 0 {
+		a.completion = nil
+	}
 	a.loadSeq++
 	seq := a.loadSeq
 	// Retain list labels but release large recovered text and cover buffers
@@ -627,7 +676,7 @@ func (a *App) load(id int64) {
 				if counts, _, e := a.db.Statistics(ctx); e == nil {
 					a.c.Post(func() {
 						if seq == a.loadSeq {
-							a.counts.Set(counts)
+							a.setCounts(counts)
 						}
 					})
 				}
@@ -690,17 +739,21 @@ func (a *App) load(id int64) {
 			mutable := d.patch
 			mutable.Tags = d.patch.Tags.Copy()
 			e := &editor{record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
+			e.lyricsOnly = id == a.rhythmID
 			e.sidecarCtx = ctx
-			e.lyricKey = ui.NewSignal(e.initialLyricKey())
+			e.lyricKey = ui.NewSignal(e.lyricLane(a.mode.Peek() == simpleMode))
 			if !a.hideEcho.Peek() {
 				e.echo = details
 			}
 			if edited && !d.lyricsKnown {
 				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
-				a.drafts[id] = d
+				a.replaceDraft(id, d.projected(r.Summary))
 			}
 			a.thumbs.showActive(e)
 			a.current.Set(e)
+			if complete && !e.stale {
+				a.startMatch(match.All)
+			}
 			if !withEcho && !a.hideEcho.Peek() {
 				a.reloadEchoDetails(e)
 			}
@@ -721,7 +774,7 @@ func (a *App) load(id int64) {
 			}
 			if updated {
 				if refreshed && counts.All == a.counts.Peek().All {
-					a.counts.Set(counts)
+					a.setCounts(counts)
 					a.snapshots.Set(provisional)
 				}
 				for _, pg := range a.pages {
@@ -841,6 +894,11 @@ func (a *App) importSources(paths []string, startup bool) {
 			if err == nil && len(paths) == 1 && media.Supported(paths[0]) && p.Seen == 1 && p.Failed == 0 && a.filter.Peek() == "all" && a.search.Peek() == "" {
 				target = p.FirstID
 			}
+			a.rhythmID = 0
+			if p.ManualRhythm && target != 0 {
+				a.rhythmID = target
+				a.tab.Set("lyrics")
+			}
 			a.refreshAndOpen(0, false, target, opened)
 			// The visible editor confirms an explicit launch. A timed toast
 			// would wake the idle renderer just to remove itself four seconds
@@ -849,7 +907,9 @@ func (a *App) importSources(paths []string, startup bool) {
 				return
 			}
 			summary := fmt.Sprintf("已索引 %s 首，跳过 %s 首", count(p.Stored), count(p.Skipped))
-			if p.Blocked > 0 {
+			if p.ManualRhythm {
+				summary = "已临时打开音游歌曲，仅支持歌词补全"
+			} else if p.Blocked > 0 {
 				summary = fmt.Sprintf("已索引 %s 首，已屏蔽 %s 个音游路径", count(p.Stored), count(p.Blocked))
 			} else if p.Seen == 0 {
 				summary = "没有找到支持的音乐文件"

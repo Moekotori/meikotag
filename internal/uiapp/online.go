@@ -32,6 +32,7 @@ type scopeChoice struct{ id, name string }
 var scopes = []scopeChoice{{match.All, "全部内容"}, {match.OnlyTags, "仅标签"}, {match.OnlyLyrics, "仅歌词"}, {match.OnlyCover, "仅封面"}}
 
 type matchPanel struct {
+	review               *manualMatch
 	expanded             *ui.Set[string]
 	picks                map[string]fieldPick
 	pickRev              *ui.Signal[int]
@@ -93,6 +94,9 @@ func (a *App) startMatch(scope string) {
 	if e == nil || a.writing.Peek() {
 		return
 	}
+	if e.lyricsOnly {
+		scope = match.OnlyLyrics
+	}
 	var fallback media.Tags
 	if len(e.echo) > 0 && e.echo[0].Warning == "" {
 		fallback = e.echo[0].Tags
@@ -118,21 +122,30 @@ func (a *App) startMatch(scope string) {
 			}
 		}
 	}
-	q := matchQuery(r, fallback)
-	p := &matchPanel{
+	p := newMatchPanel(e, desk, r, scope, matchQuery(r, fallback))
+	a.popMatch.Set(p)
+	a.searchOnline(p)
+}
+
+func newMatchPanel(e *editor, desk *lyricDesk, r media.Record, scope string, q match.Query) *matchPanel {
+	return &matchPanel{
 		editor: e, desk: desk, local: &r, scope: ui.NewSignal(scope), title: ui.NewSignal(q.Title), artist: ui.NewSignal(q.Artist),
 		result: ui.NewSignal[*match.Result](nil), selected: ui.NewSignal(""), detail: ui.NewSignal[*match.Resolved](nil),
 		reason: ui.NewSignal(""), chosen: ui.NewSet[string](), query: q,
 	}
-	a.popMatch.Set(p)
-	a.searchOnline(p)
 }
 func (a *App) searchOnline(p *matchPanel) {
 	a.queryOnline(p, false)
 }
 func (a *App) queryOnline(p *matchPanel, retry bool) {
+	if p.editor.lyricsOnly {
+		p.scope.Set(match.OnlyLyrics)
+	}
 	var prior *match.Result
 	opt := a.onlineOptions()
+	if p.review != nil {
+		opt = p.review.options
+	}
 	if retry {
 		prior = p.result.Peek()
 		if prior == nil || len(prior.Failed()) == 0 || prior.Finished != prior.Total {
@@ -174,7 +187,8 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 		p.manual = false
 	} else {
 		r := *prior
-		r.Finished -= len(r.Failed())
+		r.Reports = slices.DeleteFunc(slices.Clone(prior.Reports), func(v match.SourceReport) bool { return v.Error != "" })
+		r.Finished = len(r.Reports)
 		r.Problems = nil
 		p.result.Set(&r)
 		p.reason.Set("重试失败来源，已保留选择")
@@ -182,6 +196,7 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 	}
 	p.automatic = false
 	track := p.editor.record.Summary
+	manualLyrics := p.editor.lyricsOnly && scope == match.OnlyLyrics
 	receive := func(r match.Result) {
 		if a.popMatch.Peek() != p || p.seq != seq {
 			return
@@ -191,22 +206,21 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 			return
 		}
 		winner := r.List[0]
-		if !retry && r.Finished == r.Total && a.auto.Peek() && p.track().Format != media.SACD {
-			_, reason := match.Automatic(r.List, a.threshold.Peek(), scope == match.OnlyLyrics)
-			if revised || q.Title != strings.TrimSpace(p.title.Peek()) || q.Artist != strings.TrimSpace(p.artist.Peek()) {
-				reason = "已手动修改检索条件，请确认后应用"
-			}
-			p.reason.Set(reason)
-			p.automatic = reason == ""
+		if r.Finished == r.Total {
+			a.recheckAutomatic(p)
 		}
 		if p.selected.Peek() != candidateKey(winner) {
 			a.selectResult(p, winner)
-		} else if p.automatic && p.detail.Peek() != nil {
-			a.finishAutomatic(p)
 		}
 	}
 	go func() {
-		if err := a.db.CheckCompletion(ctx, track, nil); err != nil {
+		var err error
+		if manualLyrics {
+			err = a.db.CheckEcho(ctx, track.ID, track.Path)
+		} else {
+			err = a.db.CheckCompletion(ctx, track, nil)
+		}
+		if err != nil {
 			a.c.Post(func() {
 				if ctx.Err() == nil && a.popMatch.Peek() == p && p.seq == seq {
 					a.popMatch.Set(nil)
@@ -221,26 +235,39 @@ func (a *App) queryOnline(p *matchPanel, retry bool) {
 		}
 	}()
 }
+
+// In the simple editor the checked values always belong to the song
+// currently shown, including when reviewing a skipped batch item.
+func (a *App) simpleMatch(p *matchPanel) bool {
+	return p.desk == nil && a.mode.Peek() == simpleMode
+}
+
 func (a *App) selectResult(p *matchPanel, c match.Candidate) {
 	if p.abort != nil {
 		p.abort()
 	}
 	p.detailSeq++
 	seq := p.detailSeq
-	p.selected.Set(candidateKey(c))
-	p.detail.Set(nil)
-	if !p.manual {
+	key := candidateKey(c)
+	simple := a.simpleMatch(p)
+	reselect := p.selected.Peek() == key && p.detail.Peek() != nil
+	if !p.manual || simple && !reselect {
 		p.clearPicks()
 	}
+	p.selected.Set(key)
+	p.detail.Set(nil)
 	scope := p.scope.Peek()
 	opt := p.options
 	ctx, cancel := context.WithCancel(a.ctx)
 	p.abort = cancel
+	delay := p.manual || p.result.Peek() == nil || p.result.Peek().Finished < p.result.Peek().Total
 	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(105 * time.Millisecond):
+		if delay {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(105 * time.Millisecond):
+			}
 		}
 		d := a.online.ResolveWith(ctx, c, scope, opt)
 		b := decode(d.Cover, 180)
@@ -253,15 +280,19 @@ func (a *App) selectResult(p *matchPanel, c match.Candidate) {
 			}
 			p.image = b
 			p.detail.Set(&d)
-			if !p.manual || p.chosen.PeekLen() == 0 {
+			if !p.manual || p.chosen.PeekLen() == 0 && !(simple && reselect) {
 				a.selectDefaults(p)
 			} else {
 				// A retry can return an updated lyric or a better cover.
 				// Only refresh checked fields from this exact recording.
 				patch := d.ForTrack(scope, p.track(), false)
 				for k := range p.picks {
-					if p.using(&d, k) && (k == coverChange && patch.ChangeCover || len(patch.Tags[k]) > 0) {
-						p.chooseField(&d, patch, k, true)
+					if !p.using(&d, k) {
+						continue
+					}
+					available := k == coverChange && patch.ChangeCover || len(patch.Tags[k]) > 0
+					if available || simple {
+						p.chooseField(&d, patch, k, available)
 					}
 				}
 			}
@@ -312,8 +343,20 @@ func (a *App) selectDefaults(p *matchPanel) {
 	if d == nil {
 		return
 	}
+	if reason := a.defaultBlock(p, d.Candidate); reason != "" {
+		if !p.manual || p.picks == nil {
+			p.clearPicks()
+		}
+		p.reason.Set(reason + "，请手动勾选字段")
+		return
+	}
+	p.reason.Set("")
 	r := p.track()
-	patch := d.ForTrack(p.scope.Peek(), r, a.emptyOnly.Peek())
+	empty := a.emptyOnly.Peek()
+	if p.review != nil {
+		empty = p.review.empty.Peek()
+	}
+	patch := d.ForTrack(p.scope.Peek(), r, empty)
 	if !p.manual || p.picks == nil {
 		p.clearPicks()
 	} else {
@@ -334,7 +377,7 @@ func (a *App) selectDefaults(p *matchPanel) {
 }
 func (a *App) acceptOnline(p *matchPanel, auto bool) {
 	d := p.detail.Peek()
-	if d == nil || a.current.Peek() != p.editor || a.writing.Peek() {
+	if d == nil || p.review == nil && a.current.Peek() != p.editor || a.writing.Peek() {
 		return
 	}
 	if p.chosen.PeekLen() == 0 {
@@ -342,11 +385,25 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 		return
 	}
 	values := p.combined()
+	if p.editor.lyricsOnly {
+		values = media.Patch{Tags: values.Tags}
+		for key := range values.Tags {
+			if !media.IsLyrics(key) {
+				delete(values.Tags, key)
+			}
+		}
+	}
 	if err := values.Validate(); err != nil {
 		a.notice(err)
 		return
 	}
 	if values.Empty() {
+		return
+	}
+	if p.review != nil {
+		if !auto {
+			a.acceptManualMatch(p, values)
+		}
 		return
 	}
 	if desk := p.desk; desk != nil {
@@ -385,6 +442,7 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 	a.c.Toast(fmt.Sprintf("%s · %s · %d 项", v, p.sources(), p.chosen.PeekLen()))
 }
 func (a *App) matching(p *matchPanel, panel ui.Element) {
+	simple := a.simpleMatch(p)
 	if p.pickRev == nil {
 		p.clearPicks()
 	}
@@ -397,21 +455,40 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			p.abort()
 		}
 	})
-	dialogTitle("cloud-download", "联网补全", func() { a.popMatch.Set(nil) })
+	title := "联网补全"
+	if p.review != nil {
+		title = "手选匹配"
+	}
+	dialogTitle("cloud-download", title, func() { a.popMatch.Set(nil) })
 	submit := func() { a.searchOnline(p) }
 	edited := func() {
 		p.automatic = false
+		if !p.manual {
+			p.clearPicks()
+		}
 		p.manual = true
 		p.reason.Set("条件已修改，按 Enter 重新匹配")
 	}
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
-		ui.TextInput(p.title).OnChange(edited).OnSubmit(submit).Label("搜索曲名").Placeholder("曲名").Style(fieldStyle, grow)
+		input := ui.TextInput(p.title).OnChange(edited).OnSubmit(submit)
+		ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(input, p.title) })
+		input.Label("搜索曲名").Placeholder("曲名").Style(fieldStyle, grow)
 		ui.TextInput(p.artist).OnChange(edited).OnSubmit(submit).Label("搜索艺术家").Placeholder("艺术家").Style(fieldStyle, grow)
-		action("search", "重新匹配", primary, submit)
-		a.searchTools(p, submit)
+		action("search", "重新匹配", gentle, submit)
+		if p.review == nil {
+			a.searchTools(p, submit)
+		}
 	})
 	ui.Row().Style(s.Gap(6), s.NoShrink(true)).Children(func() {
-		if p.desk != nil {
+		if p.review != nil {
+			name := "标签和封面"
+			for _, v := range scopes {
+				if v.id == p.scope.Peek() {
+					name = v.name
+				}
+			}
+			ui.Text(name).Style(subhead, s.TextColor(blue))
+		} else if p.desk != nil || p.editor.lyricsOnly {
 			ui.Text("仅歌词").Style(subhead, s.TextColor(blue))
 		} else {
 			tabStrip(scopes, p.scope.Get, func(id string) {
@@ -424,16 +501,31 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			}, 82)
 		}
 		ui.Spacer()
-		ui.Checkbox(a.emptyOnly, "优先填空").OnChange(func() { p.manual = true; p.automatic = false; a.selectDefaults(p); a.savePrefs() }).Tooltip("调整当前候选的默认勾选，保留其他来源的选择")
-		ui.Checkbox(a.auto, "自动应用").OnChange(func() {
-			a.savePrefs()
-			if !a.auto.Peek() {
-				p.automatic = false
-			} else {
-				a.searchOnline(p)
+		empty := a.emptyOnly
+		if p.review != nil {
+			empty = p.review.empty
+		}
+		tip := "调整当前候选的默认勾选，保留其他来源的选择"
+		if simple {
+			tip = "默认只勾选缺少的内容，已有内容可以手动勾选替换"
+		}
+		ui.Checkbox(empty, "优先填空").OnChange(func() {
+			p.manual = true
+			p.automatic = false
+			a.selectDefaults(p)
+			if p.review == nil {
+				a.savePrefs()
 			}
-		}).Tooltip("无歧义且达到阈值时自动填入草稿")
-		ui.Text(func() string { return fmt.Sprintf("≥ %d%%", a.threshold.Get()) }).Style(caption, s.TextColor(blue))
+		}).Tooltip(tip)
+		if p.review == nil {
+			ui.Checkbox(a.auto, "自动应用").OnChange(func() {
+				a.savePrefs()
+				a.recheckAutomatic(p)
+			}).Tooltip("达到最低匹配度且没有冲突时自动填入草稿")
+			ui.Show(func() bool { return !simple || a.auto.Get() }, func() { a.thresholdPicker(p) })
+		} else {
+			ui.Text("手动确认").Style(caption, s.TextColor(amber))
+		}
 	})
 	ui.Row().Style(grow, s.Align(s.Stretch), border, s.Radius(8), s.Overflow(s.Clip)).Children(func() {
 		ui.Column().Style(s.Width(s.Percent(38)), s.Background(mist), s.BorderWidth(0, 1, 0, 0), s.BorderColor(line)).Children(func() {
@@ -452,7 +544,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 					if r == nil {
 						return ""
 					}
-					return fmt.Sprintf("%d / %d 个来源", r.Finished, r.Total)
+					return sourceProgress(*r)
 				}).Style(caption)
 			})
 			ui.DynamicOn(p.result.Get, func(r *match.Result) {
@@ -493,33 +585,41 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			if p.reason.Get() != "" {
 				return p.reason.Get()
 			}
+			if p.review != nil {
+				if p.review.plan != nil {
+					return "应用后返回本批预览，可继续核对。"
+				}
+				return "手选内容先存入草稿，保存后写入文件。"
+			}
 			if p.desk != nil {
 				return "所选歌词将载入时间轴，可继续编辑或撤销。"
 			}
+			if simple {
+				if p.detail.Get() != nil && p.chosen.Len() == 0 {
+					return "还没有勾选内容。要替换已有信息，请勾选对应项。"
+				}
+				return "只应用当前歌曲的勾选项。检查后点「保存标签」写入文件。"
+			}
 			return "切换候选保留勾选。勾选同一字段可更换来源。"
 		}).Style(caption, grow)
-		a.picksMenu(p)
+		if !simple {
+			a.picksMenu(p)
+		}
 		action("", "取消", button, func() { a.popMatch.Set(nil) })
-		ui.Button(func() string { return fmt.Sprintf("应用所选  ·  %d 项", p.chosen.Len()) }).OnClick(func() { a.acceptOnline(p, false) }).Style(primary, s.Height(39)).Disabled(func() bool { return p.chosen.Len() == 0 || p.detail.Get() == nil })
+		apply := func() { a.acceptOnline(p, false) }
+		none := func() bool { return p.chosen.Len() == 0 || p.detail.Get() == nil }
+		dialogSubmit(apply, none)
+		ui.Button(func() string { return fmt.Sprintf("应用所选  ·  %d 项", p.chosen.Len()) }).OnClick(apply).Style(primary, s.Height(39)).Disabled(none).Tooltip("应用所选  ·  Ctrl+Enter")
 	})
-}
-func confidence(score int) s.Color {
-	if score >= 90 {
-		return green
-	}
-	if score >= 75 {
-		return amber
-	}
-	return muted
 }
 func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 	c := d.Candidate
 	score := c.Score
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text("匹配度").Style(subhead)
-		ui.Text(fmt.Sprintf("%d%%", score.Total)).Style(title, s.TextColor(confidence(score.Total)))
-		if score.Warning != "" {
-			ui.Text(score.Warning).Style(caption, s.TextColor(amber))
+		ui.Text(fmt.Sprintf("%d%%", score.Total)).Style(title, a.confidence(score, p.scope.Peek()))
+		if note := first(score.Warning, score.Hint); note != "" {
+			ui.Text(note).Style(caption, s.TextColor(amber))
 		} else if score.Version != "" {
 			ui.Text(score.Version).Style(caption, s.TextColor(blue))
 		}
@@ -563,7 +663,11 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		if k == coverChange {
 			name = "封面"
 		}
-		ui.Checkbox(on, "").Label("应用 " + name).OnChange(func() { p.manual = true; p.automatic = false; p.chooseField(d, patch, k, on.Peek()) })
+		ui.Checkbox(on, "").Label("应用 " + name).OnChange(func() {
+			p.manual, p.automatic = true, false
+			p.reason.Set("")
+			p.chooseField(d, patch, k, on.Peek())
+		})
 	}
 	ui.ScrollView().Style(grow, s.Gap(10)).Children(func() {
 		if patch.ChangeCover {

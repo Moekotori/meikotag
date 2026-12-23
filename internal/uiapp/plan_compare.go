@@ -91,7 +91,7 @@ func (r *planFile) ruleHint() string {
 	return "已排除此曲全部差异"
 }
 func (p *reviewPlan) reviewChoices(a *App) {
-	if p.opt.mode != actionsMode {
+	if p.opt.mode != actionsMode && p.opt.transfer == nil {
 		return
 	}
 	available, removals := false, 0

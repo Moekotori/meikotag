@@ -165,10 +165,6 @@ func (a *App) openSheet(mode string) {
 			req.initial.Rules.Where.Rows = []organize.Condition{{Field: "ALBUMARTIST", Op: "empty"}}
 		}
 	case actionsMode, artworkMode:
-		if ui.Untrack(a.numChecked) > 10000 {
-			a.c.Toast("每次可预览 10,000 首，请先缩小选区")
-			return
-		}
 		req.ids = slices.Collect(a.selectionSnapshot(true).ids)
 		if len(req.ids) == 0 {
 			a.c.Toast("请先选择要处理的歌曲")

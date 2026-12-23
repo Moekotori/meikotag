@@ -10,7 +10,7 @@ import (
 )
 
 func TestRhythmEcho(t *testing.T) {
-	src, db, file := analysisFixture(t, true, false)
+	src, db, file := analysisFixture(t, false)
 	if _, err := db.Exec("ALTER TABLE tracks ADD COLUMN scan_game TEXT; UPDATE tracks SET scan_game='osu'"); err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +23,13 @@ func TestRhythmEcho(t *testing.T) {
 	}
 	defer a.Close()
 	ctx := t.Context()
+	var marked []string
+	if err := a.GamePaths(ctx, func(paths []string) error {
+		marked = append(marked, paths...)
+		return nil
+	}); err != nil || len(marked) != 1 || marked[0] != file {
+		t.Fatal(marked, err)
+	}
 	stats, err := a.Stream(ctx, Scope{}, func(Item) error { return errors.New("imported game audio") })
 	if err != nil || stats.Game != 2 || stats.Local != 0 {
 		t.Fatal(stats, err)

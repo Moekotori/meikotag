@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"meikotag/internal/charset"
 )
 
 // A MIDI document is imported as a timed lyric sheet. Never pass an SMF
@@ -195,7 +197,14 @@ func midiClock(division uint16, tempos []midiTempo) (func(int64) int64, error) {
 	}, nil
 }
 
-func importMIDI(data []byte, charset string) (Document, error) {
+func importMIDI(data []byte, hint string) (Document, error) {
+	if bytes.HasPrefix(data, []byte("RIFF")) {
+		var err error
+		data, err = unwrapRMID(data)
+		if err != nil {
+			return Document{}, err
+		}
+	}
 	r := midiReader(data)
 	id, h, ok := r.chunk()
 	if !ok || id != "MThd" || len(h) < 6 {
@@ -234,14 +243,9 @@ func importMIDI(data []byte, charset string) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	if charset == "" || charset == "自动" {
-		charset = "UTF-8"
-		for _, it := range best.items {
-			if !utf8.Valid(it.data) {
-				charset = "GB18030"
-				break
-			}
-		}
+	encoding, err := midiEncoding(best.items, hint)
+	if err != nil {
+		return Document{}, err
 	}
 	var sheet Sheet
 	var row Cue
@@ -258,7 +262,7 @@ func importMIDI(data []byte, charset string) (Document, error) {
 	}
 	for i, it := range best.items {
 		at := toMS(it.tick)
-		doc, e := Decode(it.data, charset)
+		doc, e := Decode(it.data, encoding)
 		if e != nil {
 			return Document{}, fmt.Errorf("MIDI 第 %d 个文字事件 · %w", i+1, e)
 		}
@@ -306,5 +310,28 @@ func importMIDI(data []byte, charset string) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	return Document{Text: out, Encoding: "MIDI · " + charset}, nil
+	return Document{Text: out, Encoding: "MIDI · " + encoding}, nil
+}
+
+// Detect the selected track as a whole, not a different language for each
+// two-byte syllable. Skip long stretches of plain ASCII before the sample.
+func midiEncoding(items []midiText, hint string) (string, error) {
+	if hint != "" && hint != "自动" {
+		return hint, nil
+	}
+	for i, it := range items {
+		if utf8.Valid(it.data) && !bytes.ContainsAny(it.data, "\x00\x1b") && !bytes.Contains(it.data, []byte("~{")) && !bytes.HasPrefix(it.data, []byte("\xef\xbb\xbf")) {
+			continue
+		}
+		var sample []byte
+		for _, event := range items[i:] {
+			if len(sample) > 0 && len(sample)+len(event.data) > 4096 {
+				break
+			}
+			sample = append(sample, event.data...)
+		}
+		f, err := charset.Detect(sample, "")
+		return f.Name, err
+	}
+	return "UTF-8", nil
 }

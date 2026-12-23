@@ -20,6 +20,8 @@ func TestBatchWriteAndReceipts(t *testing.T) {
 	n, size := 7, 16000
 	if os.Getenv("MEIKOTAG_BATCH_MEASURE") == "1" {
 		n, size = 12, 4<<20
+	} else if os.Getenv("MEIKOTAG_BATCH_MEASURE") == "32" {
+		n, size = 32, 4<<20
 	}
 	dir := t.TempDir()
 	wave := append([]byte("RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"), make([]byte, size)...)

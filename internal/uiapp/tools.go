@@ -9,7 +9,6 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/width"
-	"meikotag/internal/match"
 	"meikotag/internal/media"
 )
 
@@ -51,20 +50,13 @@ func (a *App) quickTools(e *editor) {
 			tool("互换曲名与艺术家", func() {
 				a.apply(e, media.Patch{Tags: media.Tags{"TITLE": fieldValues("TITLE", strings.Join(e.values("ARTIST"), " / ")), "ARTIST": e.values("TITLE")}})
 			})
-			tool("从文件名填空", func() {
-				q := match.FromTrack(media.Record{Summary: media.Summary{Path: e.record.Path}})
-				v := media.Tags{}
-				if len(e.values("TITLE")) == 0 && q.Title != "" {
-					v["TITLE"] = []string{q.Title}
-				}
-				if len(e.values("ARTIST")) == 0 && q.Artist != "" {
-					v["ARTIST"] = []string{q.Artist}
-				}
-				if len(v) == 0 {
+			m.Item("从文件名填空").Disabled(e.lyricsOnly || e.stale).OnClick(func() {
+				hint := suggestFilename(e.record.Path).blanks(e)
+				if hint == (filenameHint{}) {
 					a.c.Toast("没有可从文件名填入的空字段")
 					return
 				}
-				a.apply(e, media.Patch{Tags: v})
+				a.fillFilename(e, hint)
 			})
 		})
 	})

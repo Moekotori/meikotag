@@ -9,21 +9,22 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
-// Lookup maps a cleaned absolute path (audio or lyric) to its new leaf name
+// Lookup maps a cleaned absolute path to its new leaf name or absolute path
 // and the associated library track. Zero means no change.
 type Lookup func(string) (leaf string, id int64)
 
 const MaxBytes = 16 << 20
 
+func Extensions() []string {
+	return []string{"m3u", "m3u8", "pls", "xspf", "wpl", "zpl", "asx", "cue"}
+}
+
 func Supported(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".m3u", ".m3u8", ".pls", ".xspf", ".wpl", ".zpl", ".asx":
-		return true
-	}
-	return false
+	return slices.Contains(Extensions(), strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
 }
 
 type rewrite struct {
@@ -58,6 +59,8 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 	r := rewrite{data: data, dir: filepath.Dir(path), lookup: lookup, counts: map[int64]int{}}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
+	case ".cue":
+		err = r.cue(ctx)
 	case ".m3u", ".m3u8", ".pls":
 		err = r.lines(ctx, ext == ".pls")
 	case ".xspf", ".wpl", ".zpl", ".asx":
@@ -72,7 +75,7 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 		return raw, nil, nil
 	}
 	r.out.Write(data[r.pos:])
-	result, err := codec.encode(r.out.Bytes())
+	result, err := codec.encodeChecked(r.out.Bytes())
 	if len(result) > MaxBytes {
 		return nil, r.counts, errors.New("改名后的歌单超过 16 MiB")
 	}
@@ -109,7 +112,7 @@ func (r *rewrite) lines(ctx context.Context, pls bool) error {
 		if len(line) == 0 {
 			continue
 		}
-		value, found := r.reference(string(line), false)
+		value, found := r.reference(string(line), playlistPath)
 		if !found {
 			continue
 		}
@@ -121,14 +124,26 @@ func (r *rewrite) lines(ctx context.Context, pls bool) error {
 	return nil
 }
 
+type referenceKind int
+
+const (
+	playlistPath referenceKind = iota
+	fileURI
+	cuePath // percent escapes are literal parts of a CUE file name
+)
+
 // Keep the user's directory spelling (relative segments, slash direction,
 // network shares and file URI authority). A template never changes directory.
-func (r *rewrite) reference(ref string, uri bool) (string, bool) {
+func (r *rewrite) reference(ref string, kind referenceKind) (string, bool) {
+	uri := kind == fileURI
 	if len(ref) == 0 || len(ref) > 131072 {
 		return "", false
 	}
 	slash := strings.ReplaceAll(ref, "\\", "/")
 	isFile := len(slash) >= 5 && strings.EqualFold(slash[:5], "file:")
+	if isFile && kind == cuePath {
+		return "", false
+	}
 	if !isFile {
 		if i := strings.IndexByte(slash, ':'); i >= 0 && !(i == 1 && len(slash) > 2 && slash[2] == '/') {
 			return "", false
@@ -186,16 +201,34 @@ func (r *rewrite) reference(ref string, uri bool) (string, bool) {
 		}
 		leaf, id := r.lookup(filepath.Clean(p))
 		if id != 0 {
+			// A migrated playlist can reference a different volume. Leave the
+			// same-directory rename and its original spelling untouched.
+			if filepath.IsAbs(leaf) {
+				r.counts[id]++
+				if isFile || uri {
+					dst := filepath.ToSlash(leaf)
+					if !strings.HasPrefix(dst, "/") {
+						dst = "/" + dst
+					}
+					u := url.URL{Scheme: "file", Path: dst}
+					if strings.HasPrefix(dst, "//") {
+						u.Host, u.Path, _ = strings.Cut(dst[2:], "/")
+						u.Path = "/" + u.Path
+					}
+					return u.String() + tail, true
+				}
+				return leaf, true
+			}
 			if escaped {
 				leaf = url.PathEscape(leaf)
 			}
-			if prefix == "" && strings.HasPrefix(leaf, "#") {
+			if kind != cuePath && prefix == "" && strings.HasPrefix(leaf, "#") {
 				prefix = "./"
 			}
 			r.counts[id]++
 			return prefix + leaf + tail, true
 		}
-		if escaped || !strings.Contains(rawPath, "%") {
+		if kind == cuePath || escaped || !strings.Contains(rawPath, "%") {
 			break
 		}
 	}

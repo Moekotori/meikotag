@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -83,13 +84,29 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			which.Set(tab)
 		}
 		remember(a, which, &a.choices.ReviewTab)
-	} else {
+	} else if p.opt.batch != nil && p.opt.batch.source == webSource && p.initMatchReview() {
+		// Keep the review filter local to this batch.
+		ui.Watch(p.reviewLeft.Get, func(left, _ int) {
+			if left == 0 && which.Peek() == 3 {
+				which.Set(0)
+			}
+		})
+	} else if p.opt.transfer == nil {
 		p.onlyProblems.Set(a.choices.OnlyProblems)
 		remember(a, p.onlyProblems, &a.choices.OnlyProblems)
 	}
 	panel.Style(s.Width(1080), s.MaxWidth(s.Percent(94)), s.Height(716), s.MaxHeight(s.Percent(91)), s.Padding(22), s.Gap(13), s.Radius(13), enter)
-	close := func() { a.plan.Set(nil) }
-	dialogTitle("table-2", p.opt.mode+"  ·  核对差异", close)
+	close := func() {
+		a.plan.Set(nil)
+		if p.opt.collection != nil {
+			a.showCollection(p.opt.collection)
+		}
+	}
+	title := p.opt.mode + "  ·  核对差异"
+	if p.more() > 0 {
+		title += "  ·  后续还有 " + count(p.more()) + " 首"
+	}
+	dialogTitle("table-2", title, close)
 
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
@@ -127,7 +144,9 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 				p.rev.Update(inc)
 			}).Style(smallStyle).Tooltip("对整张曲目表互换，重新配对并重置手动调整")
 		}
-		if p.opt.backTo != nil {
+		if p.opt.collection != nil {
+			action("arrow-left", "返回结果", ghost, close).Style(smallStyle)
+		} else if p.opt.backTo != nil {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.work.dialog.Set(p.opt.backTo) }).Style(smallStyle)
 		} else if p.opt.batch != nil && p.opt.batch.form != nil {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.batch.Set(&p.opt.batch.batchPanel) }).Style(smallStyle)
@@ -152,29 +171,40 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			ui.Row().Style(s.Height(41), s.NoShrink(true), s.Padding(0, 12), rowline).Children(func() {
 				if workbench {
 					reviewTabs(which, totals)
+				} else if p.reviewLeft != nil {
+					p.matchTabs(which)
 				} else {
 					ui.Text("本地文件").Style(caption, grow)
 					ui.Checkbox(p.onlyProblems, "仅看待核对").Tooltip("显示无法处理、未配对或不确定的行")
 				}
 			})
-			ui.DynamicOn(func() int {
+			// Refresh filtered rows on manual confirmation, not on every
+			// checkbox change. Leave the unfiltered list's scroll intact.
+			ui.DynamicOn(func() [2]int {
+				if p.reviewLeft != nil && which.Get() != 0 {
+					return [2]int{which.Get(), p.reviewLeft.Get()}
+				}
 				if workbench {
-					return which.Get()
+					return [2]int{which.Get()}
 				}
 				if p.onlyProblems.Get() {
-					return 2
+					return [2]int{2}
 				}
-				return 0
-			}, func(show int) {
+				return [2]int{}
+			}, func(filter [2]int) {
+				show := filter[0]
 				var ids []int
-				for i, r := range p.rows {
-					if show == 0 || show == 1 && !r.proposal.Empty() && r.problem == "" || show == 2 && (r.needsReview() || len(p.links) > 0 && !p.links[i].Trusted || !workbench && !r.ready()) {
+				for i := range p.rows {
+					r := &p.rows[i]
+					if show == 0 || show == 1 && !r.proposal.Empty() && r.problem == "" ||
+						show == 2 && (r.needsReview() || len(p.links) > 0 && !p.links[i].Trusted || !workbench && !r.ready()) ||
+						show == 3 && strings.HasPrefix(r.note, reviewPrefix) {
 						ids = append(ids, i)
 					}
 				}
 				if len(ids) == 0 {
 					ui.Text("没有待核对项").Style(caption, s.Padding(18))
-					if workbench {
+					if workbench || p.reviewLeft != nil {
 						p.focus.Set(-1)
 					}
 					return
@@ -222,7 +252,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 							}
 							ui.Text(tip).Style(caption, s.When(func() bool {
 								p.rev.Get()
-								return r.problem != "" || r.caution != "" || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
+								return r.problem != "" || r.caution != "" || strings.HasPrefix(r.note, reviewPrefix) || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
 							}, s.TextColor(amber))).Tooltip(tip)
 						})
 						icon("chevron-right", 14).Style(s.TextColor(muted))
@@ -256,8 +286,18 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 	}
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text(hint).Style(caption, grow, s.MaxLines(2))
+		if p.more() > 0 {
+			ok = "暂存所选并继续"
+			action("", "跳过本批", ghost, func() { a.nextReviewPage(p) }).Tooltip("本批不暂存，继续核对后续曲目")
+		}
 		action("", "取消", button, close)
-		action("check-check", ok, primary, func() { a.acceptPlan(p) }).Disabled(func() bool { return p.selectedCount() == 0 })
+		accept := func() { a.acceptPlan(p) }
+		none := func() bool { return p.selectedCount() == 0 }
+		if p.opt.mode == saveMode || p.opt.mode == renameMode {
+			action("check-check", ok, primary, accept).Disabled(none)
+		} else {
+			dialogAction("check-check", ok, accept, none)
+		}
 	})
 }
 
@@ -331,6 +371,9 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 	}
 	if r.proposal.Empty() {
 		ui.Text(first(r.note, "没有可应用的差异")).Style(caption, s.MaxLines(3))
+		if p.opt.batch != nil && p.opt.batch.source == webSource && strings.HasPrefix(r.note, reviewPrefix) {
+			action("search", "手选匹配", gentle, func() { a.reviewPlanMatch(p, i) }).Style(s.AlignSelf(s.Start))
+		}
 		return
 	}
 	if r.caution != "" {
@@ -409,7 +452,7 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 				}
 			})
 			if k == coverChange && len(r.proposal.Cover) > 0 {
-				if p.opt.mode == artworkMode {
+				if p.opt.mode == artworkMode || p.opt.transfer != nil {
 					a.comparePictures(r, local, len(p.rows) == 1)
 					continue
 				}

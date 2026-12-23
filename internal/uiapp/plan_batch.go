@@ -106,6 +106,9 @@ func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan,
 		defer progress(false)
 		_, r, err := a.readPlanFile(ctx, o, o.ids[i], &row)
 		if err != nil {
+			if ctx.Err() != nil {
+				return planFile{}
+			}
 			row.problem = err.Error()
 			return row
 		}
@@ -140,15 +143,15 @@ func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan,
 		row.selected = row.ready() && row.caution == ""
 		return row
 	}
-	runTracks(ctx, len(o.ids), o.batch.workers(), prepare, func(i int, row planFile) bool {
+	runTracks(ctx, len(o.ids), o.batch.concurrency(), prepare, func(i int, row planFile) bool {
 		p.rows[i] = row
 		return true
 	})
-	if budget.used > previewLimit {
-		return nil, errPreviewLimit
-	}
 	if err := parent.Err(); err != nil {
 		return nil, err
+	}
+	if budget.used > previewLimit {
+		return p.splitPreview()
 	}
 	return p, nil
 }

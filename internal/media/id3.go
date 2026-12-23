@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 var le, be = binary.LittleEndian, binary.BigEndian
@@ -25,23 +23,6 @@ func readAt(f io.ReaderAt, off, n int64) ([]byte, error) {
 	b := make([]byte, n)
 	_, err := f.ReadAt(b, off)
 	return b, err
-}
-func legacy(b []byte) string {
-	b = bytes.TrimRight(b, "\x00")
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	if d, e := simplifiedchinese.GB18030.NewDecoder().Bytes(b); e == nil && !bytes.Contains(d, []byte("�")) {
-		return string(d)
-	}
-	return latin(b)
-}
-func latin(b []byte) string {
-	v := make([]rune, len(b))
-	for i, c := range b {
-		v[i] = rune(c)
-	}
-	return string(v)
 }
 
 var id3Keys = map[string]string{
@@ -66,13 +47,8 @@ func syncBytes(n int) []byte {
 }
 func decodeText(enc byte, b []byte) string {
 	switch enc {
-	case 0:
-		if utf8.Valid(b) {
-			return strings.TrimRight(string(b), "\x00")
-		}
-		return strings.TrimRight(latin(b), "\x00")
-	case 3:
-		return strings.TrimRight(strings.ToValidUTF8(string(b), "�"), "\x00")
+	case 0, 3:
+		return id3Bytes(enc, b)
 	case 1, 2:
 		var order binary.ByteOrder = be
 		if enc == 1 {
@@ -163,7 +139,13 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 			body = body[skip:]
 		}
 	}
-	for len(body) >= 10 && body[0] != 0 {
+	for len(body) >= 10 {
+		if len(t.frames) > 8192 && mpegAudio(r.Format) {
+			return t, errLayout
+		}
+		if body[0] == 0 {
+			break
+		}
 		id := string(body[:4])
 		size := int64(be.Uint32(body[4:]))
 		if t.version == 4 {
@@ -175,76 +157,12 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 		frame := body[:10+size]
 		b := frame[10:]
 		body = body[10+size:]
-		key := id3Keys[id]
-		if len(b) > 0 && frame[9] == 0 {
-			enc := b[0]
-			switch {
-			case id == "USLT" || id == "COMM":
-				if len(b) >= 4 {
-					desc, rest := splitText(enc, b[4:])
-					if desc != "" {
-						key += ":" + desc
-					}
-					if len(r.Tags[key]) > 0 {
-						key += ":" + string(b[1:4])
-					}
-					if full || key == "LYRICS" {
-						r.Tags[key] = append(r.Tags[key], decodeText(enc, rest))
-					}
-				}
-			case id == "APIC":
-				_, rest, _ := bytes.Cut(b[1:], []byte{0})
-				if len(rest) > 0 && (!r.HasCover || rest[0] == 3 && t.coverKind != 3) {
-					r.HasCover = true
-					if full {
-						_, art := splitText(enc, rest[1:])
-						t.coverKind = rest[0]
-						if len(art) <= MaxCover {
-							r.Cover = art
-						}
-						t.primaryFrame = len(t.frames) + 1
-					}
-				}
-			case id == "UFID" && bytes.HasPrefix(b, []byte(mbOwner)):
-				// A UFID owned by another application is opaque, even if its
-				// identifier happens to be a valid recording UUID.
-				key = "MUSICBRAINZ_TRACKID"
-				value := bytes.TrimRight(b[len(mbOwner):], "\x00")
-				if !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0 {
-					t.unsafe = true
-				} else {
-					r.Tags.addID3Values(key, string(value))
-				}
-			case id == "TXXX":
-				desc, rest := splitText(enc, b[1:])
-				key = id3CustomKey(desc)
-				if key != "" {
-					r.Tags.addID3Values(key, strings.Split(decodeText(enc, rest), "\x00")...)
-				}
-			case strings.HasPrefix(id, "T") && key != "":
-				r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, b[1:]), "\x00")...)
-			case id == "SYLT":
-				if len(b) > 6 && b[4] == 2 {
-					desc, rest := splitText(enc, b[6:])
-					key = "SYLT:" + string(b[1:4]) + ":" + desc
-					var text strings.Builder
-					for len(rest) > 4 {
-						var line string
-						line, rest = splitText(enc, rest)
-						if len(rest) < 4 {
-							break
-						}
-						ms := be.Uint32(rest)
-						rest = rest[4:]
-						fmt.Fprintf(&text, "[%02d:%02d.%03d]%s\n", ms/60000, ms/1000%60, ms%1000, strings.ReplaceAll(line, "\n", " "))
-					}
-					if text.Len() > 0 {
-						r.Tags[key] = []string{strings.TrimSuffix(text.String(), "\n")}
-					}
-				}
-			}
-		} else if frame[9] != 0 {
+		var key string
+		if frame[9] != 0 {
 			t.unsafe = true
+			key = id3Keys[id]
+		} else {
+			key = t.decodeFrame(id, b, r, full)
 		}
 		if full {
 			t.frames = append(t.frames, idFrame{key, frame})
@@ -256,7 +174,85 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 	return t, nil
 }
 
-func (t idTag) apply(p Patch) ([]byte, error) {
+// Text projections call this directly without rebuilding a synthetic tag.
+// Only the full parser supplies APIC and retains raw frames.
+func (t *idTag) decodeFrame(id string, b []byte, r *Record, full bool) string {
+	key := id3Keys[id]
+	if len(b) > 0 {
+		enc := b[0]
+		switch {
+		case id == "USLT" || id == "COMM":
+			if len(b) >= 4 {
+				enc = frameOrder(enc, b[4:])
+				desc, rest := splitText(enc, b[4:])
+				if desc != "" {
+					key += ":" + desc
+				}
+				if len(r.Tags[key]) > 0 {
+					key += ":" + string(b[1:4])
+				}
+				if full || key == "LYRICS" {
+					r.Tags[key] = append(r.Tags[key], decodeText(enc, rest))
+				}
+			}
+		case id == "APIC":
+			_, rest, _ := bytes.Cut(b[1:], []byte{0})
+			if len(rest) > 0 && (!r.HasCover || rest[0] == 3 && t.coverKind != 3) {
+				r.HasCover = true
+				if full {
+					_, art := splitText(enc, rest[1:])
+					t.coverKind = rest[0]
+					if len(art) <= MaxCover {
+						r.Cover = art
+					}
+					t.primaryFrame = len(t.frames) + 1
+				}
+			}
+		case id == "UFID" && bytes.HasPrefix(b, []byte(mbOwner)):
+			// A UFID owned by another application is opaque, even if its
+			// identifier happens to be a valid recording UUID.
+			key = "MUSICBRAINZ_TRACKID"
+			value := bytes.TrimRight(b[len(mbOwner):], "\x00")
+			if !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0 {
+				t.unsafe = true
+			} else {
+				r.Tags.addID3Values(key, string(value))
+			}
+		case id == "TXXX":
+			enc = frameOrder(enc, b[1:])
+			desc, rest := splitText(enc, b[1:])
+			key = id3CustomKey(desc)
+			if key != "" {
+				r.Tags.addID3Values(key, strings.Split(decodeText(enc, rest), "\x00")...)
+			}
+		case strings.HasPrefix(id, "T") && key != "":
+			r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, b[1:]), "\x00")...)
+		case id == "SYLT":
+			if len(b) > 6 && b[4] == 2 {
+				enc = frameOrder(enc, b[6:])
+				desc, rest := splitText(enc, b[6:])
+				key = "SYLT:" + string(b[1:4]) + ":" + desc
+				var text strings.Builder
+				for len(rest) > 4 {
+					var line string
+					line, rest = splitText(enc, rest)
+					if len(rest) < 4 {
+						break
+					}
+					ms := be.Uint32(rest)
+					rest = rest[4:]
+					fmt.Fprintf(&text, "[%02d:%02d.%03d]%s\n", ms/60000, ms/1000%60, ms%1000, strings.ReplaceAll(line, "\n", " "))
+				}
+				if text.Len() > 0 {
+					r.Tags[key] = []string{strings.TrimSuffix(text.String(), "\n")}
+				}
+			}
+		}
+	}
+	return key
+}
+
+func (t idTag) apply(p Patch) (id3Parts, error) {
 	if t.unsafe {
 		return nil, errors.New("此 ID3 含压缩、扩展或无同步标记，已停止改写")
 	}
@@ -267,16 +263,17 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 	if t.version == 3 {
 		enc = 1
 	}
-	var out []byte
+	out := id3Parts{make([]byte, 10, 128)}
 	push := func(id string, b []byte) {
-		out = append(out, id...)
+		var header [10]byte
+		copy(header[:4], id)
 		if t.version == 4 {
-			out = append(out, syncBytes(len(b))...)
+			copy(header[4:8], syncBytes(len(b)))
 		} else {
-			out = be.AppendUint32(out, uint32(len(b)))
+			be.PutUint32(header[4:], uint32(len(b)))
 		}
-		out = append(out, 0, 0)
-		out = append(out, b...)
+		out.add(header[:])
+		out.add(b)
 	}
 	// A descriptor can occur once per language. Replace in place so the
 	// first (default) lyric and its language do not switch on a round trip.
@@ -292,8 +289,7 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 					return nil, err
 				}
 				pic.Data, pic.raw = p.Cover, nil
-				out, err = pic.appendAPIC(out, t.version, enc)
-				if err != nil {
+				if err = pic.appendAPIC(&out, t.version, enc); err != nil {
 					return nil, err
 				}
 			}
@@ -301,7 +297,7 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 		}
 		vs, change := p.Tags[f.key]
 		if !change {
-			out = append(out, f.raw...)
+			out.add(f.raw)
 			continue
 		}
 		if replaced[f.key] || len(vs) == 0 || len(f.raw) < 14 {
@@ -381,22 +377,21 @@ func (t idTag) apply(p Patch) ([]byte, error) {
 	}
 	if p.Pictures != nil {
 		for _, pic := range p.Pictures {
-			var err error
-			out, err = pic.appendAPIC(out, t.version, enc)
-			if err != nil {
+			if err := pic.appendAPIC(&out, t.version, enc); err != nil {
 				return nil, err
 			}
 		}
 	} else if p.ChangeCover && t.primaryFrame == 0 && len(p.Cover) > 0 {
-		var err error
-		out, err = (Picture{Kind: 3, Data: p.Cover}).appendAPIC(out, t.version, enc)
-		if err != nil {
+		if err := (Picture{Kind: 3, Data: p.Cover}).appendAPIC(&out, t.version, enc); err != nil {
 			return nil, err
 		}
 	}
-	if len(out) > maxBlock-10 {
+	size := out.size()
+	if size > maxBlock {
 		return nil, errLayout
 	}
-	header := append([]byte{'I', 'D', '3', t.version, 0, 0}, syncBytes(len(out))...)
-	return append(header, out...), nil
+	copy(out[0], "ID3")
+	out[0][3] = t.version
+	copy(out[0][6:10], syncBytes(size-10))
+	return out, nil
 }

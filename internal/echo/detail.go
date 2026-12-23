@@ -34,14 +34,9 @@ func (c *Catalog) Details(ctx context.Context, ref Ref) (Detail, error) {
 	if err := c.Check(ctx, ref); err != nil {
 		d.Warning = err.Error()
 	}
-	if c.GPUI && c.tables["local_track_loudness"] && c.columns["tagged_integrated_lufs"] {
+	if c.tables["local_track_loudness"] && c.columns["tagged_integrated_lufs"] {
 		var value float64
 		if c.db.QueryRowContext(ctx, "SELECT coalesce(l.integrated_lufs,t.tagged_integrated_lufs) FROM tracks t LEFT JOIN local_track_loudness l ON l.track_id=t.id WHERE t.id=? AND t.path=?", ref.ID, ref.RawPath).Scan(&value) == nil {
-			d.Loudness = fmt.Sprintf("%.1f LUFS", value)
-		}
-	} else if !c.GPUI && c.tables["replay_gain_measurements"] {
-		var value float64
-		if c.db.QueryRowContext(ctx, "SELECT coalesce(l.integrated_lufs,t.replay_gain_integrated_lufs) FROM tracks t LEFT JOIN replay_gain_measurements l ON l.track_id=t.id AND l.version=3 WHERE t.id=? AND t.path=?", ref.ID, ref.RawPath).Scan(&value) == nil {
 			d.Loudness = fmt.Sprintf("%.1f LUFS", value)
 		}
 	}
@@ -105,73 +100,50 @@ func (c *Catalog) Details(ctx context.Context, ref Ref) (Detail, error) {
 		}
 		return out
 	}
-	if c.GPUI {
-		if c.tables["local_track_release_tags"] {
-			var release, group, compilation string
-			if err := c.db.QueryRowContext(ctx, `SELECT coalesce(release_id,''),coalesce(release_group_id,''),coalesce(CAST(compilation AS TEXT),'') FROM local_track_release_tags WHERE track_id=?`, ref.ID).Scan(&release, &group, &compilation); err == nil {
-				if release != "" {
-					d.Tags["MUSICBRAINZ_ALBUMID"] = []string{release}
-				}
-				if group != "" {
-					d.Tags["MUSICBRAINZ_RELEASEGROUPID"] = []string{group}
-				}
-				if compilation == "0" || compilation == "1" {
-					d.Tags["COMPILATION"] = []string{compilation}
-				}
+	if c.tables["local_track_release_tags"] {
+		var release, group, compilation string
+		if err := c.db.QueryRowContext(ctx, `SELECT coalesce(release_id,''),coalesce(release_group_id,''),coalesce(CAST(compilation AS TEXT),'') FROM local_track_release_tags WHERE track_id=?`, ref.ID).Scan(&release, &group, &compilation); err == nil {
+			if release != "" {
+				d.Tags["MUSICBRAINZ_ALBUMID"] = []string{release}
+			}
+			if group != "" {
+				d.Tags["MUSICBRAINZ_RELEASEGROUPID"] = []string{group}
+			}
+			if compilation == "0" || compilation == "1" {
+				d.Tags["COMPILATION"] = []string{compilation}
 			}
 		}
-		d.Playlists = names("SELECT DISTINCT p.title FROM playlist_tracks x JOIN playlists p ON p.id=x.playlist_id WHERE x.track_id=? AND p.archived_at IS NULL LIMIT 80")
-		d.Personal = names("SELECT p.name FROM local_personal_tag_items x JOIN local_personal_tags p ON p.id=x.tag_id WHERE x.kind='track' AND x.target_id=? LIMIT 80")
-		_ = c.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM liked_tracks WHERE track_id=?)", ref.ID).Scan(&d.Liked)
-		_ = c.db.QueryRowContext(ctx, `SELECT watch_enabled FROM catalog_folders
+	}
+	d.Playlists = names("SELECT DISTINCT p.title FROM playlist_tracks x JOIN playlists p ON p.id=x.playlist_id WHERE x.track_id=? AND p.archived_at IS NULL LIMIT 80")
+	d.Personal = names("SELECT p.name FROM local_personal_tag_items x JOIN local_personal_tags p ON p.id=x.tag_id WHERE x.kind='track' AND x.target_id=? LIMIT 80")
+	_ = c.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM liked_tracks WHERE track_id=?)", ref.ID).Scan(&d.Liked)
+	_ = c.db.QueryRowContext(ctx, `SELECT watch_enabled FROM catalog_folders
 			WHERE substr(replace(?1,'\','/'),1,length(rtrim(path,'/\'))+1)
 				= (replace(rtrim(path,'/\'),'\','/') || '/') COLLATE NOCASE
 			ORDER BY length(path) DESC LIMIT 1`, ref.RawPath).Scan(&d.Watch)
-		var lines, text, override string
-		var offset int64
-		if c.tables["original_imported_lyrics"] {
-			err := c.db.QueryRowContext(ctx, `SELECT coalesce(lines_json,''),coalesce(plain_lyrics,''),coalesce(offset_ms,0),coalesce(override_json,'') FROM original_imported_lyrics WHERE track_id=?`, ref.ID).Scan(&lines, &text, &offset, &override)
-			if err != nil {
-				_ = c.db.QueryRowContext(ctx, "SELECT coalesce(lines_json,''),coalesce(plain_lyrics,'') FROM original_imported_lyrics WHERE track_id=?", ref.ID).Scan(&lines, &text)
-			}
+	var lines, text, override string
+	var offset int64
+	if c.tables["original_imported_lyrics"] {
+		err := c.db.QueryRowContext(ctx, `SELECT coalesce(lines_json,''),coalesce(plain_lyrics,''),coalesce(offset_ms,0),coalesce(override_json,'') FROM original_imported_lyrics WHERE track_id=?`, ref.ID).Scan(&lines, &text, &offset, &override)
+		if err != nil {
+			_ = c.db.QueryRowContext(ctx, "SELECT coalesce(lines_json,''),coalesce(plain_lyrics,'') FROM original_imported_lyrics WHERE track_id=?", ref.ID).Scan(&lines, &text)
 		}
-		local, delay, ok := overrideFor(c.Path, ref.RawPath)
-		if ok {
-			override = local
+	}
+	local, delay, ok := overrideFor(c.Path, ref.RawPath)
+	if ok {
+		override = local
+	}
+	if override != "" {
+		lines = overrideLines([]byte(override))
+		offset = 0
+		text = ""
+	}
+	d.loadLines(lines, offset+delay)
+	if len(d.Lyrics) == 0 && text != "" {
+		if v, e := lyrics.Shift(text, -offset-delay); e == nil && offset+delay != 0 {
+			text = v
 		}
-		if override != "" {
-			lines = overrideLines([]byte(override))
-			offset = 0
-			text = ""
-		}
-		d.loadLines(lines, offset+delay)
-		if len(d.Lyrics) == 0 && text != "" {
-			if v, e := lyrics.Shift(text, -offset-delay); e == nil && offset+delay != 0 {
-				text = v
-			}
-			d.Lyrics["LYRICS"] = []string{text}
-		}
-	} else {
-		if c.tables["covers"] && c.columns["cover_id"] {
-			var raw string
-			if err := c.db.QueryRowContext(ctx, `SELECT coalesce(nullif(c.cover_original,''),nullif(c.original_ref,''),nullif(c.cover_large,''),c.large_path,'') FROM covers c JOIN tracks t ON t.cover_id=c.id WHERE t.id=?`, ref.ID).Scan(&raw); err == nil {
-				d.CoverPath = Canonical(raw)
-			}
-		}
-		d.Playlists = names("SELECT DISTINCT p.name FROM playlist_items x JOIN playlists p ON p.id=x.playlist_id WHERE x.media_id=? AND x.media_type='track' LIMIT 80")
-		d.Personal = names("SELECT p.name FROM personal_tag_items x JOIN personal_tags p ON p.id=x.tag_id WHERE x.kind='track' AND x.target_id=? LIMIT 80")
-		var synced, plain, lines string
-		var offset int64
-		_ = c.db.QueryRowContext(ctx, "SELECT coalesce(synced_lyrics,''),coalesce(plain_lyrics,''),coalesce(lines_json,''),coalesce(offset_ms,0) FROM lyrics_cache WHERE track_id=? ORDER BY updated_at DESC LIMIT 1", ref.ID).Scan(&synced, &plain, &lines, &offset)
-		d.loadLines(lines, offset)
-		if synced != "" {
-			if v, e := lyrics.Shift(synced, -offset); e == nil && offset != 0 {
-				synced = v
-			}
-			d.Lyrics["LYRICS"] = []string{synced}
-		} else if len(d.Lyrics) == 0 && plain != "" {
-			d.Lyrics["LYRICS"] = []string{plain}
-		}
+		d.Lyrics["LYRICS"] = []string{text}
 	}
 	if !filepath.IsAbs(d.CoverPath) || strings.ContainsRune(d.CoverPath, 0) {
 		d.CoverPath = ""

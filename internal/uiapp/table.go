@@ -116,8 +116,7 @@ func (a *App) importTable(p *library.TablePreview) {
 			}
 			a.draftSeq++
 			for _, id := range ids {
-				a.drafts[id] = draft{onDisk: true}
-				a.dirty.Add(id)
+				a.replaceDraft(id, draft{onDisk: true})
 			}
 			a.forgetHistory(ids)
 			a.clearChecks()

@@ -208,6 +208,15 @@ func (s *Store) Relink(ctx context.Context, id int64, old string, t media.Summar
 	if now, e := media.FileStamp(t.Path); e != nil || now != t.Stamp {
 		return media.ErrChanged
 	}
+	hide := false
+	if !automatic {
+		var folders media.RhythmFolders
+		if err := folders.Check(ctx, filepath.Dir(t.Path)); errors.Is(err, media.ErrRhythmGame) {
+			hide = true
+		} else if err != nil {
+			return err
+		}
+	}
 	s.write.Lock()
 	defer s.write.Unlock()
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -236,6 +245,13 @@ func (s *Store) Relink(ctx context.Context, id int64, old string, t media.Summar
 		}
 	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM unavailable WHERE track_id=?", id); e != nil {
+		return e
+	}
+	visibility := "DELETE FROM rhythm_hidden WHERE track_id=?"
+	if hide {
+		visibility = "INSERT OR IGNORE INTO rhythm_hidden VALUES(?)"
+	}
+	if _, e = tx.ExecContext(ctx, visibility, id); e != nil {
 		return e
 	}
 	if !automatic {

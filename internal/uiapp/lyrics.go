@@ -19,13 +19,21 @@ import (
 // Prefer the main lane, otherwise use the first remaining key in the
 // merged view without copying all tag values or sorting a list of lanes.
 func (e *editor) initialLyricKey() string {
+	return e.lyricLane(false)
+}
+
+func (e *editor) lyricLane(originalOnly bool) string {
 	if len(e.values("LYRICS")) > 0 {
 		return "LYRICS"
+	}
+	accept := media.IsLyrics
+	if originalOnly {
+		accept = media.IsOriginal
 	}
 	var first string
 	for _, tags := range [...]media.Tags{e.record.Tags, e.patch.Tags} {
 		for k := range tags {
-			if (first == "" || k < first) && media.IsLyrics(k) && len(e.values(k)) != 0 {
+			if (first == "" || k < first) && accept(k) && len(e.values(k)) != 0 {
 				first = k
 			}
 		}
@@ -34,6 +42,20 @@ func (e *editor) initialLyricKey() string {
 		return "LYRICS"
 	}
 	return first
+}
+
+// Both the list's plus button and the inspector can open a song whose
+// only text is a translation. Start the original on its own lane.
+func (a *App) editSongLyrics(id int64) {
+	a.active.Set(id)
+	if e := a.current.Peek(); e != nil && e.record.ID == id {
+		if !e.hasLyrics() {
+			e.lyricKey.Set("LYRICS")
+		} else if len(e.values(e.lyricKey.Peek())) == 0 {
+			e.lyricKey.Set(e.lyricLane(true))
+		}
+	}
+	a.tab.Set("lyrics")
 }
 
 // Defer directory I/O until a lyrics surface needs it. All three surfaces
@@ -54,6 +76,34 @@ func (a *App) findSidecars(e *editor) {
 			})
 		}
 	}()
+}
+
+func sidecarMenu(m *ui.Menu, files []string, load func([]string)) {
+	if len(files) > 1 {
+		m.Item("按原文、翻译与罗马音载入").OnClick(func() { load(files) })
+		m.Separator()
+	}
+	for _, path := range files {
+		m.Item(filepath.Base(path)).OnClick(func() { load([]string{path}) })
+	}
+}
+
+// Both editors offer the same files and grouping. Let each editor keep
+// its own confirmation, staging and undo behavior.
+func sidecarNotice(e *editor, load func([]string)) {
+	ui.Dynamic(func() {
+		files := e.sidecars.Get()
+		if len(files) == 0 {
+			return
+		}
+		ui.Row().Style(s.NoShrink(true), s.Padding(6, 9), s.Gap(8), s.Radius(8), s.Background(soft)).Children(func() {
+			icon("file-text", 15).Style(s.TextColor(blue))
+			ui.Text(fmt.Sprintf("发现 %d 份同名歌词", len(files))).Style(label, grow)
+			action("", "载入", ghost, nil).Style(smallStyle, s.TextColor(blue), s.Height(26)).Menu(func(m *ui.Menu) {
+				sidecarMenu(m, files, load)
+			})
+		})
+	})
 }
 
 func (a *App) importLyrics(e *editor, path, charset string) {
@@ -239,9 +289,7 @@ func (a *App) lyricEditor(e *editor) {
 					}
 				}
 				m.Submenu("按编码导入", func(sub *ui.Menu) {
-					for _, enc := range lyrics.Charsets() {
-						sub.Item(enc).OnClick(func() { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
-					}
+					encodingMenu(sub, func(enc string) { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
 				})
 				m.Item("清空此轨").OnClick(func() {
 					key := e.lyricKey.Peek()
@@ -255,24 +303,12 @@ func (a *App) lyricEditor(e *editor) {
 				m.Item("还原此轨").OnClick(func() { k := e.lyricKey.Peek(); a.apply(e, media.Patch{Tags: media.Tags{k: e.record.Tags[k]}}) })
 			})
 		})
-		ui.Dynamic(func() {
-			files := e.sidecars.Get()
-			if len(files) == 0 {
-				return
+		sidecarNotice(e, func(files []string) {
+			if len(files) == 1 {
+				a.importLyrics(e, files[0], "")
+			} else {
+				a.importCompanions(e, files)
 			}
-			ui.Row().Style(s.NoShrink(true), s.Padding(6, 9), s.Gap(8), s.Radius(8), s.Background(soft)).Children(func() {
-				icon("file-text", 15).Style(s.TextColor(blue))
-				ui.Text(fmt.Sprintf("发现 %d 份同名歌词", len(files))).Style(label, grow)
-				action("", "载入", ghost, nil).Style(smallStyle, s.TextColor(blue), s.Height(26)).Menu(func(m *ui.Menu) {
-					if len(files) > 1 {
-						m.Item("按原文、翻译与罗马音载入").OnClick(func() { a.importCompanions(e, files) })
-						m.Separator()
-					}
-					for _, path := range files {
-						m.Item(filepath.Base(path)).OnClick(func() { a.importLyrics(e, path, "") })
-					}
-				})
-			})
 		})
 		ui.DynamicOn(e.lyricKey.Get, func(key string) {
 			// Keep the original tail across a clear followed by more typing.
@@ -330,7 +366,7 @@ func (a *App) lyricEditor(e *editor) {
 				return false
 			}
 			ui.Shortcut(ui.Cmd, ui.KeyT, func() {
-				if canStamp() {
+				if !a.c.ShortcutRepeated() && ui.Untrack(canStamp) {
 					setTime()
 				}
 			})

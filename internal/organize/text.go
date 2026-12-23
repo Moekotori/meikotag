@@ -118,13 +118,20 @@ func Parse(text string) ([]Track, error) {
 	if len(text) > 1<<20 || !utf8.ValidString(text) || strings.ContainsAny(text, "\x00\v") {
 		return nil, errors.New("请粘贴 1 MiB 以内的有效曲目文字")
 	}
-	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r", "\n")
+	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	if rows, ok, e := delimited(text); ok {
+		return rows, e
+	}
 	var lines []string
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.Trim(strings.TrimSuffix(strings.TrimSpace(raw), "\\"), " 　")
 		if line != "" && !tableRule.MatchString(line) && !strings.HasPrefix(line, "~~~") && !strings.HasPrefix(line, "```") {
 			lines = append(lines, line)
 		}
+	}
+	if isCue(lines) {
+		return cueTracks(lines)
 	}
 	var tracks []Track
 	common := Track{Tags: media.Tags{}}

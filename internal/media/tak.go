@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // TAK stores stream properties at the head and APEv2 at the tail. Metadata
@@ -93,8 +92,12 @@ func readTAK(f *os.File, r *Record, full bool) error {
 			continue
 		}
 		for _, text := range bytes.Split(v.data, []byte{0}) {
-			if len(text) > 0 && utf8.Valid(text) {
-				r.Tags[v.key] = append(r.Tags[v.key], string(text))
+			if len(text) > 0 {
+				value, err := commentText(text)
+				if err != nil {
+					return err
+				}
+				r.Tags[v.key] = append(r.Tags[v.key], value)
 			}
 		}
 	}

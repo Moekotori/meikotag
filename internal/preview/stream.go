@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -19,6 +18,16 @@ import (
 
 const rate = 48000
 const channels = 2
+
+// Retain the process failure for diagnostics without exposing platform
+// exit codes to people trying to audition the track.
+type playbackError struct {
+	message string
+	cause   error
+}
+
+func (e *playbackError) Error() string { return e.message }
+func (e *playbackError) Unwrap() error { return e.cause }
 
 type Decoder struct {
 	ctx              context.Context
@@ -103,7 +112,10 @@ func (d *Decoder) start() error {
 	}
 	if err = cmd.Start(); err != nil {
 		out.Close()
-		return err
+		if d.ctx.Err() != nil {
+			return d.ctx.Err()
+		}
+		return &playbackError{"无法启动 FFmpeg，请检查安装位置和运行权限", err}
 	}
 	d.out, d.cmd = out, cmd
 	return nil
@@ -143,7 +155,7 @@ func (d *Decoder) Read(samples []float32) (int, error) {
 			return n, d.ctx.Err()
 		}
 		if wait != nil {
-			return n, fmt.Errorf("FFmpeg 无法解码此文件 · %w", wait)
+			return n, &playbackError{"无法解码音频，请检查文件是否完整，或尝试转换为 WAV 或 FLAC", wait}
 		}
 		if err == io.ErrUnexpectedEOF {
 			err = io.EOF

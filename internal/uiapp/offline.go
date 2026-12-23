@@ -66,7 +66,7 @@ func readCompanions(ctx context.Context, files []string, forced, charset string,
 		}
 		kind := lyrics.Detect(doc.Text)
 		if desk != nil {
-			desk.files = append(desk.files, lyricName(key)+"   ·   "+filepath.Base(path)+"   ·   "+neutralFormat(kind))
+			desk.files = append(desk.files, lyricName(key)+"   ·   "+filepath.Base(path)+"   ·   "+neutralFormat(kind)+"   ·   "+doc.Encoding)
 		}
 		if key == lyrics.Main && kind == lyrics.EchoJSON && (desk == nil || len(files) > 1) {
 			key = "LYRICS:ECHO"

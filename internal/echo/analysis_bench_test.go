@@ -12,7 +12,7 @@ import (
 func BenchmarkAnalysisCommit(b *testing.B) {
 	for _, mode := range []string{"separate", "combined"} {
 		b.Run(mode, func(b *testing.B) {
-			src, db, _ := analysisFixture(b, true, false)
+			src, db, _ := analysisFixture(b, false)
 			if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 				b.Fatal(err)
 			}

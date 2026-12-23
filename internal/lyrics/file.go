@@ -3,7 +3,6 @@
 package lyrics
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -13,28 +12,19 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"golang.org/x/text/encoding"
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/japanese"
-	"golang.org/x/text/encoding/korean"
-	"golang.org/x/text/encoding/simplifiedchinese"
-	"golang.org/x/text/encoding/traditionalchinese"
-	"golang.org/x/text/encoding/unicode"
 	"meikotag/internal/boundedfile"
 )
 
 const MaxBytes = 4 << 20
 
 var textExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc sub lab")
-var Extensions = append(slices.Clone(textExtensions), "mid", "midi", "kar")
-var charsets = []string{"UTF-8", "UTF-16 LE", "UTF-16 BE", "GB18030", "Big5", "Shift JIS", "EUC-JP", "EUC-KR", "Windows-1252", "Windows-1251"}
+var Extensions = append(slices.Clone(textExtensions), "mid", "midi", "kar", "rmi")
 
 func Writable(path string) bool {
 	return slices.Contains(textExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
 }
 
 func TextExtensions() []string { return slices.Clone(textExtensions) }
-func Charsets() []string       { return slices.Clone(charsets) }
 func Supported(path string) bool {
 	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
 }
@@ -78,68 +68,6 @@ func Open(path, charset string) (Document, error) {
 		return importMIDI(data, charset)
 	}
 	return Decode(data, charset)
-}
-func Decode(b []byte, charset string) (Document, error) {
-	bad := errors.New("无法识别该二进制歌词，请导入文本版歌词")
-	if bytes.HasPrefix(b, []byte("krc1")) || bytes.HasPrefix(b, []byte{0x98, 0x25, 0xb0, 0xac}) {
-		return Document{}, bad
-	}
-	if charset == "" || charset == "自动" {
-		switch {
-		case bytes.HasPrefix(b, []byte{255, 254}):
-			charset = "UTF-16 LE"
-		case bytes.HasPrefix(b, []byte{254, 255}):
-			charset = "UTF-16 BE"
-		case looksUTF16(b, 1):
-			charset = "UTF-16 LE"
-		case looksUTF16(b, 0):
-			charset = "UTF-16 BE"
-		case utf8.Valid(b):
-			charset = "UTF-8"
-		default:
-			charset = "GB18030"
-		}
-	}
-	var codec encoding.Encoding
-	switch charset {
-	case "GB18030":
-		codec = simplifiedchinese.GB18030
-	case "Big5":
-		codec = traditionalchinese.Big5
-	case "Shift JIS":
-		codec = japanese.ShiftJIS
-	case "EUC-JP":
-		codec = japanese.EUCJP
-	case "EUC-KR":
-		codec = korean.EUCKR
-	case "Windows-1252":
-		codec = charmap.Windows1252
-	case "Windows-1251":
-		codec = charmap.Windows1251
-	case "UTF-16 LE":
-		codec = unicode.UTF16(unicode.LittleEndian, unicode.UseBOM)
-	case "UTF-16 BE":
-		codec = unicode.UTF16(unicode.BigEndian, unicode.UseBOM)
-	case "UTF-8":
-	default:
-		return Document{}, errors.New("未知编码")
-	}
-	if codec != nil {
-		decoded, e := codec.NewDecoder().Bytes(b)
-		if e != nil || bytes.Contains(decoded, []byte("�")) {
-			return Document{}, errors.New("编码无法识别，请手动选择字符集")
-		}
-		b = decoded
-	}
-	if !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
-		return Document{}, bad
-	}
-	if len(b) > MaxBytes {
-		return Document{}, errors.New("解码后的歌词超过 4 MiB")
-	}
-	text := strings.TrimPrefix(string(b), "\ufeff")
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	return Document{text, charset}, nil
 }
 func Export(path, text string) error {
 	if !Writable(path) {

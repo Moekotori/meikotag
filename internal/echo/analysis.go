@@ -16,8 +16,8 @@ import (
 )
 
 type Progress struct {
-	Seen, BPM, Loudness, Skipped, Failed, Uncertain int
-	LastError                                       string
+	Seen, BPM, Loudness, Skipped, Failed, Uncertain, Unmatched int
+	LastError                                                  string
 }
 
 type target struct {
@@ -55,6 +55,12 @@ func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Reject unsupported databases on a read-only connection first.
+	probe, err := Open(src)
+	if err != nil {
+		return nil, err
+	}
+	probe.Close()
 	c, err := openCatalog(src, "mode=rw&_foreign_keys=on&_txlock=immediate&_synchronous=FULL")
 	if err != nil {
 		return nil, err
@@ -64,23 +70,14 @@ func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
 		c.Close()
 		return nil, err
 	}
-	fields, eligible := "", ""
-	if c.GPUI && c.tables["local_track_loudness"] && c.tables["local_track_loudness_cache"] {
-		fields = "t.file_size,t.modified_ms,coalesce(t.bpm,0)<=0,t.tagged_integrated_lufs IS NULL AND NOT EXISTS(SELECT 1 FROM local_track_loudness l WHERE l.track_id=t.id)"
-		eligible = "t.cue_hidden=0 AND t.cue_file IS NULL AND t.cue_start IS NULL AND t.cue_end IS NULL AND NOT EXISTS(SELECT 1 FROM remote_tracks r WHERE r.track_id=t.id)"
-	} else if !c.GPUI && c.tables["replay_gain_measurements"] {
-		fields = `t.size_bytes,t.mtime_ms,coalesce(t.bpm,0)<=0 AND t.beat_offset_ms IS NULL
-			AND CASE WHEN json_valid(t.field_sources_json) THEN json_type(t.field_sources_json)='object'
-			AND coalesce(json_extract(t.field_sources_json,'$.bpm'),'') NOT IN ('manual','embedded') ELSE 0 END,
-			t.replay_gain_integrated_lufs IS NULL AND t.replay_gain_track_gain_db IS NULL
-			AND t.replay_gain_track_peak IS NULL AND coalesce(t.replay_gain_source,'')<>'tag'
-			AND NOT EXISTS(SELECT 1 FROM replay_gain_measurements l WHERE l.track_id=t.id)`
-		eligible = "t.missing=0 AND coalesce(t.analysis_status,'')<>'analyzing' AND coalesce(t.replay_gain_status,'')<>'analyzing'"
-	} else {
+	if !c.tables["local_track_loudness"] || !c.tables["local_track_loudness_cache"] || !c.columns["tagged_integrated_lufs"] || !c.columns["bpm"] {
 		c.Close()
-		return nil, errors.New("此 ECHO 曲库缺少分析表，请先用新版 ECHO 打开曲库")
+		return nil, errors.New("此曲库缺少分析表，请先在 Steam 更新 ECHO 并打开曲库")
 	}
-	q := "SELECT t.id,t.path," + fields + " FROM tracks t WHERE (" + filter + ") AND t.library_hidden=0 AND " + eligible
+	fields := "coalesce(t.file_size,0),coalesce(t.modified_ms,0),coalesce(t.bpm,0)<=0,t.tagged_integrated_lufs IS NULL AND NOT EXISTS(SELECT 1 FROM local_track_loudness l WHERE l.track_id=t.id)"
+	remote, _, hidden := c.statusColumns()
+	eligible := "NOT (" + hidden + ") AND t.cue_file IS NULL AND t.cue_start IS NULL AND t.cue_end IS NULL AND NOT (" + remote + ")"
+	q := "SELECT t.id,t.path," + fields + " FROM tracks t WHERE (" + filter + ") AND " + eligible
 	return &analyzer{Catalog: c, query: q, args: args, dbFile: dbFile}, nil
 }
 
@@ -143,12 +140,14 @@ func Analyze(ctx context.Context, src Source, scope Scope, selection iter.Seq2[R
 			}
 			if ref.Source != src.Path || ref.ID == "" {
 				p.Seen++
+				p.Unmatched++
 				p.Skipped++
 				continue
 			}
 			t, e := a.lookup(ctx, a.db, ref.ID)
 			if errors.Is(e, sql.ErrNoRows) || e == nil && t.raw != ref.RawPath {
 				p.Seen++
+				p.Unmatched++
 				p.Skipped++
 				continue
 			}
@@ -256,6 +255,14 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 		return skip(err)
 	}
 	defer tx.Rollback()
+	// A migration during decoding may introduce new pending-write tables.
+	var valid bool
+	if err = tx.QueryRowContext(ctx, "SELECT application_id=? AND schema_version=? FROM pragma_application_id,pragma_schema_version", applicationID, a.schema).Scan(&valid); err != nil {
+		return skip(err)
+	}
+	if !valid {
+		return skip(errors.New("ECHO 曲库标识或结构已变化，请重新打开曲库"))
+	}
 	now, err := a.lookup(ctx, tx, t.id)
 	if err != nil || now.raw != t.raw || now.modified != t.modified || now.size != t.size {
 		return skip(errors.New("ECHO 曲目已变化，请刷新后重试"))
@@ -269,11 +276,7 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	if !bpm && !loud {
 		return false, false, uncertain, nil
 	}
-	if a.GPUI {
-		err = saveGPUI(ctx, tx, t.id, fi, r, bpm, loud)
-	} else {
-		err = saveCommunity(ctx, tx, t.id, r, bpm, loud)
-	}
+	err = saveMeasurement(ctx, tx, t.id, fi, r, bpm, loud)
 	if err != nil {
 		return skip(fmt.Errorf("回传失败 · %w", err))
 	}

@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"io"
-	"os"
 	"strings"
-	"unicode/utf8"
 )
 
 // A short read window amortizes frame-header reads. Skipping a large APIC
@@ -21,39 +19,75 @@ func (w *window) ReadAt(dst []byte, off int64) (int, error) {
 	if len(dst) > 8192 {
 		return w.f.ReadAt(dst, off)
 	}
-	if off < w.offset || off+int64(len(dst)) > w.offset+int64(len(w.b)) {
+	b, err := w.view(off, int64(len(dst)))
+	return copy(dst, b), err
+}
+
+// view is read-only and valid only until the next window access. Keep all
+// returned record data (especially cover bytes) on the owning readAt path.
+func (w *window) view(off, size int64) ([]byte, error) {
+	if off < 0 || size < 0 {
+		return nil, errLayout
+	}
+	if size > 8192 {
+		return readAt(w.f, off, size)
+	}
+	if off < w.offset || off-w.offset > int64(len(w.b))-size {
 		if w.b == nil {
 			w.b = make([]byte, 8192)
 		}
 		n, err := w.f.ReadAt(w.b[:cap(w.b)], off)
 		w.offset = off
 		w.b = w.b[:n]
-		if n < len(dst) {
-			return 0, err
+		if int64(n) < size {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
 		}
 	}
-	return copy(dst, w.b[off-w.offset:]), nil
+	at := off - w.offset
+	return w.b[at : at+size : at+size], nil
 }
 
+type id3ScanMode byte
+
+const (
+	scanSummary id3ScanMode = iota
+	scanArtwork
+	scanFields
+	scanFieldsAndStream
+)
+
 func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
-	var pic pictureFrame
 	w := borrowWindow(f)
 	defer w.release()
-	h, e := readAt(w, off, 10)
+	mode := scanSummary
+	if artOnly {
+		mode = scanArtwork
+	}
+	return scanID3Window(w, off, n, r, mode)
+}
+
+func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
+	var pic pictureFrame
+	h, e := w.view(off, 10)
 	if e != nil || string(h[:3]) != "ID3" || h[3] < 3 || h[3] > 4 || h[5] != 0 {
 		return errLayout
 	}
 	size := syncSize(h[6:])
-	if size < 0 || size+10 > n {
+	fields := mode == scanFields || mode == scanFieldsAndStream
+	if size < 0 || size+10 > n || fields && size+10 > maxBlock {
 		return errLayout
 	}
+	tag := idTag{version: h[3]}
 	pos := off + 10
 	limit := pos + size
 	for i := 0; pos+10 <= limit; i++ {
 		if i > 8192 {
 			return errLayout
 		}
-		hdr, e := readAt(w, pos, 10)
+		hdr, e := w.view(pos, 10)
 		if e != nil {
 			return e
 		}
@@ -62,14 +96,14 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 		}
 		name := string(hdr[:4])
 		l := int64(be.Uint32(hdr[4:]))
-		if h[3] == 4 {
+		if tag.version == 4 {
 			l = syncSize(hdr[4:])
 		}
 		pos += 10
 		if l < 0 || l > limit-pos {
 			return errLayout
 		}
-		if artOnly {
+		if mode == scanArtwork {
 			if name == "APIC" {
 				if hdr[9] != 0 {
 					return errLayout
@@ -84,6 +118,27 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 			pos += l
 			continue
 		}
+		if fields {
+			if hdr[9] != 0 {
+				return errLayout
+			}
+			if name[0] == 'T' || name == "COMM" || name == "UFID" {
+				b, err := w.view(pos, l)
+				if err != nil {
+					return err
+				}
+				key := tag.decodeFrame(name, b, r, true)
+				if name == "TXXX" && IsOriginal(key) {
+					r.HasLyrics = true
+				}
+				pos += l
+				continue
+			}
+			if mode == scanFields {
+				pos += l
+				continue
+			}
+		}
 		switch name {
 		case "APIC":
 			r.HasCover = true
@@ -91,18 +146,27 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 			r.HasLyrics = true
 		case "USLT":
 			if l >= 4 && hdr[9] == 0 {
-				b, err := readAt(w, pos, min(l, 8192))
+				// Most descriptors end within the already cached header.
+				// Only refill the window if the terminator is still missing.
+				b, err := w.view(pos, min(l, 256))
 				if err != nil {
 					return err
 				}
 				desc, rest := splitText(b[0], b[4:])
+				if rest == nil && l > int64(len(b)) {
+					b, err = w.view(pos, min(l, 8192))
+					if err != nil {
+						return err
+					}
+					desc, rest = splitText(b[0], b[4:])
+				}
 				if (len(rest) > 0 || l > int64(len(b))) && IsOriginal("LYRICS:"+desc) {
 					r.HasLyrics = true
 				}
 			}
 		case "TIT2", "TPE1", "TALB", "TXXX":
 			if l > 1 && hdr[9] == 0 {
-				b, err := readAt(w, pos, min(l, 8192))
+				b, err := w.view(pos, min(l, 8192))
 				if err != nil {
 					return err
 				}
@@ -121,40 +185,80 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 	}
 	return pic.readAPIC(w, r)
 }
-func quickMP3(f *os.File, r *Record) error {
+func scanMPEG(f io.ReaderAt, r *Record, mode id3ScanMode) error {
+	w := borrowWindow(f)
+	defer w.release()
 	start, end := int64(0), r.Size
-	header, e := readAt(f, 0, 10)
-	if e != nil {
-		return e
+	fields := mode == scanFields || mode == scanFieldsAndStream
+	if fields && end < 128 {
+		return errLayout
 	}
-	if string(header[:3]) == "ID3" {
-		if err := scanID3(f, 0, r.Size, r, false); err != nil {
+	var tail []byte
+	if end >= 128 {
+		var err error
+		tail, err = readAt(f, end-128, 128)
+		if err != nil {
 			return err
 		}
-		start = 10 + syncSize(header[6:])
-	}
-	if end >= 128 {
-		tail, e := readAt(f, end-128, 128)
-		if e != nil {
-			return e
-		}
-		if string(tail[:3]) == "TAG" {
-			end -= 128
-			for i, k := range []string{"TITLE", "ARTIST", "ALBUM"} {
-				if r.Tags.First(k) == "" {
-					v := strings.TrimSpace(legacy(tail[i*30+3 : i*30+33]))
-					if v != "" {
-						r.Tags[k] = []string{v}
-					}
-				}
-			}
+		if fields && (string(tail[:3]) == "TAG" || string(tail[96:104]) == "APETAGEX") {
+			return errLayout
 		}
 	}
-	b, e := readAt(f, start, min(4096, end-start))
+	header, e := w.view(0, 10)
 	if e != nil {
 		return e
 	}
-	for len(b) > 4 {
+	if err := checkMPEGHeader(header); err != nil {
+		return err
+	}
+	if string(header[:3]) == "ID3" {
+		start = 10 + syncSize(header[6:])
+		if err := scanID3Window(w, 0, r.Size, r, mode); err != nil {
+			return err
+		}
+	} else if fields {
+		return errLayout
+	}
+	if tail != nil && string(tail[:3]) == "TAG" {
+		end -= 128
+		readV1(tail, r, false)
+	}
+	if mode == scanFields {
+		return nil
+	}
+	return mpegStream(w, r, start, end)
+}
+
+// Compressed data in a renamed container can contain accidental sync
+// words. Never treat those as permission to prefix the file with ID3.
+func checkMPEGHeader(header []byte) error {
+	switch string(header[:4]) {
+	case "RIFF", "RIFX", "RF64", "BW64", "OggS", "fLaC", "FORM", "\x1a\x45\xdf\xa3":
+		return ErrInvalidAudio
+	}
+	if string(header[4:8]) == "ftyp" {
+		return ErrInvalidAudio
+	}
+	return nil
+}
+
+func mpegStream(w *window, r *Record, start, end int64) error {
+	if start < 0 || end-start < 24 {
+		return ErrInvalidAudio
+	}
+	n := min(int64(4096), end-start)
+	// Reuse a cached prefix when possible. A cold audio read only needs
+	// 4 KiB, even when the window normally reads ahead twice that much.
+	if start < w.offset || start-w.offset > int64(len(w.b))-n {
+		w.offset = start
+		w.b = w.b[:n]
+		if _, err := w.f.ReadAt(w.b, start); err != nil {
+			return err
+		}
+	}
+	b := w.b[start-w.offset:][:n]
+	completeWindow := int64(len(b)) == end-start
+	for len(b) >= 4 {
 		h := be.Uint32(b)
 		ver, layer, br, sr := (h>>19)&3, (h>>17)&3, (h>>12)&15, (h>>10)&3
 		if r.Format != "MP3" && (layer == 3 || layer == 2) && h&0xffe00000 == 0xffe00000 && ver != 1 && br > 0 && br < 15 && sr < 3 {
@@ -215,6 +319,14 @@ func quickMP3(f *os.File, r *Record) error {
 					side = 9
 				}
 			}
+			// Validate frame boundaries in the existing read window. VBR
+			// may change the bitrate and padding on every frame.
+			next := samples/8*1000*speed/rate + int(h>>9&1)
+			if int64(next) != end-start && (next+4 > len(b) || (be.Uint32(b[next:])^h)&0xfffe0c00 != 0 || be.Uint32(b[next:])>>12&15 == 15) {
+				start++
+				b = b[1:]
+				continue
+			}
 			r.Channels = 2
 			if mono {
 				r.Channels = 1
@@ -237,8 +349,15 @@ func quickMP3(f *os.File, r *Record) error {
 		if r.Format != "MP3" {
 			return errLayout
 		}
+		if h&0xffe00000 == 0xffe00000 && ver != 1 && layer == 1 && br == 0 && sr < 3 {
+			// Let the generic decoder handle free-format frames.
+			completeWindow = false
+		}
 		start++
 		b = b[1:]
+	}
+	if completeWindow {
+		return ErrInvalidAudio
 	}
 	return errLayout
 }
@@ -250,18 +369,19 @@ func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error
 	var pic pictureFrame
 	w := borrowWindow(f)
 	defer w.release()
-	h, e := readAt(w, 0, 4)
+	h, e := w.view(0, 4)
 	if e != nil || string(h) != "fLaC" {
 		return errLayout
 	}
 	pos := int64(4)
 	var artIndex int
 	for i := 0; i < 10000; i++ {
-		hdr, e := readAt(w, pos, 4)
+		hdr, e := w.view(pos, 4)
 		if e != nil {
 			return e
 		}
 		kind := hdr[0] & 127
+		last := hdr[0]&128 != 0
 		size := int64(be.Uint32(hdr) & 0xffffff)
 		pos += 4
 		if pos+size > r.Size {
@@ -272,7 +392,7 @@ func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error
 			if size != 34 {
 				return errLayout
 			}
-			b, e := readAt(w, pos, 34)
+			b, e := w.view(pos, 34)
 			if e != nil {
 				return e
 			}
@@ -291,7 +411,7 @@ func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error
 				}
 				break
 			}
-			b, e := readAt(w, pos, size)
+			b, e := w.view(pos, size)
 			if e != nil {
 				return e
 			}
@@ -303,7 +423,7 @@ func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error
 				if size < 4 {
 					return errLayout
 				}
-				typ, e := readAt(w, pos, 4)
+				typ, e := w.view(pos, 4)
 				if e != nil {
 					return e
 				}
@@ -317,7 +437,7 @@ func flacBlockData(f io.ReaderAt, r *Record, full, artOnly, textOnly bool) error
 			r.HasCover = true
 		}
 		pos += size
-		if hdr[0]&128 != 0 {
+		if last {
 			if i == 0 && kind != 0 || r.Rate == 0 {
 				return errLayout
 			}
@@ -396,11 +516,12 @@ func comments(b []byte, r *Record, full bool) error {
 		if !full && (k != "TITLE" && k != "ARTIST" && k != "ALBUM") {
 			continue
 		}
-		if !utf8.Valid(val) {
-			return errLayout
-		}
 		if len(val) > 0 {
-			r.Tags[k] = append(r.Tags[k], string(val))
+			text, err := commentText(val)
+			if err != nil {
+				return err
+			}
+			r.Tags[k] = append(r.Tags[k], text)
 		}
 	}
 	return nil

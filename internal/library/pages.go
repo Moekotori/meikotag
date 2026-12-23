@@ -39,13 +39,12 @@ func (s *Store) recheckPage(ctx context.Context, ids []int64) (map[int64]candida
 	}
 	defer rows.Close()
 	page := make(map[int64]candidate, len(ids))
-	var id int64
 	item := candidate{listed: true}
 	for rows.Next() {
-		if err := rows.Scan(&id, &item.path, &item.stamp.Size, &item.stamp.Modified); err != nil {
+		if err := rows.Scan(&item.id, &item.path, &item.stamp.Size, &item.stamp.Modified); err != nil {
 			return nil, err
 		}
-		page[id] = item
+		page[item.id] = item
 	}
 	return page, rows.Err()
 }

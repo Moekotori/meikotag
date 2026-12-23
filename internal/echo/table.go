@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"meikotag/internal/charset"
 	"meikotag/internal/media"
 )
 
@@ -230,10 +231,10 @@ func ReadTable(path string) ([]TableRow, error) {
 	return DecodeTable(b)
 }
 func DecodeTable(b []byte) ([]TableRow, error) {
-	if len(b) > TableLimit || !utf8.Valid(b) {
-		return nil, errors.New("ECHO 表格需要 UTF-8 编码，大小不超过 1 MiB")
+	b, _, err := charset.Decode(b, "", TableLimit)
+	if err != nil {
+		return nil, fmt.Errorf("ECHO 表格无法读取，原文件和解码后均须在 1 MiB 以内 · %w", err)
 	}
-	b = bytes.TrimPrefix(b, []byte{239, 187, 191})
 	first, _, _ := bytes.Cut(b, []byte("\n"))
 	r := csv.NewReader(bytes.NewReader(b))
 	if bytes.IndexByte(first, '\t') >= 0 {

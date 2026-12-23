@@ -26,7 +26,7 @@ func (c *Client) search(ctx context.Context, q Query, providers map[string]provi
 // corroborated recording need not queue behind the slowest catalog. Ambiguous
 // or weaker matches still get the full set before any automatic write.
 func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, threshold int) Result {
-	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title+q.Artist) > 512 {
+	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title)+utf8.RuneCountInString(q.Artist) > 512 {
 		return c.Search(ctx, q, scope, nil)
 	}
 	opt := batchOptions(ctx)
@@ -78,7 +78,7 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 	if providers[MusicBrainz] == nil && scope != OnlyLyrics {
 		extra[MusicBrainz] = c.brainz
 	}
-	if scope == All || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
+	if scope == All || scope == TagsAndCover || scope == OnlyTags || scope == OnlyCover || scope == OnlyLyrics && opt.AMLL {
 		extra[ITunes] = c.itunes
 	}
 	if len(extra) > 0 {
@@ -88,16 +88,16 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 		r.Finished += more.Finished
 		r.Total += more.Total
 		r.Reports = append(r.Reports, more.Reports...)
-		Rank(q, r.List)
+		sortScored(r.List)
 	}
 	return r
 }
 
 func fallbackRecording(a, b Candidate, threshold int) bool {
-	if b.Score.Warning != "" || b.Score.Total < max(90, threshold) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
+	if !b.Score.accepts(threshold, false) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
 		return false
 	}
-	if canonical(a.Title) != canonical(b.Title) || canonical(a.Artist) != canonical(b.Artist) {
+	if !sameCredits(a.Query, b.Query) || variant(a.Title, b.Title) {
 		return false
 	}
 	if a.ISRC != "" && b.ISRC != "" && canonical(a.ISRC) != canonical(b.ISRC) {
@@ -119,6 +119,26 @@ func hasAllLyrics(t media.Tags) bool {
 }
 func Covered(scope string, track media.Record) bool {
 	return scope == OnlyCover && track.HasCover || scope == OnlyLyrics && hasAllLyrics(track.Tags)
+}
+
+// Narrow this track's work before choosing providers. An unused, explicitly
+// routed source must neither delay nor veto a fill for the remaining fields.
+func (opt Options) ForFill(scope string, r media.Record, emptyOnly bool) (string, Options) {
+	if !emptyOnly {
+		return scope, opt
+	}
+	if scope == All && hasAllLyrics(r.Tags) {
+		scope = TagsAndCover
+		opt.Routes.Lyrics = ""
+	}
+	if r.HasCover && (scope == All || scope == TagsAndCover) {
+		opt.SkipCover = true
+		opt.Routes.Cover = ""
+		if scope == TagsAndCover {
+			scope = OnlyTags
+		}
+	}
+	return scope, opt
 }
 
 func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope string, threshold int, local media.Record, emptyOnly bool) (Resolved, string) {
@@ -159,7 +179,7 @@ func (c *Client) ResolveBatch(ctx context.Context, list []Candidate, scope strin
 
 func (d Resolved) NeedsFallback(scope string, local media.Record, emptyOnly bool) (lyrics, cover bool) {
 	lyrics = (scope == OnlyLyrics || scope == All) && strings.TrimSpace(d.Candidate.Lyrics) == "" && (!emptyOnly || local.Tags.First("LYRICS") == "")
-	cover = (scope == OnlyCover || scope == All) && len(d.Cover) == 0 && (!emptyOnly || !local.HasCover)
+	cover = (scope == OnlyCover || scope == All || scope == TagsAndCover) && len(d.Cover) == 0 && (!emptyOnly || !local.HasCover)
 	return
 }
 
@@ -236,7 +256,7 @@ func (d *Resolved) clearProblem(msg string) {
 // checkpoint for the missing scope. A later retry can fill the remainder.
 func (d Resolved) Missing(scope string, local media.Record, emptyOnly bool) string {
 	var missing []string
-	if (scope == OnlyTags || scope == All) && (d.detailProblem != "" || len(d.Candidate.Tags) == 0) {
+	if (scope == OnlyTags || scope == All || scope == TagsAndCover) && (d.detailProblem != "" || len(d.Candidate.Tags) == 0) {
 		missing = append(missing, "标签详情")
 	}
 	lyrics, art := d.NeedsFallback(scope, local, emptyOnly)

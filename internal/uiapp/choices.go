@@ -15,7 +15,14 @@ import (
 // previous confirmation. An explicit command may still override a default.
 const choicesKey = "toolChoicesV1"
 
+const (
+	simpleMode = iota
+	advancedMode
+)
+
 type toolChoices struct {
+	Mode                                                        int
+	HideTips                                                    bool
 	Sort, Tab, ThemeFamily                                      string
 	Desc                                                        bool
 	ColumnPart                                                  int
@@ -56,6 +63,13 @@ func loadChoices(raw string, columns []string) toolChoices {
 		}
 	}
 	valid(&c.Tab, "tags", "extra", "lyrics", "cover", "file", "echo", "preview")
+	// A library last used on the extended tab predates the mode switch.
+	// Keep that page accessible when restoring its saved position.
+	if c.Tab == "extra" {
+		c.Mode = advancedMode
+	} else if c.Mode != advancedMode {
+		c.Mode = simpleMode
+	}
 	valid(&c.ThemeFamily, "全部", "简约", "渐变", "柔和", "纸感", "夜色", "工作室", "个性")
 	if !slices.Contains(columns, strings.TrimPrefix(c.Sort, "field/")) || !strings.HasPrefix(c.Sort, "field/") {
 		valid(&c.Sort, "", "title", "artist", "album", "format", "duration", "field/TRACKNUMBER")
@@ -118,6 +132,8 @@ func (a *App) restoreChoices() {
 		c.Tab = "tags"
 	}
 	a.choices = c
+	a.mode = ui.NewSignal(c.Mode)
+	a.hideTips = ui.NewSignal(c.HideTips)
 	a.sort.Set(c.Sort)
 	a.desc.Set(c.Desc)
 	a.tab.Set(c.Tab)
@@ -138,6 +154,13 @@ func (a *App) restoreChoices() {
 }
 
 func (a *App) watchChoices() {
+	remember(a, a.mode, &a.choices.Mode)
+	remember(a, a.hideTips, &a.choices.HideTips)
+	ui.Watch(a.mode.Get, func(mode, _ int) {
+		if mode == simpleMode && a.tab.Peek() == "extra" {
+			a.tab.Set("tags")
+		}
+	})
 	remember(a, a.sort, &a.choices.Sort)
 	remember(a, a.desc, &a.choices.Desc)
 	remember(a, a.tab, &a.choices.Tab)

@@ -157,6 +157,42 @@ func TestReviewShowsFirstDifference(t *testing.T) {
 	}
 }
 
+func TestReviewFullLyrics(t *testing.T) {
+	body := "[ti:归途]\r\n[ar:夏野]\n[offset:0]\n[00:01.100]第一行 山风\n[00:02.100]第二行 月色\n" + strings.Repeat("风", 5200) + "最后一句"
+	pages := lyricPages(body)
+	if strings.Join(pages, "") != body || len(pages) != 2 || !utf8.ValidString(pages[0]) {
+		t.Fatal("paging must preserve the exact text")
+	}
+	a, tt := newTestView(t, tempWave(t))
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	e := a.current.Peek()
+	a.c.Post(func() { a.apply(e, media.Patch{Tags: media.Tags{"LYRICS": {body}, "TITLE": {"归途"}}}) })
+	tt.Advance(time.Second)
+	clickControl(t, tt, "查看修改")
+	tt.Advance(time.Second)
+	if !tt.HasText("第一行 山风") {
+		t.Fatal("missing body excerpt", tt.Texts())
+	}
+	clickControl(t, tt, "还原 曲名")
+	clickControl(t, tt, "查看歌词全文")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "当前草稿下一页")
+	tt.Advance(time.Second)
+	if err := tt.Focus("当前草稿全文"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if tt.Clipboard() != pages[1] {
+		t.Fatal("missing final page", len(tt.Clipboard()), tt.Texts())
+	}
+	clickControl(t, tt, "返回检查修改")
+	tt.Advance(time.Second)
+	if !tt.Checked("还原 曲名") || tt.Checked("还原 歌词") || e.patch.Tags.First("LYRICS") != body {
+		t.Fatal("viewing lyrics changed the draft or restore choices")
+	}
+}
+
 func TestReviewRestoresOnlyChosenFields(t *testing.T) {
 	file := tempWave(t)
 	original, err := os.ReadFile(file)

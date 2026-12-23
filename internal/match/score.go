@@ -5,6 +5,7 @@ package match
 import (
 	"cmp"
 	"math"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -32,7 +33,8 @@ type Candidate struct {
 type Evidence struct {
 	Total, Title, Artist, Album, Duration int
 	DeltaMS                               int64
-	Warning, Version                      string
+	Warning, Version, Hint                string
+	otherRelease                          bool
 	ExactISRC                             bool
 }
 
@@ -42,6 +44,19 @@ var isrcPattern = lazyregexp.New(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
 
 func FromTrack(r media.Record) Query {
 	q := Query{Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
+	if q.Artist == "" && q.Title != "" && r.Path != "" {
+		// Only trust the other half of a filename if the tagged title
+		// independently identifies which half is the song.
+		name := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
+		if parts := separators.Split(trackIndex.ReplaceAllString(name, ""), 2); len(parts) == 2 {
+			switch {
+			case sameText(q.Title, parts[1]):
+				q.Artist, q.FromName = parts[0], true
+			case sameText(q.Title, parts[0]):
+				q.Artist, q.FromName = parts[1], true
+			}
+		}
+	}
 	if q.Title == "" {
 		q.FromName = true
 		name := trackIndex.ReplaceAllString(r.DisplayTitle(), "")
@@ -61,11 +76,27 @@ func FromTrack(r media.Record) Query {
 	return q
 }
 func canonical(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = norm.NFKC.String(s)
 	var b strings.Builder
-	for _, r := range norm.NFKC.String(strings.ToLower(s)) {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			b.WriteRune(r)
+	for i, r := range s {
+		keep := unicode.IsLetter(r) || unicode.IsNumber(r)
+		lower := unicode.ToLower(r)
+		if b.Cap() == 0 {
+			if keep && lower == r {
+				continue
+			}
+			b.Grow(min(len(s), 512))
+			b.WriteString(s[:i])
 		}
+		if keep {
+			b.WriteRune(lower)
+		}
+	}
+	if b.Cap() == 0 {
+		return s
 	}
 	return b.String()
 }
@@ -92,25 +123,35 @@ var variations = []*lazyregexp.Pattern{
 
 var editionNames = []string{"现场版", "混音版", "伴奏", "不插电", "翻唱", "重制版", "加速版", "降速版", "剪辑版", "加长版", "小样"}
 
-func edition(q Query) (int, string) {
+func editionMask(text string) int {
+	if text == "" {
+		return 0
+	}
+	text = strings.ReplaceAll(text, "_", " ")
 	var mask int
-	var labels []string
-	text := q.Title + " " + q.Album
 	for i, pattern := range variations {
 		if pattern.MatchString(text) {
 			mask |= 1 << i
-			labels = append(labels, editionNames[i])
 		}
 	}
-	return mask, strings.Join(labels, " / ")
+	return mask
 }
-func variant(a, b string) bool {
-	for _, re := range variations {
-		if re.MatchString(a) != re.MatchString(b) {
-			return true
+
+func editionLabel(mask int) string {
+	if mask == 0 {
+		return ""
+	}
+	var labels []string
+	for i, name := range editionNames {
+		if mask&(1<<i) != 0 {
+			labels = append(labels, name)
 		}
 	}
-	return false
+	return strings.Join(labels, " / ")
+}
+
+func variant(a, b string) bool {
+	return a != b && editionMask(a) != editionMask(b)
 }
 
 // VersionConflict is shared with the album matcher.
@@ -119,7 +160,10 @@ func VersionConflict(a, b string) bool { return variant(a, b) }
 // Normalized edit distance, in one working row. Limit input from third-party
 // responses so a corrupt tag cannot cause quadratic work on megabytes of text.
 func similarity(a, b string) int {
-	a, b = canonical(a), canonical(b)
+	return normalizedSimilarity(canonical(a), canonical(b))
+}
+
+func normalizedSimilarity(a, b string) int {
 	if a == "" || b == "" {
 		return -1
 	}
@@ -147,10 +191,32 @@ func similarity(a, b string) int {
 			prev = before
 		}
 	}
-	return 100 - d[len(y)]*100/max(len(x), len(y))
+	// Rounding must not turn a changed character in a long title into an
+	// exact identity. The equal-string case already returned above.
+	return min(99, 100-d[len(y)]*100/max(len(x), len(y)))
 }
 func Compare(q, c Query) Evidence {
-	e := Evidence{Title: similarity(q.Title, c.Title), Artist: similarity(q.Artist, c.Artist), Album: similarity(q.Album, c.Album), Duration: -1}
+	return prepare(q).compare(c)
+}
+
+func (s scorer) compare(c Query) Evidence {
+	q := s.q
+	title := normalizedCandidate(q.Title, s.title, c.Title)
+	artist := normalizedCandidate(q.Artist, s.artist, c.Artist)
+	album := normalizedCandidate(q.Album, s.album, c.Album)
+	e := Evidence{Duration: -1, Album: normalizedSimilarity(s.album, album)}
+	guestMismatch := false
+	if (title != s.title || artist != s.artist) && q.Artist != "" && c.Artist != "" && (hasCredit(q) || hasCredit(c)) {
+		at, aa, ag := creditKey(q)
+		bt, ba, bg := creditKey(c)
+		guestMismatch = (ag || bg) && aa != ba
+		if at != "" && aa != "" && at == bt && aa == ba {
+			e.Title, e.Artist = 100, 100
+		}
+	}
+	if e.Title != 100 {
+		e.Title, e.Artist = normalizedSimilarity(s.title, title), normalizedSimilarity(s.artist, artist)
+	}
 	if q.Millis > 0 && c.Millis > 0 {
 		e.DeltaMS = c.Millis - q.Millis
 		diff := math.Abs(float64(e.DeltaMS)) / 1000
@@ -179,57 +245,91 @@ func Compare(q, c Query) Evidence {
 	if weights != 0 {
 		e.Total = (sum + weights/2) / weights
 	}
-	localCode, remoteCode := canonical(q.ISRC), canonical(c.ISRC)
-	e.ExactISRC = isrcPattern.MatchString(localCode) && localCode == remoteCode
+	e.ExactISRC = s.isrc != "" && isrcPattern.MatchString(s.isrc) && s.isrc == canonical(c.ISRC)
 	capAt := func(n int, reason string) {
 		if e.Warning == "" || e.Total > n {
 			e.Warning = reason
 		}
 		e.Total = min(e.Total, n)
 	}
+	limit := func(n int, hint string) {
+		if e.Hint == "" || e.Total > n {
+			e.Hint = hint
+		}
+		e.Total = min(e.Total, n)
+	}
+	strongRecording := e.Title == 100 && e.Artist == 100 && e.Duration >= 96
 	if q.FromName {
-		capAt(89, "曲名来自文件名")
+		if strongRecording {
+			limit(inferredLimit, "部分信息来自文件名")
+		} else {
+			capAt(inferredLimit, "文件名推断，录音信息不足")
+		}
 	}
 	if e.Duration < 0 {
-		capAt(89, "缺少时长")
+		if e.ExactISRC && e.Title == 100 && e.Artist == 100 && !q.FromName {
+			limit(inferredLimit, "缺少时长，录音编号一致")
+		} else {
+			capAt(inferredLimit, "缺少时长")
+		}
 	}
-	if e.Album >= 0 && e.Album < 55 {
-		capAt(88, "专辑不同")
+	if e.Album >= 0 && (e.Album < 55 || e.Album != 100 && numberConflict(s.album, album)) {
+		if strongRecording && !q.FromName {
+			e.otherRelease = true
+			limit(88, "专辑不同")
+		} else {
+			capAt(88, "专辑不同")
+		}
 	}
 	if e.Artist < 0 {
 		capAt(79, "缺少艺术家")
-	} else if e.Artist < 85 {
+	} else if guestMismatch {
+		capAt(72, "合作艺术家不同")
+	} else if e.Artist < 85 || e.Artist != 100 && numberConflict(s.artist, artist) {
 		capAt(78, "艺术家不一致")
 	}
 	if e.Title < 0 {
 		capAt(45, "缺少曲名")
+	} else if e.Title != 100 && numberConflict(s.title, title) {
+		capAt(60, "曲名中的数字不同")
 	} else if e.Title < 90 {
-		capAt(79, "曲名差异较大")
+		if s.smallTitleDifference(e, title) {
+			limit(e.Title, "曲名拼写略有差异")
+		} else {
+			capAt(79, "曲名差异较大")
+		}
 	}
 	if e.Duration >= 0 && e.Duration < 85 {
 		capAt(74, "时长相差超过 4 秒")
 	}
-	local, localEdition := edition(q)
-	other, otherEdition := edition(c)
-	e.Version = otherEdition
-	if local != other || (q.Title != c.Title && variant(q.Title, c.Title)) {
-		kind := otherEdition
+	titleMask, albumMask := s.titleMask, s.albumMask
+	if q.Title != c.Title {
+		titleMask = editionMask(c.Title)
+	}
+	if q.Album != c.Album {
+		albumMask = editionMask(c.Album)
+	}
+	e.Version = editionLabel(titleMask | albumMask)
+	if s.titleMask != titleMask || (s.titleMask|s.albumMask) != (titleMask|albumMask) ||
+		titleMask != 0 && e.Title != 100 || albumMask != 0 && s.albumMask != 0 && e.Album != 100 {
+		kind := e.Version
 		if kind == "" {
-			kind = localEdition
+			kind = editionLabel(s.titleMask | s.albumMask)
 		}
 		capAt(60, "版本待核对 · "+kind)
 	}
 	if q.ISRC != "" && c.ISRC != "" && !e.ExactISRC {
 		capAt(54, "ISRC 不同")
 	}
-	if e.ExactISRC && e.Warning == "" {
+	if e.ExactISRC && e.Warning == "" && e.Hint == "" {
 		e.Total = 100
 	}
 	return e
 }
 func Rank(q Query, list []Candidate) {
+	s := prepare(q)
 	for i := range list {
-		list[i].Score = Compare(q, list[i].Query)
+		list[i].Score = s.compare(list[i].Query)
 	}
 	sortScored(list)
 }
@@ -241,6 +341,12 @@ func sortScored(list []Candidate) {
 		}
 		if a.Score.ExactISRC != b.Score.ExactISRC {
 			if a.Score.ExactISRC {
+				return -1
+			}
+			return 1
+		}
+		if (a.Score.Album == 100) != (b.Score.Album == 100) {
+			if a.Score.Album == 100 {
 				return -1
 			}
 			return 1
@@ -266,30 +372,4 @@ func priority(c Candidate) int {
 		return 2
 	}
 	return 0
-}
-
-// Identical pressings returned by multiple catalogs do not block automation.
-// A close but genuinely different result does, even above the user's threshold.
-func Automatic(list []Candidate, threshold int, lyricsOnly bool) (Candidate, string) {
-	if len(list) == 0 {
-		return Candidate{}, "没有候选"
-	}
-	a := list[0]
-	if a.Score.Warning != "" {
-		return Candidate{}, a.Score.Warning
-	}
-	if a.Score.Total < max(90, threshold) {
-		return Candidate{}, "匹配度低于阈值"
-	}
-	for _, b := range list[1:] {
-		if a.Score.Total-b.Score.Total >= 4 {
-			break
-		}
-		if canonical(a.Title) != canonical(b.Title) || canonical(a.Artist) != canonical(b.Artist) ||
-			(!lyricsOnly && canonical(a.Album) != canonical(b.Album)) || math.Abs(float64(a.Millis-b.Millis)) > 2500 ||
-			(a.ISRC != "" && b.ISRC != "" && canonical(a.ISRC) != canonical(b.ISRC)) {
-			return Candidate{}, "多个相近版本，请手选"
-		}
-	}
-	return a, ""
 }

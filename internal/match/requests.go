@@ -8,7 +8,7 @@ import (
 	"meikotag/internal/media"
 )
 
-const maxRequests = 8
+const maxRequests = 16
 
 type hostLane struct {
 	token chan struct{}
@@ -59,20 +59,23 @@ func (c *Client) wait(ctx context.Context, host string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	c.mu.Lock()
-	delay := requestInterval(host) - time.Since(c.last[host])
-	c.mu.Unlock()
-	if delay > 0 {
+	// Another in-flight request may receive Retry-After while the head
+	// of this lane sleeps. Honor the extended deadline before proceeding.
+	for {
+		c.mu.Lock()
+		delay := requestInterval(host) - time.Since(c.last[host])
+		if delay <= 0 {
+			c.last[host] = time.Now()
+			c.mu.Unlock()
+			return nil
+		}
+		c.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(delay):
 		}
 	}
-	c.mu.Lock()
-	c.last[host] = time.Now()
-	c.mu.Unlock()
-	return nil
 }
 
 type bodyEntry struct {

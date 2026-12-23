@@ -229,7 +229,9 @@ func (a *App) catalogTools() {
 		})
 		ui.Spacer()
 		a.catalogSearch()
-		tool("list-filter", filtersMode, func() { a.openSheet(filtersMode) }).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
+		ui.Show(func() bool { return a.advanced() || a.work.scope.Get() != nil }, func() {
+			tool("list-filter", filtersMode, func() { a.openSheet(filtersMode) }).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
+		})
 		tool("list-checks", "多选曲目", func() {
 			if ui.Untrack(a.choosing) {
 				a.clearChecks()
@@ -243,27 +245,29 @@ func (a *App) catalogTools() {
 			m.Item(columnsMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
 			m.Item(filtersMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
 			m.Separator()
+			a.collectionMenu(m)
+			m.Separator()
 			m.Item("添加文件").Shortcut(ui.Cmd, ui.KeyO).OnClick(func() { a.pick(false) })
 			m.Item("添加文件夹").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() { a.pick(true) })
 			m.Separator()
 			m.Item("全选当前结果").Shortcut(ui.Cmd, ui.KeyA).Disabled(a.ids.Peek().Len() == 0 || a.querying.Peek()).OnClick(a.toggleAll)
 			if !a.hideEcho.Peek() {
 				m.Submenu("ECHO 标签表", a.tableMenu)
-				m.Item("分析所选并回传 ECHO…").Subtitle("补全 BPM 和响度").OnClick(a.analyzeSelected)
+				m.Item("关联或分析 ECHO 曲目…").Subtitle("按完整路径关联，补全 BPM 和响度").OnClick(a.analyzeSelected)
 			}
 			m.Submenu("整理与导出", a.organizeMenu)
 			if a.recoveryReady.Peek() {
 				m.Item("恢复歌词工作台").OnClick(a.restoreWorkbench)
 			}
 			m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
-			m.Item("重新读取当前文件").OnClick(a.reload)
+			m.Item("重新读取当前文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
 			m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.currentSet()) })
 			m.Item("重新扫描当前目录").OnClick(func() {
 				if e := a.current.Peek(); e != nil {
 					a.importPaths([]string{filepath.Dir(e.record.Path)})
 				}
 			})
-			m.Item("在文件夹中显示").OnClick(a.reveal)
+			m.Item("在文件夹中显示").Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(a.reveal)
 			m.Separator()
 			m.Item("从曲库移除当前歌曲").Danger().Disabled(a.active.Peek() == 0).OnClick(func() { a.remove([]int64{a.active.Peek()}) })
 		})
@@ -292,31 +296,36 @@ func (a *App) selectionTools() {
 			}).Style(label, figures, s.FontSize(13), s.TextColor(blue), s.FontWeight(s.Medium))
 		})
 		ui.Spacer()
-		ui.Show(func() bool { return a.c.Size().Get().Width < 1320 }, func() {
-			action("", "编辑", ghost, a.batchEdit).Label("批量编辑").Style(smallStyle).Disabled(none)
-			action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(actionsMode).Style(smallStyle).Disabled(none)
-			action("", "补全", ghost, func() { a.batchMatch(match.All) }).Label("批量补全").Style(smallStyle).Disabled(none)
-			tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
+		ui.Show(func() bool { return !a.advanced() || a.c.Size().Get().Width < 1320 }, func() {
+			ui.Show(a.advanced, func() {
+				action("", "编辑", ghost, a.batchEdit).Label("批量编辑").Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
+				action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(actionsMode).Style(smallStyle).Disabled(none)
+				action("", "补全", ghost, func() { a.batchMatch(match.All) }).Label("批量补全").Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
+				tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
+			}, func() {
+				action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
+				action("cloud-download", "批量补全", gentle, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
+			})
 			tool("ellipsis", "更多批量操作", nil).Menu(func(m *ui.Menu) {
 				m.Submenu("整理与导出", a.organizeMenu)
 				m.Item("核对所选文件的标签").OnClick(func() { a.checkIndex(a.selectedSet()) })
 				if !a.hideEcho.Peek() {
 					m.Submenu("ECHO 标签表", a.tableMenu)
-					m.Item("分析所选并回传 ECHO").OnClick(a.analyzeSelected)
+					m.Item("关联或分析 ECHO 曲目").OnClick(a.analyzeSelected)
 				}
 				m.Separator()
 				m.Item("从曲库移除").Danger().OnClick(func() { a.removeSet(a.selectedSet()) })
 			}).Disabled(none)
 		}, func() {
-			action("pen-line", "批量编辑", ghost, a.batchEdit).Style(smallStyle).Disabled(none)
+			action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
 			action("sliders-horizontal", actionsMode, gentle, func() { a.openSheet(actionsMode) }).Style(smallStyle).Tooltip("自定义多步操作  ·  Ctrl+H").Disabled(none)
-			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Style(smallStyle).Disabled(none)
+			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
 			tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
 			tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
 			tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedSet()) }).Disabled(none)
 			ui.Show(a.echoVisible, func() {
 				tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu).Disabled(none)
-				tool("audio-lines", "分析所选并回传 ECHO", a.analyzeSelected).Disabled(none)
+				tool("audio-lines", "关联或分析 ECHO 曲目", a.analyzeSelected).Disabled(none)
 			})
 			tool("trash-2", "从曲库移除", func() { a.removeSet(a.selectedSet()) }).Disabled(none)
 		})
@@ -371,11 +380,7 @@ func (a *App) catalog() {
 				RowHeight(trackHeight).Overscan(3).Select(a.active).
 				SelectionColor(s.Transparent).RowStyle(s.Of(s.Radius(5), s.Hover(s.Background(ink.Alpha(.06))), wash)).
 				OnActivate(a.audition)
-			a.list.Style(grow).Label("曲目列表").OnShortcut(ui.Cmd, ui.KeySpace, func() {
-				if id := a.active.Peek(); id > 0 {
-					a.checkTrack(id, -1, 0)
-				}
-			}).HighlightText(&ui.TextHighlight{Terms: func() []string { return strings.Fields(a.search.Get()) }, Color: matchMark})
+			a.list.Style(grow).Label("曲目列表").OnKey(a.listKeys()).HighlightText(&ui.TextHighlight{Terms: func() []string { return strings.Fields(a.search.Get()) }, Color: matchMark})
 			a.list.Children(a.emptyResults)
 			if id := a.active.Peek(); id != 0 {
 				a.c.Post(func() {
@@ -387,6 +392,67 @@ func (a *App) catalog() {
 		})
 	})
 }
+
+func (a *App) listKeys() func(ui.KeyEvent) bool {
+	// Track the moving edge so reversing direction shrinks the range.
+	// One arrow press changes at most two bits, even for a large library.
+	var edge int64
+	return func(k ui.KeyEvent) bool {
+		if a.c.FocusTakesText() || a.querying.Peek() || a.writing.Peek() {
+			return false
+		}
+		id := a.active.Peek()
+		if id == 0 {
+			return false
+		}
+		switch {
+		case k.Mods == ui.Shift && (k.Key == ui.KeyUp || k.Key == ui.KeyDown):
+			ids := a.ids.Peek()
+			i := ids.Index(id)
+			if i < 0 {
+				return true
+			}
+			next := i + 1
+			if k.Key == ui.KeyUp {
+				next = i - 1
+			}
+			if next < 0 || next >= ids.Len() {
+				return true
+			}
+			if edge != id || a.selectedAnchor < 0 {
+				a.clearChecks()
+				a.multi.Set(true)
+				a.selectedAnchor = i
+				a.checked.Toggle(id)
+			}
+			edge = ids.At(next)
+			if i < a.selectedAnchor && next > i || i > a.selectedAnchor && next < i {
+				a.checked.setRange([]int64{id}, false)
+			} else {
+				a.checked.setRange([]int64{edge}, true)
+			}
+			a.active.Set(edge)
+			a.showTrack(edge, false)
+			return true
+		case k.Mods == ui.Cmd && k.Key == ui.KeySpace:
+			if !k.Repeat {
+				a.checkTrack(id, -1, 0)
+			}
+		case k.Mods == 0 && k.Key == ui.KeyF2:
+			a.showTrack(id, false)
+			a.cell.Set(cellTarget{id, "TITLE"})
+		case k.Mods == 0 && k.Key == ui.KeyDelete:
+			if !k.Repeat {
+				a.removeSet(a.selectedSet())
+			}
+		default:
+			return false
+		}
+		edge = 0
+		return true
+	}
+}
+
 func (a *App) trackRow(id int64, row ui.ListRow) {
 	hits := map[string]ui.Element{}
 	// The list still owns focus, arrow keys and its active (editing) row.
@@ -433,9 +499,10 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 				ui.Box().Style(s.Width(trackCover), s.Height(trackCover), s.Margin(9, 10), s.Radius(4), s.Background(soft))
 				return
 			}
+			peer := p.peers[id]
 			ui.DynamicOn(a.columnSlice, func(p columnPart) {
 				clear(hits)
-				a.song(t, row, hits, p)
+				a.song(t, row, hits, p, peer)
 			})
 		})
 	})

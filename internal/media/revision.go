@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"slices"
@@ -31,18 +30,28 @@ func metadataRevision(r Record) string {
 	h := sha256.New()
 	var b [8]byte
 	size := func(n int) { binary.LittleEndian.PutUint64(b[:], uint64(n)); h.Write(b[:]) }
+	// io.WriteString on a hash converts the whole lyric to a temporary []byte.
+	// Keep the byte stream identical while bounding the conversion buffer.
+	var buf [4096]byte
+	writeText := func(s string) {
+		for len(s) > 0 {
+			n := copy(buf[:], s)
+			h.Write(buf[:n])
+			s = s[n:]
+		}
+	}
 	if r.discID != "" {
-		io.WriteString(h, r.discID)
+		writeText(r.discID)
 	}
 	keys := slices.Sorted(maps.Keys(r.Tags))
 	size(len(keys))
 	for _, k := range keys {
 		size(len(k))
-		io.WriteString(h, k)
+		writeText(k)
 		size(len(r.Tags[k]))
 		for _, v := range r.Tags[k] {
 			size(len(v))
-			io.WriteString(h, v)
+			writeText(v)
 		}
 	}
 	size(len(r.Cover))

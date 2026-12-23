@@ -43,6 +43,8 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 			ui.Column().Style(grow).AccessHidden(stale).IgnoreInput(func() bool { return stale() || a.writing.Get() }).Children(func() {
 				a.trackHero(e)
 				ui.DynamicOn(func() bool { e.version.Get(); return len(e.echo) > 0 }, func(bool) { a.tabs(e) })
+				review := ui.NewSignal(false)
+				a.firstEditHint(e, review)
 				previous := tabIndex(a.tab.Peek())
 				ui.DynamicOn(func() string { return a.tab.Get() + "#" + strconv.Itoa(e.version.Get()) }, func(_ string) {
 					next := tabIndex(a.tab.Peek())
@@ -71,7 +73,7 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 						}
 					})
 				})
-				a.editorActions(e)
+				a.editorActions(e, review)
 			})
 		})
 	})
@@ -115,10 +117,14 @@ func (a *App) trackHero(e *editor) {
 			ui.Text(strings.Join(info, "  ·  ")).Style(caption, figures, s.FontSize(12), s.Cursor(s.CursorPointer)).
 				Tooltip("查看文件信息").OnClick(func() { a.tab.Set("file") })
 			ui.Row().Style(s.Gap(3), s.Margin(3, 0, 0, 0), s.When(small, s.Margin(1, 0, 0, 0))).Children(func() {
-				ui.Row().Style(s.Radius(5), border, s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Radius(5), border, s.NoShrink(true),
+					s.When(func() bool { return !a.advanced() }, s.Background(tint), s.BorderColor(tint))).Children(func() {
 					ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.Height(29)).Children(func() {
 						icon("cloud-download", 16)
 						ui.Text(func() string {
+							if e.lyricsOnly {
+								return "补全歌词"
+							}
 							switch a.tab.Get() {
 							case "lyrics", "preview":
 								return "补全歌词"
@@ -128,18 +134,25 @@ func (a *App) trackHero(e *editor) {
 							return "联网补全"
 						}).Style(s.NoWrap(true))
 					})
-					vline(15)
-					tool("chevron-down", "选择补全范围", nil).Style(s.Width(28), s.Height(29)).Menu(func(m *ui.Menu) {
-						for _, opt := range scopes {
-							m.Item(opt.name).OnClick(func() { a.startMatch(opt.id) })
-						}
+					if e.lyricsOnly {
+						return
+					}
+					ui.Show(a.advanced, func() {
+						vline(15)
+						tool("chevron-down", "选择补全范围", nil).Style(s.Width(28), s.Height(29)).Menu(func(m *ui.Menu) {
+							for _, opt := range scopes {
+								m.Item(opt.name).OnClick(func() { a.startMatch(opt.id) })
+							}
+						})
 					})
 				})
 				ui.Spacer()
-				tool("image", "选择封面", func() { a.pickCover(e) })
-				tool("refresh-cw", "重新读取  ·  F5", a.reload)
+				ui.Show(a.advanced, func() {
+					tool("image", "选择封面", func() { a.pickCover(e) })
+					tool("refresh-cw", "重新读取  ·  F5", a.reload)
+				})
 				tool("ellipsis", "文件操作", nil).Menu(func(m *ui.Menu) {
-					m.Item("在文件夹中显示").OnClick(a.reveal)
+					m.Item("在文件夹中显示").Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(a.reveal)
 					m.Item("重新读取文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
 					m.Item("恢复上次保存前的文件").Disabled(e.receipt.Backup == "" || !e.patch.Empty()).OnClick(func() {
 						a.ask("恢复备份？", "将恢复上一次保存前的完整音频文件。", "恢复", func() { a.undo(r.ID, e.receipt) })
@@ -151,6 +164,16 @@ func (a *App) trackHero(e *editor) {
 			})
 		})
 	})
+	if e.lyricsOnly {
+		ui.Row().Style(s.Padding(0, 20), s.Gap(8), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Text("音游歌曲 · 仅支持歌词补全").Style(caption, s.TextColor(blue))
+			action("", "重新隐藏", ghost, func() {
+				a.rhythmID = 0
+				a.clearChecks()
+				a.refresh(0, false)
+			}).Style(smallStyle)
+		})
+	}
 	if r.ExternalTags() {
 		ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue), s.Padding(0, 20)).Tooltip(media.TagPath(r.Path))
 	}
@@ -162,7 +185,10 @@ func (a *App) trackHero(e *editor) {
 	}
 	if e.record.Tags.HasIDConflict() {
 		ui.Show(func() bool { e.fields.Get(); return e.allTags().HasIDConflict() }, func() {
-			action("circle-alert", "MusicBrainz 标识冲突 · 前往扩展页选择正确的 ID", ghost, func() { a.tab.Set("extra") }).Style(smallStyle, s.TextColor(amber), s.Padding(0, 20))
+			action("circle-alert", "MusicBrainz 标识冲突 · 前往扩展页选择正确的 ID", ghost, func() {
+				a.mode.Set(advancedMode)
+				a.tab.Set("extra")
+			}).Style(smallStyle, s.TextColor(amber), s.Padding(0, 20))
 		})
 	}
 }
@@ -192,6 +218,7 @@ func firstValue(v []string) string {
 }
 
 var editorTabs = []scopeChoice{{"tags", "标签"}, {"extra", "扩展"}, {"lyrics", "歌词"}, {"cover", "封面"}, {"file", "文件"}, {"echo", "ECHO"}}
+var simpleTabs = slices.Concat(editorTabs[:1], editorTabs[2:])
 
 func tabIndex(id string) int {
 	if id == "preview" {
@@ -206,12 +233,8 @@ func tabIndex(id string) int {
 }
 
 func (a *App) tabs(e *editor) {
-	items := editorTabs
-	if len(e.echo) == 0 {
-		items = items[:len(items)-1]
-	}
 	ui.Row().Style(rowline, s.Padding(0, 9), s.NoShrink(true)).Children(func() {
-		tabStrip(items, func() string {
+		active := func() string {
 			v := a.tab.Get()
 			if v == "preview" {
 				return "lyrics"
@@ -220,13 +243,34 @@ func (a *App) tabs(e *editor) {
 				return "tags"
 			}
 			return v
-		}, a.tab.Set, 62)
+		}
+		ui.DynamicOn(a.advanced, func(advanced bool) {
+			items := simpleTabs
+			if advanced {
+				items = editorTabs
+			}
+			if len(e.echo) == 0 {
+				items = items[:len(items)-1]
+			}
+			editorTabStrip(items, active, a.tab.Set, 62)
+		})
 	})
 }
-func (a *App) editorActions(e *editor) {
+func (a *App) editorActions(e *editor, review *ui.Signal[bool]) {
 	dirty := func() bool { return a.dirty.Has(e.record.ID) }
 	clean := func() bool { return !dirty() }
-	review := ui.NewSignal(false)
+	showReview := func() {
+		if a.current.Peek() == e && a.dirty.PeekHas(e.record.ID) {
+			review.Set(true)
+		}
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyD, func() {
+		if a.submitCell != nil {
+			a.submitCell(showReview)
+		} else {
+			showReview()
+		}
+	})
 	changes := ui.NewMemo(func() int {
 		e.fields.Get()
 		n := len(e.patch.Tags)
@@ -244,11 +288,12 @@ func (a *App) editorActions(e *editor) {
 			ui.Text(filepath.Base(e.record.Path)).Hidden(dirty).Style(grow, s.SingleLine(true), s.FontSize(12.5))
 		})
 		ui.Column().Hidden(clean).Style(s.Gap(1)).Children(func() {
-			ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(func() { review.Set(true) }).Children(func() {
+			ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原  ·  Ctrl+D").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(showReview).Children(func() {
 				dot(amber, 6)
 				ui.Text(func() string { return fmt.Sprintf("已修改 %d 项", changes.Get()) }).Style(figures)
 				icon("chevron-right", 15)
 			})
+			ui.Text("尚未写入文件").Hidden(func() bool { return !a.backup.Get() || a.advanced() }).Style(caption, s.Padding(0, 6))
 			ui.Text("备份已关闭").Hidden(a.backup).Style(caption, s.TextColor(amber), s.Padding(0, 6))
 		})
 		ui.Spacer().Hidden(clean)
@@ -309,10 +354,16 @@ func (a *App) field(e *editor, k string, paired bool) {
 		}
 		ui.Text(fieldName(k)).Style(nameStyle).Tooltip(help).OnClick(func() { input.Focus() })
 		placeholder := ""
-		if k == "TRACKNUMBER" || k == "DISCNUMBER" {
+		switch k {
+		case "TITLE":
+			placeholder = "填写歌名"
+		case "ARTIST":
+			placeholder = "歌手或乐队"
+		case "ALBUM":
+			placeholder = "填写专辑名"
+		case "TRACKNUMBER", "DISCNUMBER":
 			placeholder = "例如 1/12"
-		}
-		if k == "DATE" {
+		case "DATE":
 			placeholder = "YYYY-MM-DD"
 		}
 		if len(e.echo) > 0 && len(e.values(k)) == 0 {
@@ -360,13 +411,15 @@ func (a *App) basic(e *editor) {
 		a.fieldRow(e, "TITLE")
 		a.fieldRow(e, "ARTIST")
 		a.fieldRow(e, "ALBUM")
-		a.fieldRow(e, "ALBUMARTIST")
-		ui.Box().Style(s.Height(12), s.NoShrink(true))
-		a.fieldRow(e, "TRACKNUMBER", "DISCNUMBER")
-		a.fieldRow(e, "DATE", "GENRE")
-		a.fieldRow(e, "COMPOSER", "LYRICIST")
-		a.fieldRow(e, "COMMENT")
-		a.quickTools(e)
+		ui.Show(a.advanced, func() {
+			a.fieldRow(e, "ALBUMARTIST")
+			ui.Box().Style(s.Height(12), s.NoShrink(true))
+			a.fieldRow(e, "TRACKNUMBER", "DISCNUMBER")
+			a.fieldRow(e, "DATE", "GENRE")
+			a.fieldRow(e, "COMPOSER", "LYRICIST")
+			a.fieldRow(e, "COMMENT")
+			a.quickTools(e)
+		}, func() { a.simpleTools(e) })
 	})
 }
 func (a *App) moreFields(e *editor) {
@@ -447,6 +500,12 @@ func (a *App) moreFields(e *editor) {
 		})
 	})
 }
+func (a *App) embedFolderCover(e *editor) {
+	if e.externalArt() {
+		a.apply(e, media.Patch{ChangeCover: true, Cover: e.external.Data})
+	}
+}
+
 func (a *App) artEditor(e *editor) {
 	ui.ScrollView().Style(grow, s.Padding(22), s.Gap(18), s.Align(s.Center)).Children(func() {
 		ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) {
@@ -483,7 +542,7 @@ func (a *App) artEditor(e *editor) {
 		ui.Row().Style(s.Gap(9)).Children(func() {
 			action("image", "选择图片", gentle, func() { a.pickCover(e) })
 			ui.Show(func() bool { e.cover.Get(); return e.externalArt() }, func() {
-				action("image", "嵌入目录封面", primary, func() { a.apply(e, media.Patch{ChangeCover: true, Cover: e.external.Data}) }).Tooltip(e.external.Path)
+				action("image", "嵌入目录封面", primary, func() { a.embedFolderCover(e) }).Tooltip(e.external.Path)
 			}, func() {
 				action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
 				busy := ui.NewSignal(false)

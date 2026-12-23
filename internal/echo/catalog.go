@@ -1,5 +1,4 @@
-// Package echo reads ECHO catalogs without taking over the owner's writer
-// connection. The GPUI and Community schemas have independent adapters.
+// Package echo connects MeikoTag to the local library used by ECHO on Steam.
 package echo
 
 import (
@@ -14,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -25,7 +25,6 @@ type Scope struct{ Kind, Key, Name string }
 type Catalog struct {
 	Source
 	db      *sql.DB
-	GPUI    bool
 	tables  map[string]bool
 	columns map[string]bool
 	schema  int
@@ -57,19 +56,18 @@ func Discover() []Source {
 		if found[key] {
 			return
 		}
-		if fi, e := os.Stat(path); e == nil && fi.Mode().IsRegular() {
+		if IsSteamLibrary(path) {
 			result = append(result, Source{label, path})
 			found[key] = true
 		}
 	}
-	add("ECHO · 指定曲库", os.Getenv("ECHO_GPUI_DB"))
+	add("ECHO Steam · 指定曲库", os.Getenv("ECHO_GPUI_DB"))
 	if root := os.Getenv("ECHO_GPUI_PROFILE_ROOT"); root != "" {
-		add("ECHO · 开发配置", filepath.Join(root, "library.sqlite"))
+		add("ECHO Steam · 指定配置", filepath.Join(root, "library.sqlite"))
 	}
 	local, _ := os.UserCacheDir()
-	roaming, _ := os.UserConfigDir()
 	if runtime.GOOS == "darwin" {
-		local = roaming
+		local, _ = os.UserConfigDir()
 	}
 	if runtime.GOOS == "linux" {
 		local = os.Getenv("XDG_DATA_HOME")
@@ -96,14 +94,28 @@ func Discover() []Source {
 	if filepath.IsAbs(alt) {
 		root = alt
 	}
+	type registeredLibrary struct {
+		ID           uint64
+		Name, Folder string
+	}
 	var reg struct {
 		Active    uint64
-		Libraries []struct {
-			ID           uint64
-			Name, Folder string
-		}
+		Libraries []registeredLibrary
 	}
 	if fileJSON(filepath.Join(root, "library.local-libraries.json"), &reg) {
+		if reg.Active == 0 {
+			add("ECHO Steam", filepath.Join(root, "library.sqlite"))
+		}
+		// Prefer the active library when no explicit override is configured.
+		slices.SortStableFunc(reg.Libraries, func(a, b registeredLibrary) int {
+			if (a.ID == reg.Active) == (b.ID == reg.Active) {
+				return 0
+			}
+			if a.ID == reg.Active {
+				return -1
+			}
+			return 1
+		})
 		for _, lib := range reg.Libraries {
 			if !filepath.IsAbs(lib.Folder) {
 				continue
@@ -117,18 +129,36 @@ func Discover() []Source {
 			if e != nil || len(b) != 8 || binary.LittleEndian.Uint64(b) != lib.ID {
 				continue
 			}
-			label := "ECHO · " + lib.Name
+			label := "ECHO Steam · " + lib.Name
 			if lib.ID == reg.Active {
 				label += "（当前）"
 			}
 			add(label, filepath.Join(lib.Folder, "library.sqlite"))
 		}
 	}
-	add("ECHO GPUI", filepath.Join(root, "library.sqlite"))
-	for _, label := range []string{"ECHO Community", "ECHO Steam", "echo-steam", "ECHO Direct", "ECHO", "ECHO Microsoft Store Standard"} {
-		add(label, filepath.Join(roaming, label, "echo-library.sqlite"))
-	}
+	add("ECHO Steam", filepath.Join(root, "library.sqlite"))
 	return result
+}
+
+// ECHO sets this application_id during native library creation. The old
+// Community database is a different SQLite schema, even when renamed.
+const applicationID = 0x4543484f
+
+var ErrUnsupportedLibrary = errors.New("仅支持 Steam 版 ECHO，请选择其本地曲库 library.sqlite")
+
+func IsSteamLibrary(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	c, err := Open(Source{Path: path})
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 func Open(src Source) (*Catalog, error) {
@@ -151,6 +181,13 @@ func openCatalog(src Source, options string) (*Catalog, error) {
 	db.SetMaxOpenConns(1)
 	c := &Catalog{Source: src, db: db, tables: map[string]bool{}, columns: map[string]bool{}}
 	fail := func(e error) (*Catalog, error) { db.Close(); return nil, e }
+	var appID int
+	if err := db.QueryRow("PRAGMA application_id").Scan(&appID); err != nil {
+		return fail(err)
+	}
+	if appID != applicationID {
+		return fail(ErrUnsupportedLibrary)
+	}
 	if err := db.QueryRow("PRAGMA schema_version").Scan(&c.schema); err != nil {
 		return fail(err)
 	}
@@ -177,20 +214,16 @@ func openCatalog(src Source, options string) (*Catalog, error) {
 			return fail(e)
 		}
 	}
-	for _, k := range []string{"id", "path", "title", "artist", "album", "duration"} {
+	for _, k := range []string{"id", "path", "title", "artist", "album", "duration", "modified_ms", "file_size"} {
 		if !c.columns[k] {
-			return fail(errors.New("此文件不是可识别的 ECHO 曲库"))
+			return fail(ErrUnsupportedLibrary)
 		}
 	}
-	c.GPUI = c.columns["modified_ms"] && c.columns["file_size"]
-	if !c.GPUI && (!c.columns["size_bytes"] || !c.columns["mtime_ms"]) {
-		return fail(errors.New("曲库版本不受支持"))
+	if c.columns["mtime_ms"] || c.columns["size_bytes"] {
+		return fail(ErrUnsupportedLibrary)
 	}
 	if c.Name == "" {
-		c.Name = "ECHO Community"
-		if c.GPUI {
-			c.Name = "ECHO GPUI"
-		}
+		c.Name = "ECHO Steam"
 	}
 	return c, nil
 }
@@ -201,7 +234,7 @@ func (c *Catalog) CurrentSchema(ctx context.Context) bool {
 func (c *Catalog) Close() error { return c.db.Close() }
 func (c *Catalog) Scopes(ctx context.Context) ([]Scope, error) {
 	out := []Scope{{Kind: "all", Name: "全部本地音乐"}}
-	if c.GPUI && c.tables["liked_tracks"] {
+	if c.tables["liked_tracks"] {
 		out = append(out, Scope{Kind: "liked", Name: "我喜欢的音乐"})
 	}
 	read := func(kind, label, query string) error {
@@ -220,26 +253,14 @@ func (c *Catalog) Scopes(ctx context.Context) ([]Scope, error) {
 		return rows.Err()
 	}
 	var cmds [][3]string
-	if c.GPUI {
-		if c.tables["playlists"] && c.tables["playlist_tracks"] {
-			cmds = append(cmds, [3]string{"playlist", "歌单", "SELECT id,title FROM playlists WHERE archived_at IS NULL ORDER BY title"})
-		}
-		if c.tables["catalog_folders"] {
-			cmds = append(cmds, [3]string{"folder", "文件夹", "SELECT path,coalesce(nullif(display_name,''),path) FROM catalog_folders ORDER BY path"})
-		}
-		if c.tables["local_personal_tags"] {
-			cmds = append(cmds, [3]string{"personal", "个人标签", "SELECT id,name FROM local_personal_tags ORDER BY name"})
-		}
-	} else {
-		if c.tables["playlists"] && c.tables["playlist_items"] {
-			cmds = append(cmds, [3]string{"playlist", "歌单", "SELECT id,name FROM playlists ORDER BY name"})
-		}
-		if c.tables["folders"] {
-			cmds = append(cmds, [3]string{"folder", "文件夹", "SELECT id,coalesce(nullif(name,''),path) FROM folders ORDER BY path"})
-		}
-		if c.tables["personal_tags"] {
-			cmds = append(cmds, [3]string{"personal", "个人标签", "SELECT id,name FROM personal_tags ORDER BY name"})
-		}
+	if c.tables["playlists"] && c.tables["playlist_tracks"] {
+		cmds = append(cmds, [3]string{"playlist", "歌单", "SELECT id,title FROM playlists WHERE archived_at IS NULL ORDER BY title"})
+	}
+	if c.tables["catalog_folders"] {
+		cmds = append(cmds, [3]string{"folder", "文件夹", "SELECT path,coalesce(nullif(display_name,''),path) FROM catalog_folders ORDER BY path"})
+	}
+	if c.tables["local_personal_tags"] {
+		cmds = append(cmds, [3]string{"personal", "个人标签", "SELECT id,name FROM local_personal_tags ORDER BY name"})
 	}
 	for _, cmd := range cmds {
 		if e := read(cmd[0], cmd[1], cmd[2]); e != nil {
@@ -298,26 +319,14 @@ func (c *Catalog) constraint(scope Scope) (string, []any, error) {
 		constraint = "t.id IN (SELECT track_id FROM liked_tracks)"
 	case "playlist":
 		constraint = "t.id IN (SELECT track_id FROM playlist_tracks WHERE playlist_id=?)"
-		if !c.GPUI {
-			constraint = "t.id IN (SELECT media_id FROM playlist_items WHERE playlist_id=? AND media_type='track' AND coalesce(unavailable,0)=0)"
-		}
 		args = append(args, scope.Key)
 	case "personal":
-		tab := "personal_tag_items"
-		if c.GPUI {
-			tab = "local_" + tab
-		}
-		constraint = "t.id IN (SELECT target_id FROM " + tab + " WHERE tag_id=? AND kind='track')"
+		constraint = "t.id IN (SELECT target_id FROM local_personal_tag_items WHERE tag_id=? AND kind='track')"
 		args = append(args, scope.Key)
 	case "folder":
-		if c.GPUI {
-			prefix := strings.TrimRight(scope.Key, `/\`) + string(filepath.Separator)
-			constraint = "substr(t.path,1,length(?))=? COLLATE NOCASE"
-			args = append(args, prefix, prefix)
-		} else {
-			constraint = "t.folder_id=?"
-			args = append(args, scope.Key)
-		}
+		prefix := strings.TrimRight(scope.Key, `/\`) + string(filepath.Separator)
+		constraint = "substr(t.path,1,length(?))=? COLLATE NOCASE"
+		args = append(args, prefix, prefix)
 	default:
 		return "", nil, errors.New("未知曲库筛选条件")
 	}
@@ -330,26 +339,16 @@ func (c *Catalog) query(scope Scope) (string, []any, error) {
 		return "", nil, err
 	}
 	col := c.column
-	size, mtime, lyric, cover := "t.size_bytes", "t.mtime_ms", "0", "0"
-	if c.GPUI {
-		size, mtime = "t.file_size", "t.modified_ms"
-		lyric = col("lyrics_state", "0") + ">0"
-		if c.tables["original_imported_lyrics"] {
-			lyric = "(" + lyric + " OR EXISTS(SELECT 1 FROM original_imported_lyrics WHERE track_id=t.id))"
-		}
-		if c.tables["local_album_embedded_covers"] {
-			cover = "EXISTS(SELECT 1 FROM local_album_embedded_covers WHERE track_id=t.id)"
-		}
-	} else {
-		if c.columns["cover_id"] {
-			cover = "coalesce(t.cover_id,'')<>''"
-		}
-		if c.tables["lyrics_cache"] {
-			lyric = "EXISTS(SELECT 1 FROM lyrics_cache WHERE track_id=t.id)"
-		}
+	cover := "0"
+	lyric := col("lyrics_state", "0") + ">0"
+	if c.tables["original_imported_lyrics"] {
+		lyric = "(" + lyric + " OR EXISTS(SELECT 1 FROM original_imported_lyrics WHERE track_id=t.id))"
+	}
+	if c.tables["local_album_embedded_covers"] {
+		cover = "EXISTS(SELECT 1 FROM local_album_embedded_covers WHERE track_id=t.id)"
 	}
 	remote, cue, hidden := c.statusColumns()
-	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(" + size + ",0)", "coalesce(" + mtime + ",0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, cue, hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
+	fields := []string{"CAST(t.id AS TEXT)", "coalesce(t.path,'')", "coalesce(t.file_size,0)", "coalesce(t.modified_ms,0)", col("title", "''"), col("artist", "''"), col("album", "''"), col("duration", "0"), lyric, cover, remote, cue, hidden, col("sample_rate", "0"), col("bit_depth", "0"), col("bitrate", "0")}
 	fields = append(fields, c.gameFlag())
 	return "SELECT " + strings.Join(fields, ",") + " FROM tracks t WHERE " + constraint + " ORDER BY t.id", args, nil
 }
@@ -460,11 +459,6 @@ func (c *Catalog) check(ctx context.Context, db queryer, ref Ref, completion boo
 	}
 	if c.tables["local_album_merge_tag_writes"] {
 		if e := check("SELECT 1 FROM local_album_merge_tag_writes WHERE track_id=?", ref.ID); e != nil {
-			return e
-		}
-	}
-	if c.tables["embedded_tag_write_jobs"] {
-		if e := check("SELECT 1 FROM embedded_tag_write_jobs WHERE track_id=? OR file_path=?", ref.ID, path); e != nil {
 			return e
 		}
 	}

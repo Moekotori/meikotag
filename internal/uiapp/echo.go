@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,7 +20,7 @@ func (a *App) echoPicker(panel ui.Element) {
 	dialogTitle("audio-lines", "ECHO 曲库", func() { a.openEcho.Set(false) })
 	ids := a.echoSelection
 	ui.OnCleanup(func() { a.echoSelection = nil })
-	ui.Text("导入只读取曲库。分析会在确认后把缺失的 BPM 和响度写回 ECHO。").Style(label)
+	ui.Text("仅支持 Steam 版 ECHO。导入只读，分析结果经确认后写回曲库。").Style(label)
 	sources := ui.NewSignalFunc([]echo.Source(nil), nil)
 	current := ui.NewSignal(a.echoStart)
 	rangeList := ui.NewSignalFunc([]echo.Scope(nil), nil)
@@ -36,7 +35,7 @@ func (a *App) echoPicker(panel ui.Element) {
 		found := echo.Discover()
 		previous := slices.IndexFunc(found, func(s echo.Source) bool { return strings.EqualFold(s.Path, lastPath) })
 		if previous < 0 && filepath.IsAbs(lastPath) {
-			if file, err := os.Stat(lastPath); err == nil && file.Mode().IsRegular() {
+			if echo.IsSteamLibrary(lastPath) {
 				previous = len(found)
 				found = append(found, echo.Source{Path: lastPath, Name: filepath.Base(filepath.Dir(lastPath)) + " / " + filepath.Base(lastPath)})
 			}
@@ -44,6 +43,11 @@ func (a *App) echoPicker(panel ui.Element) {
 		a.c.Post(func() {
 			if ctx.Err() != nil {
 				return
+			}
+			for _, manual := range sources.Peek() {
+				if !slices.ContainsFunc(found, func(s echo.Source) bool { return strings.EqualFold(s.Path, manual.Path) }) {
+					found = append(found, manual)
+				}
 			}
 			sources.Set(found)
 			if current.Peek().Path == "" && len(found) > 0 {
@@ -63,7 +67,7 @@ func (a *App) echoPicker(panel ui.Element) {
 			var choices []echo.Scope
 			if e == nil {
 				if len(ids) > 0 {
-					choices = []echo.Scope{{Kind: "all", Name: "已选 " + count(len(ids)) + " 首 · 仅此库关联曲目"}}
+					choices = []echo.Scope{{Kind: "all", Name: "已选 " + count(len(ids)) + " 首 · 按完整路径匹配"}}
 				} else {
 					choices, e = c.Scopes(ctx)
 				}
@@ -75,6 +79,9 @@ func (a *App) echoPicker(panel ui.Element) {
 				}
 				if e != nil {
 					errText.Set(e.Error())
+					return
+				} else if !slices.ContainsFunc(sources.Peek(), func(s echo.Source) bool { return strings.EqualFold(s.Path, src.Path) }) {
+					sources.Set(append(slices.Clone(sources.Peek()), src))
 				}
 				clear(names)
 				for _, v := range choices {
@@ -117,12 +124,11 @@ func (a *App) echoPicker(panel ui.Element) {
 			}
 		})
 		action("folder-open", "浏览", button, func() {
-			path := a.chooseFile("选择 ECHO 的 library.sqlite 或 echo-library.sqlite", []string{"sqlite", "db", "sqlite3"})
+			path := a.chooseFile("选择 Steam 版 ECHO 的 library.sqlite", []string{"sqlite"})
 			if path == "" {
 				return
 			}
 			src := echo.Source{Name: filepath.Base(filepath.Dir(path)) + " / " + filepath.Base(path), Path: path}
-			sources.Set(append(slices.Clone(sources.Peek()), src))
 			current.Set(src)
 		})
 	})
@@ -144,8 +150,13 @@ func (a *App) echoPicker(panel ui.Element) {
 	})
 	ui.Show(func() bool { return errText.Get() != "" }, func() { ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger)) })
 	ui.Column().Style(s.Background(soft), s.Radius(10), s.Padding(14), s.Gap(7)).Children(func() {
+		if len(ids) > 0 {
+			ui.Text("关联所选歌曲").Style(subhead)
+			ui.Text("核对完整路径、文件大小和修改时间，仅关联唯一匹配项。关联保存在 MeikoTag，关联后会跳过模板重命名。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
+			return
+		}
 		ui.Text("分析本地音频，不改动文件").Style(subhead)
-		ui.Text("使用 FFmpeg 测量节拍、综合响度和真峰值。跳过远程、缺失、隐藏和 CUE 虚拟分轨。已完成的结果会保留，可随时停止。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
+		ui.Text("自动查找 Steam 版自带的 FFmpeg，测量节拍、综合响度和真峰值。跳过远程、缺失、隐藏和 CUE 虚拟分轨。已完成的结果会保留，可随时停止。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
 	})
 	disabled := func() bool { return len(rangeList.Get()) == 0 || a.scanning.Get() || a.writing.Get() }
 	ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
@@ -161,6 +172,11 @@ func (a *App) echoPicker(panel ui.Element) {
 			}
 		}).Disabled(disabled)
 		if len(ids) > 0 {
+			action("arrow-right", "关联所选", primary, func() {
+				src := current.Peek()
+				a.openEcho.Set(false)
+				a.linkEchoSelected(src, ids)
+			}).Disabled(disabled)
 			return
 		}
 		action("arrow-right", "导入到曲库", primary, func() {
@@ -225,6 +241,7 @@ func (a *App) echoDetail(e *editor) {
 				icon("audio-lines", 20).Style(s.TextColor(blue))
 				ui.Text(d.Name).Style(subhead).Tooltip(d.Ref.Source)
 				ui.Spacer()
+				tool("refresh-cw", "刷新 ECHO 数据", a.refreshEchoDetail)
 				tool("table-2", "ECHO 标签表", nil).Menu(a.tableMenu)
 				if d.Liked {
 					tag("我喜欢", blue, tint)
@@ -235,7 +252,11 @@ func (a *App) echoDetail(e *editor) {
 			})
 			if d.Warning != "" {
 				ui.Text(d.Warning).Style(s.FontSize(13), s.TextColor(danger))
-				action("refresh-cw", "重新关联 ECHO 曲库…", gentle, func() { a.openEchoFrom(echo.Source{Name: d.Name, Path: d.Ref.Source}) })
+				action("refresh-cw", "重新关联 ECHO 曲库…", gentle, func() {
+					a.echoStart = echo.Source{}
+					a.echoSelection = []int64{e.record.ID}
+					a.openEcho.Set(true)
+				})
 			}
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Text(first(d.Tags.First("BPM"), "—")+" BPM   ·   "+first(d.Loudness, "— LUFS")).Style(label, grow, figures)
@@ -254,7 +275,7 @@ func (a *App) echoDetail(e *editor) {
 			if len(d.Personal) > 0 {
 				ui.Text("个人标签  "+strings.Join(d.Personal, " / ")).Style(s.MaxLines(3), s.FontSize(13), s.TextColor(body))
 			}
-			if d.CoverPath != "" {
+			if d.CoverPath != "" && !e.lyricsOnly {
 				label := "使用 ECHO 缓存封面"
 				if d.Game != "" {
 					label = "使用游戏背景作封面"
@@ -277,12 +298,12 @@ func (a *App) echoDetail(e *editor) {
 					ui.Text(fieldName(k)).Style(label, s.Width(78))
 					ui.Text(first(current, "—")).Style(caption, grow).Tooltip(current)
 					ui.Text(text).Style(label, grow, s.When(text != current, s.TextColor(blue))).Tooltip(text)
-					tool("arrow-left", "使用 ECHO 的"+fieldName(k), func() { a.apply(e, (echo.TableRow{Tags: media.Tags{k: d.Tags[k]}}).Patch(e.track())) }).Disabled(text == current)
+					tool("arrow-left", "使用 ECHO 的"+fieldName(k), func() { a.apply(e, (echo.TableRow{Tags: media.Tags{k: d.Tags[k]}}).Patch(e.track())) }).Disabled(e.lyricsOnly || text == current)
 				})
 			}
 			action("tags", "仅填入空标签", gentle, func() {
 				a.fillEchoTags(e, d.Tags)
-			}).Disabled(d.Game != "")
+			}).Disabled(e.lyricsOnly || d.Game != "")
 			if len(d.Lyrics) > 0 {
 				if d.Document != "" {
 					action("file-text", "载入完整 ECHO 歌词文档", button, func() {

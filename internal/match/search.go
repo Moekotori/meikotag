@@ -40,6 +40,11 @@ var simplify = lazyregexp.New(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(
 var primaryArtist = lazyregexp.New(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
 
 func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Query, more bool) ([]Candidate, SourceReport) {
+	return c.searchScored(ctx, name, fn, prepare(q), more)
+}
+
+func (c *Client) searchScored(ctx context.Context, name string, fn provider, scoring scorer, more bool) ([]Candidate, SourceReport) {
+	q := scoring.q
 	log := SourceReport{Name: name}
 	seen := map[string]bool{}
 	var out []Candidate
@@ -47,8 +52,11 @@ func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Q
 	good := false
 	run := func(title, artist, why string) {
 		title, artist = strings.TrimSpace(title), strings.TrimSpace(artist)
-		k := canonical(title) + "|" + canonical(artist)
-		if good || tried[k] || title == "" || log.Error != "" || ctx.Err() != nil || utf8.RuneCountInString(title+artist) > 512 {
+		if good || title == "" || log.Error != "" || ctx.Err() != nil || utf8.RuneCountInString(title)+utf8.RuneCountInString(artist) > 512 {
+			return
+		}
+		k := normalizedCandidate(q.Title, scoring.title, title) + "|" + normalizedCandidate(q.Artist, scoring.artist, artist)
+		if tried[k] {
 			return
 		}
 		tried[k] = true
@@ -69,12 +77,12 @@ func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Q
 				continue
 			}
 			seen[v.ID] = true
-			evidence := Compare(q, v.Query)
+			evidence := scoring.compare(v.Query)
 			if len(log.Attempts) > 1 && evidence.Title < 60 && !evidence.ExactISRC &&
 				similarity(simplify.ReplaceAllString(q.Title, ""), v.Title) < 90 {
 				continue
 			}
-			if evidence.Title >= 90 && (q.Artist == "" || evidence.Artist >= 80) && !variant(q.Title, v.Title) {
+			if evidence.Title >= 90 && (q.Artist == "" || evidence.Artist >= 80) && evidence.Warning == "" {
 				good = true
 			}
 			// Keep the evidence for this query on the value copy. Cached
@@ -104,7 +112,7 @@ func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Q
 }
 
 func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Options, retry *Result, update func(Result)) Result {
-	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title+q.Artist) > 512 {
+	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title)+utf8.RuneCountInString(q.Artist) > 512 {
 		return Result{Problems: []string{"请输入有效的曲名和艺术家"}}
 	}
 	providers := map[string]provider{NetEase: c.netease}
@@ -130,13 +138,14 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 	return c.searchProviders(ctx, q, providers, opt, retry, update)
 }
 func (c *Client) searchProviders(ctx context.Context, q Query, providers map[string]provider, opt Options, retry *Result, update func(Result)) Result {
+	scoring := prepare(q)
 	out := Result{Total: len(providers)}
 	if retry != nil {
 		// Keep successful earlier queries from a provider whose later
 		// supplemental lookup failed. Retry may fail before returning any.
 		for _, v := range retry.List {
 			if providers[v.Source] != nil {
-				v.Score = Compare(q, v.Query)
+				v.Score = scoring.compare(v.Query)
 				out.List = append(out.List, v)
 			}
 		}
@@ -155,7 +164,7 @@ func (c *Client) searchProviders(ctx context.Context, q Query, providers map[str
 	jobs := make(chan part, len(providers))
 	for name, fn := range providers {
 		go func() {
-			list, report := c.searchSource(ctx, name, fn, q, opt.Smart)
+			list, report := c.searchScored(ctx, name, fn, scoring, opt.Smart)
 			jobs <- part{list, report}
 		}()
 	}
@@ -208,27 +217,61 @@ func (c *Client) searchProviders(ctx context.Context, q Query, providers map[str
 // Group only affects presentation. Score all raw candidates before grouping
 // so alternate releases and conflicts still prevent automatic application.
 func Group(list []Candidate) [][]Candidate {
-	var out [][]Candidate
-	for _, c := range list {
-		grouped := false
-		for i, g := range out {
-			a := g[0]
-			if a.Artist == "" || a.Album == "" || a.Millis <= 0 || c.Millis <= 0 || a.Millis-c.Millis > 2000 || c.Millis-a.Millis > 2000 {
-				continue
-			}
-			if canonical(a.Title) != canonical(c.Title) || canonical(a.Artist) != canonical(c.Artist) || canonical(a.Album) != canonical(c.Album) || variant(a.Title, c.Title) {
-				continue
-			}
-			if c.ISRC != "" && slices.ContainsFunc(g, func(b Candidate) bool { return b.ISRC != "" && canonical(b.ISRC) != canonical(c.ISRC) }) {
-				continue
-			}
-			out[i] = append(g, c)
-			grouped = true
-			break
+	if len(list) == 0 {
+		return nil
+	}
+	// A provider can return dozens of alternatives with near-identical
+	// durations. Normalize credits once per item, never per pair.
+	type release struct{ title, artist, album string }
+	type group struct {
+		first, count int
+		isrc         string
+	}
+	buckets := make(map[release][]int)
+	var groups []group
+	membership := make([]int, len(list))
+	for i := range list {
+		c := &list[i]
+		key := release{}
+		isrc := canonical(c.ISRC)
+		if c.Millis > 0 && c.Artist != "" && c.Album != "" {
+			key.title, key.artist, _ = creditKey(c.Query)
+			key.album = canonical(c.Album)
 		}
-		if !grouped {
-			out = append(out, []Candidate{c})
+		id := len(groups)
+		if key.title != "" && key.artist != "" && key.album != "" {
+			for _, j := range buckets[key] {
+				g := &groups[j]
+				a := &list[g.first]
+				if a.Millis-c.Millis > 2000 || c.Millis-a.Millis > 2000 || variant(a.Title, c.Title) ||
+					isrc != "" && g.isrc != "" && g.isrc != isrc {
+					continue
+				}
+				id = j
+				break
+			}
+			if id == len(groups) {
+				buckets[key] = append(buckets[key], id)
+			}
 		}
+		if id == len(groups) {
+			groups = append(groups, group{first: i})
+		}
+		groups[id].count++
+		if isrc != "" {
+			groups[id].isrc = isrc
+		}
+		membership[i] = id
+	}
+	// Allocate a single backing array and preserve rank within each group.
+	out := make([][]Candidate, len(groups))
+	items := make([]Candidate, len(list))
+	for i, g := range groups {
+		out[i] = items[:0:g.count]
+		items = items[g.count:]
+	}
+	for i, id := range membership {
+		out[id] = append(out[id], list[i])
 	}
 	return out
 }

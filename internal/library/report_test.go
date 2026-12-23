@@ -50,3 +50,42 @@ func TestReportPages(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 }
+
+func TestManualReviewAcrossReportPages(t *testing.T) {
+	s := newStore(t)
+	ctx := t.Context()
+	tracks := make([]media.Summary, 2*ReportPageSize+4)
+	for i := range tracks {
+		tracks[i].Path = fmt.Sprintf("review %d.wav", i)
+	}
+	if e := s.Put(tracks); e != nil {
+		t.Fatal(e)
+	}
+	items := make([]Outcome, len(tracks))
+	for i, v := range tracks {
+		note := "已补全"
+		if i%2 == 0 {
+			note = MatchReviewPrefix + "低于设定"
+		}
+		items[i] = Outcome{ID: v.ID, State: Skipped, Note: note}
+	}
+	n := len(tracks)
+	stats := BatchStats{Started: 202, Total: n, Done: n, Skipped: n, ToReview: n / 2}
+	if err := s.SaveOutcomes(ctx, stats, items); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := s.LastBatch(ctx); err != nil || b != stats {
+		t.Fatal(b, err)
+	}
+	rows, err := s.ReportPage(ctx, 202, MatchReview, 1)
+	if err != nil || len(rows) != 2 || rows[0].ID != tracks[n-4].ID || rows[1].ID != tracks[n-2].ID {
+		t.Fatal(rows, err)
+	}
+	ids, err := s.ReportSelection(ctx, 202, MatchReview)
+	if err != nil || ids.Len() != n/2 || ids.Index(tracks[1].ID) >= 0 || ids.Index(tracks[n-2].ID) < 0 {
+		t.Fatal(ids, err)
+	}
+	if _, err = s.ReportSelection(ctx, 203, MatchReview); err == nil {
+		t.Fatal("accepted stale report")
+	}
+}

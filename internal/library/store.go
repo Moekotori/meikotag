@@ -25,13 +25,16 @@ import (
 )
 
 type Store struct {
-	db    *sql.DB
-	write sync.Mutex
-	fts   bool
+	rhythmMu     sync.Mutex
+	legacyRhythm bool
+	db           *sql.DB
+	write        sync.Mutex
+	fts          bool
 }
 type Query struct {
 	Text, Filter, Sort string
 	Desc               bool
+	RevealRhythm       int64
 }
 type Counts struct{ All, Missing, Lyrics, Cover, Lost int }
 type Results struct {
@@ -168,9 +171,10 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(3)
 	store := &Store{db: db}
 	fail := func(e error) (*Store, error) { db.Close(); return nil, e }
-	if _, err = db.Exec("BEGIN;" + schema + reportSchema + queueSchema + draftSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
+	if _, err = db.Exec("BEGIN;" + schema + rhythmSchema + reportSchema + queueSchema + draftSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
 		return fail(err)
 	}
+	store.legacyRhythm = store.Preference("rhythmVisibility") != "1"
 	var haveFTS, n int
 	if err = db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('tracks') WHERE name='rate'").Scan(&n); err != nil {
 		return fail(err)
@@ -331,6 +335,10 @@ func (s *Store) RecordSave(t media.Summary, receipt media.Receipt) error {
 	return s.put([]media.Summary{t}, &receipt, nil, "")
 }
 func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string, completed ...Completion) error {
+	return s.putTracks(tracks, receipt, refs, batch, false, completed...)
+}
+
+func (s *Store) putTracks(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string, hide bool, completed ...Completion) error {
 	if len(tracks) == 0 {
 		return nil
 	}
@@ -400,6 +408,11 @@ func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.
 				return err
 			}
 		}
+		if hide {
+			if _, err = tx.Exec("INSERT OR IGNORE INTO rhythm_hidden VALUES(?)", t.ID); err != nil {
+				return err
+			}
+		}
 	}
 	if receipt != nil {
 		if _, err = tx.Exec("DELETE FROM drafts WHERE track_id=?", tracks[0].ID); err != nil {
@@ -464,10 +477,12 @@ func (s *Store) RemoveSet(ctx context.Context, ids iter.Seq[int64]) error {
 	return tx.Commit()
 }
 
-const statsQuery = `SELECT n,tags,lyrics,cover,(SELECT count(*) FROM unavailable),EXISTS(SELECT 1 FROM tracks WHERE modified<0) FROM totals WHERE single=1`
-
 func (s *Store) Statistics(ctx context.Context) (c Counts, snapshots bool, err error) {
-	err = s.db.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &snapshots)
+	if err = s.migrateRhythm(ctx); err != nil {
+		return
+	}
+	var hidden bool
+	err = s.db.QueryRowContext(ctx, statsQuery, 0).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &snapshots, &hidden)
 	return
 }
 func (s *Store) Query(ctx context.Context, q Query) (Results, error) {
@@ -476,14 +491,22 @@ func (s *Store) Query(ctx context.Context, q Query) (Results, error) {
 
 // QueryWithDrafts uses a snapshot of the editor's unsaved IDs for the
 // "dirty" filter. Restrict the SQL query before sorting and paging.
-func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (out Results, err error) {
+func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, views ...*DraftView) (out Results, err error) {
+	if err = s.migrateRhythm(ctx); err != nil {
+		return out, err
+	}
+	filterEdits, textEdits, err := s.draftMatches(ctx, q, views)
+	if err != nil {
+		return out, err
+	}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return out, e
 	}
 	defer tx.Rollback()
 	c := &out.Counts
-	if e = tx.QueryRowContext(ctx, statsQuery).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &out.HasSnapshots); e != nil {
+	var hidden bool
+	if e = tx.QueryRowContext(ctx, statsQuery, q.RevealRhythm).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &out.HasSnapshots, &hidden); e != nil {
 		return out, e
 	}
 	if c.All == 0 {
@@ -496,7 +519,10 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 	if sort == "" {
 		sort = "id"
 	}
-	const echoRows = "SELECT DISTINCT track_id FROM echo_links WHERE batch=(SELECT v FROM prefs WHERE k='echoBatch')"
+	echoRows := "SELECT DISTINCT track_id FROM echo_links WHERE batch=(SELECT v FROM prefs WHERE k='echoBatch')"
+	if hidden {
+		echoRows += " AND track_id NOT IN (" + hiddenIDs(q.RevealRhythm) + ")"
+	}
 	echoOrder := q.Filter == "echo" && len(search) == 0 && sort == "id"
 	var args []any
 	switch q.Filter {
@@ -540,14 +566,24 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 		capacity = c.Cover
 		clauses = append(clauses, "cover=0")
 	}
+	if filterEdits.changed() {
+		// Saved counts are no longer an exact bound (including zero).
+		// Use the sparse match reader instead of assuming dense membership.
+		capacity = c.All
+		clauses[0] = filterEdits.apply(clauses[0])
+	}
 	if capacity == 0 {
 		return out, nil
 	}
-	if capacity == c.All && q.Filter != "echo" && q.Filter != "dirty" {
+	if capacity == c.All && q.Filter != "echo" && q.Filter != "dirty" && !filterEdits.changed() {
 		clauses = nil
+	}
+	if hidden {
+		clauses = append(clauses, "id NOT IN ("+hiddenIDs(q.RevealRhythm)+")")
 	}
 	from := "tracks"
 	if len(search) > 0 {
+		base := len(clauses)
 		var words []string
 		for _, v := range search {
 			if w := terms(v); s.fts && w != "" {
@@ -567,11 +603,23 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 			clauses = append(clauses, "names MATCH ?")
 			args = append(args, strings.Join(words, " AND "))
 		}
+		if textEdits.changed() {
+			// Keep MATCH inside its own query. FTS5 cannot evaluate it
+			// under an OR, and the outer filters must cover both branches.
+			col := "id"
+			if from == "names" {
+				col, sort = "rowid", "id"
+			}
+			hits := "id IN (SELECT " + col + " FROM " + from + " WHERE " + strings.Join(clauses[base:], " AND ") + ")"
+			clauses = append(clauses[:base], textEdits.apply(hits))
+			from = "tracks"
+		}
 	}
 	var first, last int64
 	natural := sort == "id" || sort == "rowid"
-	canPage := len(search) == 0 && natural && q.Filter != "echo" && q.Filter != "dirty"
-	canPromote := len(search) > 0 && natural && capacity >= membershipMin
+	sparse := len(search) > 0 || filterEdits.changed()
+	canPage := !sparse && natural && q.Filter != "echo" && q.Filter != "dirty"
+	canPromote := sparse && natural && capacity >= membershipMin
 	if canPromote || canPage && (len(clauses) == 0 || capacity >= membershipMin) {
 		if err = tx.QueryRowContext(ctx, "SELECT (SELECT min(id) FROM tracks),(SELECT max(id) FROM tracks)").Scan(&first, &last); err != nil {
 			return out, err
@@ -616,11 +664,11 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 	}
 	// Only pack a non-pageable sort when the entire result is bounded.
 	// A large arbitrary order streams through one cursor, without OFFSET.
-	if !natural && capacity >= 256 && capacity <= maxPackedIDs && len(search) == 0 {
+	if !natural && capacity >= 256 && capacity <= maxPackedIDs && !sparse {
 		// ORDER BY ms has no index. A LIMIT forces SQLite to maintain a
 		// top-N tree even when every row is requested. Check the table
 		// bound in this snapshot and let SQLite use its full sorter.
-		if sort == "ms" && c.All <= maxPackedIDs {
+		if sort == "ms" && c.All <= maxPackedIDs && !hidden {
 			var actual int
 			if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM tracks").Scan(&actual); err != nil {
 				return out, err
@@ -639,7 +687,7 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64) (o
 		return out, e
 	}
 	defer rows.Close()
-	if len(search) != 0 {
+	if sparse {
 		capacity = min(64, capacity)
 	}
 	out.IDs.compact = make([]uint32, 0, capacity)
@@ -678,6 +726,18 @@ func (s *Store) Track(id int64) (media.Summary, error) {
 	return scanRow(s.db.QueryRow("SELECT "+cols+" FROM tracks WHERE id=?", id))
 }
 func (s *Store) Page(ctx context.Context, ids []int64) (map[int64]media.Summary, error) {
+	return s.summaryPage(ctx, ids, nil)
+}
+
+// DisplayPage checks the existing title index only for rows on a list
+// page. Batch, analysis and export readers do not need these paths.
+func (s *Store) DisplayPage(ctx context.Context, ids []int64) (map[int64]media.Summary, map[int64]string, error) {
+	peers := make(map[int64]string)
+	data, err := s.summaryPage(ctx, ids, peers)
+	return data, peers, err
+}
+
+func (s *Store) summaryPage(ctx context.Context, ids []int64, peers map[int64]string) (map[int64]media.Summary, error) {
 	if len(ids) > 1024 {
 		return nil, fmt.Errorf("一次最多读取 1024 行")
 	}
@@ -685,18 +745,32 @@ func (s *Store) Page(ctx context.Context, ids []int64) (map[int64]media.Summary,
 	if len(ids) == 0 {
 		return result, nil
 	}
-	rows, e := s.pageRows(ctx, cols, ids)
+	columns := cols
+	if peers != nil {
+		columns += `,CASE WHEN title='' AND echo_title='' THEN '' ELSE coalesce((
+		 SELECT d.path FROM tracks AS d INDEXED BY by_display_title
+		 WHERE coalesce(nullif(d.title,''),d.echo_title) COLLATE NOCASE=coalesce(nullif(tracks.title,''),tracks.echo_title)
+		 AND d.id<>tracks.id AND d.id NOT IN rhythm_hidden LIMIT 1),'') END`
+	}
+	rows, e := s.pageRows(ctx, columns, ids)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	var r media.Summary
 	fields := summaryFields(&r)
+	var peer string
+	if peers != nil {
+		fields = append(fields, &peer)
+	}
 	for rows.Next() {
 		if e := rows.Scan(fields...); e != nil {
 			return nil, e
 		}
 		result[r.ID] = r
+		if peer != "" {
+			peers[r.ID] = peer
+		}
 	}
 	return result, rows.Err()
 }

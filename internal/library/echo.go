@@ -155,7 +155,7 @@ func (s *Store) checkEcho(ctx context.Context, id int64, path string, completion
 		return e
 	}
 	for _, ref := range refs {
-		if !strings.EqualFold(echo.Canonical(ref.RawPath), path) {
+		if !strings.EqualFold(filepath.Clean(echo.Canonical(ref.RawPath)), filepath.Clean(path)) {
 			return errors.New("关联的 ECHO 路径不匹配")
 		}
 		c, release, err := openLink(ctx, ref.Source)

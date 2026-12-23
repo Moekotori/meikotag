@@ -6,8 +6,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
-	"golang.org/x/text/encoding/simplifiedchinese"
-	"golang.org/x/text/encoding/unicode"
+	textcodec "meikotag/internal/charset"
 )
 
 type charset struct {
@@ -31,37 +30,33 @@ func (c charset) encode(text []byte) ([]byte, error) {
 
 func decode(raw []byte) ([]byte, charset, error) {
 	var c charset
-	data := raw
-	switch {
-	case bytes.HasPrefix(raw, []byte{0xef, 0xbb, 0xbf}):
-		c.bom, data = raw[:3], raw[3:]
-	case bytes.HasPrefix(raw, []byte{0xff, 0xfe}):
-		c.bom, data = raw[:2], raw[2:]
-		c.codec = unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM)
-	case bytes.HasPrefix(raw, []byte{0xfe, 0xff}):
-		c.bom, data = raw[:2], raw[2:]
-		c.codec = unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM)
-	case len(raw) >= 6 && raw[1] == 0 && raw[3] == 0 && raw[5] == 0:
-		c.codec = unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM)
-	case len(raw) >= 6 && raw[0] == 0 && raw[2] == 0 && raw[4] == 0:
-		c.codec = unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM)
-	case !utf8.Valid(raw):
-		c.codec = simplifiedchinese.GB18030
+	data, format, err := textcodec.Decode(raw, "", MaxBytes*2)
+	if err != nil {
+		return nil, c, errors.New("无法无损识别歌单编码")
 	}
-	bad := errors.New("无法无损识别歌单编码")
-	if c.codec != nil {
-		var err error
-		data, err = c.codec.NewDecoder().Bytes(data)
-		if err != nil {
-			return nil, c, bad
-		}
+	c.bom = raw[:format.BOM]
+	if format.Name != "UTF-8" {
+		c.codec = textcodec.Codec(format.Name)
 		roundtrip, err := c.encode(data)
 		if err != nil || !bytes.Equal(roundtrip, raw) {
-			return nil, c, bad
+			return nil, c, errors.New("无法无损识别歌单编码")
 		}
 	}
-	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return nil, c, bad
-	}
 	return data, c, nil
+}
+
+// Some encoders map unsupported lookalikes to existing bytes. Recheck
+// the rewritten paths too before handing a candidate to the filesystem.
+func (c charset) encodeChecked(text []byte) ([]byte, error) {
+	if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
+		return nil, errors.New("歌单路径文字无效")
+	}
+	out, err := c.encode(text)
+	if err == nil && c.codec != nil {
+		again, e := c.codec.NewDecoder().Bytes(out[len(c.bom):])
+		if e != nil || !bytes.Equal(again, text) {
+			return nil, errors.New("新文件名无法用歌单原编码无损表示")
+		}
+	}
+	return out, err
 }

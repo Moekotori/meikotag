@@ -6,38 +6,11 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
-	"golang.org/x/text/encoding/charmap"
-	"golang.org/x/text/encoding/japanese"
-	"golang.org/x/text/encoding/korean"
-	"golang.org/x/text/encoding/simplifiedchinese"
-	"golang.org/x/text/encoding/traditionalchinese"
-	"golang.org/x/text/encoding/unicode"
+	"meikotag/internal/charset"
 )
 
-func codec(id string) encoding.Encoding {
-	switch id {
-	case "Latin-1":
-		return charmap.ISO8859_1
-	case "Windows-1252":
-		return charmap.Windows1252
-	case "Windows-1251":
-		return charmap.Windows1251
-	case "GB18030":
-		return simplifiedchinese.GB18030
-	case "Big5":
-		return traditionalchinese.Big5
-	case "Shift JIS":
-		return japanese.ShiftJIS
-	case "EUC-JP":
-		return japanese.EUCJP
-	case "EUC-KR":
-		return korean.EUCKR
-	case "UTF-8":
-		return unicode.UTF8
-	}
-	return nil
-}
-func knownCharset(id string) bool { return codec(id) != nil }
+func codec(id string) encoding.Encoding { return charset.Codec(id) }
+func knownCharset(id string) bool       { return codec(id) != nil }
 
 // Recover the bytes represented by a wrong decoding. Never silently accept
 // replacement characters, an approximation or a non-reversible conversion.

@@ -101,7 +101,7 @@ func (a *App) onlinePlan(parent context.Context, p *reviewPlan) (*reviewPlan, er
 					return
 				}
 				if !budget.reserve(row.original.Tags, nil) || !budget.reserve(row.proposal.Tags, row.proposal.Cover) {
-					cancel(errors.New("预览内容超过 128 MiB，请分批处理"))
+					cancel(errPreviewLimit)
 					return
 				}
 				row.original.ID = entry.item.ID
@@ -146,7 +146,11 @@ feed:
 	}
 	close(tasks)
 	work.Wait()
+	p.previewBytes = budget.used
 	if err := context.Cause(ctx); err != nil {
+		if errors.Is(err, errPreviewLimit) {
+			return p.splitPreview()
+		}
 		if !errors.Is(err, context.Canceled) || done.Load() == 0 || a.ctx.Err() != nil {
 			return nil, err
 		}
@@ -158,6 +162,7 @@ feed:
 		}
 		clear(p.rows[len(out):])
 		p.rows = out
+		p.remaining = nil
 		if a.c != nil {
 			a.c.Post(func() { a.c.Toast(fmt.Sprintf("预览已停止，保留已处理的 %d 首供核对", len(out))) })
 		}

@@ -19,6 +19,9 @@ func (d *lyricDesk) view() {
 	ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
 		ui.Column().Style(grow, d.a.wallFill(wallPage, paper), s.Padding(0, 19, 0, 20)).Children(func() {
 			d.searchBar()
+			if d.file == nil && d.main() {
+				sidecarNotice(d.e, d.loadSidecars)
+			}
 			d.rows()
 			d.timeline()
 		})
@@ -31,31 +34,6 @@ func (d *lyricDesk) view() {
 	ui.Dialog(d.adjust, d.adjustDialog)
 	ui.DialogFor(d.importing, d.importDialog)
 	ui.Dialog(d.sourceOpen, d.sourceDialog)
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() { d.choose(lyrics.Main, "") })
-	if d.file == nil && d.main() {
-		ui.Shortcut(ui.Cmd, ui.KeyM, func() { d.a.startMatch(match.OnlyLyrics) })
-	}
-	ui.Shortcut(ui.Cmd, ui.KeyT, func() { d.stamp(false) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyT, func() { d.stamp(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { d.history(false) })
-	ui.Shortcut(ui.Cmd, ui.KeyY, func() { d.history(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyDown, func() { d.follow.Set(false); d.selectRow(d.current.Peek()+1, true, true) })
-	ui.Shortcut(ui.Cmd, ui.KeyUp, func() { d.follow.Set(false); d.selectRow(d.current.Peek()-1, true, true) })
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(d.searchInput, d.search) })
-	ui.Shortcut(0, ui.KeyF3, func() { d.find(1) })
-	ui.Shortcut(ui.Shift, ui.KeyF3, func() { d.find(-1) })
-	ui.Shortcut(ui.Alt, ui.KeyLeft, func() { d.nudge(-10, true) })
-	ui.Shortcut(ui.Alt, ui.KeyRight, func() { d.nudge(10, true) })
-	ui.Shortcut(ui.Cmd, ui.KeyH, func() { d.replace.Set(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyS, func() { d.apply(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyEnter, func() { d.apply(false) })
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if d.search.Peek() != "" {
-			d.search.Set("")
-			return
-		}
-		d.back()
-	})
 	ui.Watch(d.a.player.ms.Get, func(ms, _ int64) {
 		idx := d.at(ms)
 		d.playing.Set(idx)
@@ -90,7 +68,7 @@ func (d *lyricDesk) top() {
 		if d.file == nil && d.main() {
 			action("cloud-download", "补全歌词", ghost, func() { d.a.startMatch(match.OnlyLyrics) }).Style(smallStyle, s.TextColor(blue)).Tooltip("从网络匹配歌词  ·  Ctrl+M")
 		}
-		tool("file-pen-line", "编辑源文或粘贴多行歌词", func() { d.sourceOpen.Set(true) })
+		tool("file-pen-line", "编辑源文或粘贴多行歌词", func() { d.sourceOpen.Set(true) }).Tooltip("编辑歌词源文  ·  Ctrl+E")
 		action("upload", "导入", ghost, nil).Menu(d.importMenu)
 		action("download", "导出", ghost, nil).Menu(d.exportMenu)
 		if d.file != nil {
@@ -143,9 +121,7 @@ func (d *lyricDesk) searchBar() {
 						d.search.Set("")
 						return
 					}
-					if d.list != nil && d.list.Valid() {
-						d.list.Focus()
-					}
+					d.focusRow()
 				})
 			ui.Show(func() bool { return d.search.Get() != "" }, func() {
 				empty := func() bool { return len(d.matches.Get()) == 0 }
@@ -169,7 +145,7 @@ func (d *lyricDesk) searchBar() {
 			})
 		})
 		tool("replace", "查找和替换  ·  Ctrl+H", func() { d.replace.Set(true) })
-		tool("timer", "调整多行时间", func() { d.adjust.Set(true) })
+		tool("timer", "调整多行时间", func() { d.adjust.Set(true) }).Tooltip("调整多行时间  ·  Ctrl+Shift+J")
 		tool("plus", "在当前行后插入", d.insert)
 		tool("ellipsis", "歌词操作", nil).Menu(func(m *ui.Menu) {
 			m.Item("插入空行").OnClick(d.insert)
@@ -263,6 +239,32 @@ func prettyTime(ms int64) string {
 	}
 	return lyrics.Time(ms)
 }
+func (d *lyricDesk) focusRow() {
+	if d.list != nil && d.list.Valid() {
+		d.list.Focus()
+		d.visible(d.current.Peek())
+	}
+}
+
+func (d *lyricDesk) jumpToRow() {
+	if at, _ := d.bounds(); at >= 0 {
+		d.a.player.seek(at)
+	}
+}
+
+func (d *lyricDesk) toggleLoop() {
+	if !d.loop.Peek() {
+		from, to := d.bounds()
+		if from < 0 || to <= from {
+			d.a.c.Toast("请先标记当前行的时间")
+			return
+		}
+		d.a.player.seek(from)
+		d.follow.Set(false)
+	}
+	d.loop.Set(!d.loop.Peek())
+}
+
 func (d *lyricDesk) bottom() {
 	p := d.a.player
 	ui.Row().Style(before, s.NoShrink(true), d.a.wallFill(wallPlayer, mist), d.a.wallBorder(), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
@@ -280,23 +282,8 @@ func (d *lyricDesk) bottom() {
 			p.transport(d.e, true)
 		}
 		vline(18)
-		tool("crosshair", "跳到当前行", func() {
-			if at, _ := d.bounds(); at >= 0 {
-				p.seek(at)
-			}
-		})
-		tool("repeat-1", "循环当前行", func() {
-			if !d.loop.Peek() {
-				from, to := d.bounds()
-				if from < 0 || to <= from {
-					d.a.c.Toast("请先标记当前行的时间")
-					return
-				}
-				p.seek(from)
-				d.follow.Set(false)
-			}
-			d.loop.Set(!d.loop.Peek())
-		}).Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
+		tool("crosshair", "跳到当前行", d.jumpToRow).Tooltip("跳到当前行  ·  Ctrl+J")
+		tool("repeat-1", "循环当前行", d.toggleLoop).Tooltip("循环当前行  ·  Ctrl+L").Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
 		ui.Checkbox(d.follow, "跟随播放").OnChange(func() {
 			d.a.choices.Follow = d.follow.Peek()
 			d.a.savePrefsSoon()

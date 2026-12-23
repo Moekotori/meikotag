@@ -4,4 +4,5 @@ package analysis
 
 import "os/exec"
 
-func configure(*exec.Cmd) {}
+func configure(*exec.Cmd)  {}
+func steamDecoder() string { return "" }

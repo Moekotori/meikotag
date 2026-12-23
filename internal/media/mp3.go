@@ -3,7 +3,6 @@ package media
 import (
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,35 +14,72 @@ func (l *layout) mp3() error {
 	if e != nil {
 		return e
 	}
+	if err := checkMPEGHeader(h); err != nil {
+		return err
+	}
+	var tail []byte
 	if l.r.Size >= 128 {
-		tail, e := readAt(l.src, l.r.Size-128, 128)
+		tail, e = readAt(l.src, l.r.Size-128, 128)
 		if e != nil {
 			return e
 		}
-		if string(tail[:3]) == "TAG" || string(tail[96:104]) == "APETAGEX" {
+	}
+	var start int64
+	if string(h[:3]) == "ID3" {
+		start = syncSize(h[6:]) + 10
+		if start < 10 || start > l.r.Size || h[5] != 0 {
 			return errLayout
 		}
 	}
-	if string(h[:3]) == "ID3" {
-		n := syncSize(h[6:]) + 10
-		if e = l.id3(0, n, 0, n); e != nil {
+	// A full open already has both tag boundaries. Validate the stream
+	// before decoding the tag once, including on the fallback path.
+	if l.r.fullRead {
+		end := l.r.Size
+		if tail != nil && string(tail[:3]) == "TAG" {
+			end -= 128
+		}
+		w := borrowWindow(l.src)
+		defer w.release()
+		if err := mpegStream(w, l.r, start, end); err != nil {
+			return err
+		}
+	}
+	if tail != nil {
+		if string(tail[96:104]) == "APETAGEX" {
+			return errLayout
+		}
+		if string(tail[:3]) == "TAG" {
+			if l.r.Size < 160 {
+				return errLayout
+			}
+			n := min(l.r.Size-128, int64(227))
+			prefix, err := readAt(l.src, l.r.Size-128-n, n)
+			if err != nil || n == 227 && string(prefix[:4]) == "TAG+" {
+				return errLayout
+			}
+			before := prefix[len(prefix)-32:]
+			if string(before[:8]) == "APETAGEX" || string(before[23:]) == "LYRICS200" || string(before[23:]) == "LYRICSEND" {
+				return errLayout
+			}
+			l.v1 = tail
+		}
+	}
+	if start > 0 {
+		if e = l.id3(0, start, 0, start); e != nil {
 			return e
 		}
 		if l.tag.unsafe {
 			return errLayout
 		}
 	}
-	return nil
-}
-func fullMP3(f *os.File, r *Record) error {
-	r.Tags = make(Tags)
-	r.HasCover = false
-	r.HasLyrics = false
-	l := layout{src: f, r: r, full: true}
-	if err := l.mp3(); err != nil {
-		return err
+	if l.v1 != nil {
+		if l.idEnd >= l.r.Size-128 {
+			return errLayout
+		}
+		if !l.artOnly && !l.preparing {
+			readV1(l.v1, l.r, true)
+		}
 	}
-	r.nativeMP3 = true
 	return nil
 }
 

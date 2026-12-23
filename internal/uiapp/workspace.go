@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -21,10 +20,11 @@ const (
 )
 
 func (a *App) inSettings() bool { return a.page.Get() != workspacePage }
+func (a *App) advanced() bool   { return a.mode.Get() == advancedMode }
 
 func (a *App) View() {
 	a.connect()
-	ui.Column().Style(root).Children(func() {
+	ui.Themed(func() *ui.Theme { return a.appearance.frame.Get().theme }).Style(root).Children(func() {
 		a.background(false)
 		a.header()
 		// Keep the editor and its scroll position, but suspend its shortcuts
@@ -38,14 +38,12 @@ func (a *App) View() {
 }
 
 func (a *App) workspace() {
-	ui.Shortcut(0, ui.KeySpace, a.player.toggle)
-	ui.Shortcut(0, ui.KeyF1, func() { a.help.Set(true) })
 	ui.DynamicOn(a.studio.Get, func(d *lyricDesk) {
+		a.bindKeys(a.workspaceKeys(d))
 		if d != nil {
 			d.view()
 			return
 		}
-		a.libraryKeys()
 		ui.Show(func() bool { return a.counts.Get().All == 0 }, a.welcome, func() {
 			shown := a.displayedTrack()
 			ui.Row().Style(grow, s.Align(s.Stretch)).Children(func() {
@@ -92,66 +90,29 @@ func (a *App) displayedTrack() *ui.Signal[*editor] {
 	return shown
 }
 
-func (a *App) libraryKeys() {
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyF, func() { a.openSheet(filtersMode) })
-	ui.Shortcut(ui.Cmd, ui.KeyH, func() { a.openSheet(actionsMode) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyC, func() { a.openSheet(columnsMode) })
-	ui.Shortcut(ui.Cmd, ui.KeyI, func() { a.organize(pasteMode) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyM, func() { a.organize(albumMode) })
-	ui.Shortcut(ui.Cmd, ui.KeyZ, func() { a.draftHistory(false) })
-	ui.Shortcut(ui.Cmd, ui.KeyY, func() { a.draftHistory(true) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyL, a.pickLyrics)
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() { a.pick(false) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyO, func() { a.pick(true) })
-	ui.Shortcut(ui.Cmd, ui.KeyF, func() { focusSearch(a.searchField, a.search) })
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		switch {
-		case a.multi.Peek() || a.selectAll.Peek() || a.checked.PeekLen() > 0:
-			a.clearChecks()
-		case a.search.Peek() != "" && !a.c.FocusTakesText():
-			a.search.Set("")
-		case a.work.scope.Peek() != nil && !a.c.FocusTakesText():
-			a.clearScope()
-		}
-	})
-	ui.Shortcut(ui.Alt, ui.KeyUp, func() { a.stepTrack(-1) })
-	ui.Shortcut(ui.Alt, ui.KeyDown, func() { a.stepTrack(1) })
-	ui.Shortcut(ui.Cmd, ui.KeyS, a.save)
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyS, a.saveAll)
-	ui.Shortcut(ui.Cmd, ui.KeyM, a.matchCurrentTab)
-	ui.Shortcut(ui.Cmd, ui.KeyL, func() {
-		if a.active.Peek() == 0 {
-			a.pickLyrics()
-		} else {
-			a.openDesk(a.current.Peek())
-		}
-	})
-	ui.Shortcut(0, ui.KeyF5, a.reload)
-	ui.Shortcut(ui.Cmd, ui.KeyA, func() {
-		if a.ids.Peek().Len() > 0 && !a.querying.Peek() {
-			a.toggleAll()
-		}
-	})
-}
-
-func focusSearch(input *ui.TextInputElement, query *ui.Signal[string]) {
-	if input != nil && input.Valid() {
-		input.Focus()
-		input.SetTextSelection(0, utf8.RuneCountInString(query.Peek()))
-	}
-}
-
 func (a *App) header() {
 	bar := a.c.TitleBar()
 	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		return s.Of(s.Height(max(43, b.Height)), s.Padding(0, b.Right+9, 0, b.Left+17))
 	}), rowline, a.wallFill(wallTitle, paper), a.wallBorder(), s.Gap(3), s.NoShrink(true)).Children(func() {
-		ui.Row().Label(Name).Style(s.Gap(8), s.FontSize(19), s.FontWeight(s.Bold), s.LetterSpacing(-.5), s.NoShrink(true)).Children(func() {
-			if mark := decode(Logo(), 52); mark != nil {
-				ui.Image(mark).Style(s.Width(24), s.Height(24))
-			}
-			ui.Text(Name)
+		ui.Row().Label(Name).Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+			ui.Row().Style(s.Margin(2, 0, 0, 0)).Children(func() {
+				ui.Icon(glyph("wordmark-meiko")).Style(s.Width(62), s.Height(24), s.TextColor(ink))
+				ui.Icon(glyph("wordmark-tag")).Style(s.Width(39), s.Height(24), s.TextColor(blue))
+			})
+			mark := versionWordmark()
+			w, h := mark.Size()
+			ui.Show(func() bool {
+				b := bar.Get()
+				return a.c.Size().Get().Width-b.Left-b.Right >= max(900, 840+w)
+			}, func() {
+				if mark == nil {
+					ui.Text("v"+Version).Style(s.SingleLine(true), s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(blue))
+					return
+				}
+				ui.Icon(mark).Label("v"+Version).Style(s.Width(w), s.Height(h), s.TextColor(blue))
+			})
 		})
 		ui.Show(a.inSettings, func() {
 			ui.Spacer()
@@ -166,25 +127,41 @@ func (a *App) workspaceActions() {
 		ui.Row().Style(s.Gap(10), s.Margin(1, 0, 0, 10), feedback).Children(func() {
 			vline(14)
 			ui.Text("歌词编辑").Style(caption)
+			a.studioHint()
 		})
 	})
 	ui.Show(func() bool { return a.studio.Get() == nil && a.counts.Get().All > 0 }, func() {
 		vline(18).Style(s.Margin(0, 10, 0, 16))
-		action("folder-plus", "添加文件夹", ghost, func() { a.pick(true) }).Style(s.Height(31)).Tooltip("添加文件夹  ·  Ctrl+Shift+O")
 		action("file-plus-2", "添加文件", ghost, func() { a.pick(false) }).Style(s.Height(31)).Tooltip("添加文件  ·  Ctrl+O")
-		action("captions", "打开歌词", ghost, a.pickLyrics).Style(s.Height(31)).Tooltip("独立打开歌词  ·  Ctrl+Shift+L")
-		action("album", "整理与导出", ghost, nil).Style(s.Height(31)).Menu(a.organizeMenu)
+		action("folder-plus", "添加文件夹", ghost, func() { a.pick(true) }).Style(s.Height(31)).Tooltip("添加文件夹  ·  Ctrl+Shift+O")
+		ui.Show(func() bool {
+			b := a.c.TitleBar().Get()
+			return a.advanced() && a.c.Size().Get().Width-b.Left-b.Right < 900
+		}, func() {
+			tool("captions", "打开歌词", a.pickLyrics).Tooltip("独立打开歌词  ·  Ctrl+Shift+L")
+		}, func() {
+			action("captions", "打开歌词", ghost, a.pickLyrics).Style(s.Height(31)).Tooltip("独立打开歌词  ·  Ctrl+Shift+L")
+		})
+		ui.Show(a.advanced, func() {
+			action("album", "整理与导出", ghost, nil).Style(s.Height(31)).Menu(a.organizeMenu)
+		})
 	})
 	ui.Spacer()
 	ui.Show(func() bool { return a.updates.release.Get() != nil }, func() {
 		tool("arrow-up", "查看版本更新", a.showAbout).Style(s.TextColor(blue), s.Background(tint))
 	})
 	ui.Show(func() bool { return a.studio.Get() == nil }, func() {
+		modes := ui.Segmented(a.mode, "简单", "进阶")
+		modes.Label("编辑模式").Style(s.Height(31), s.Margin(0, 6))
+		for i, tip := range []string{"编辑曲名、艺术家、专辑、歌词和封面", "显示更多标签、组合筛选和整理工具"} {
+			modes.Choice(i).Tooltip(tip).Style(s.Width(53), s.Padding(0, 6), s.Cursor(s.CursorPointer),
+				s.FontSize(13), s.TextColor(muted), s.Checked(s.TextColor(blue), s.FontWeight(s.Semibold)), wash)
+		}
 		action("", "使用指南", ghost, nil).Style(smallStyle, s.TextColor(muted), s.FontSize(13)).Menu(a.guideMenu).Tooltip("常用操作与快捷键")
 	}, func() {
 		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
 	})
-	tool("settings", "偏好设置", a.openSettings)
+	tool("settings", "偏好设置", a.openSettings).Tooltip("偏好设置  ·  Ctrl+,")
 }
 
 func (a *App) openEchoFrom(src echo.Source) {
@@ -308,7 +285,15 @@ func (a *App) navigation() {
 			if i == 2 {
 				separate()
 			}
-			show := func() { nav(item, true, func() { a.clearScope(); a.filter.Set(item.id) }) }
+			show := func() {
+				nav(item, true, func() {
+					a.clearScope()
+					if a.filter.Peek() == item.id && a.refreshOnLeave != 0 {
+						a.refresh(0, false)
+					}
+					a.filter.Set(item.id)
+				})
+			}
 			if item.id == "lost" {
 				ui.Show(func() bool { return a.counts.Get().Lost > 0 || a.filter.Get() == "lost" }, show)
 			} else {
@@ -324,13 +309,7 @@ func (a *App) navigation() {
 		})
 		ui.Spacer()
 		ui.Box().Style(rule, s.Margin(0, 9, 5, 9))
-		nav(navItem{"edit", "list-checks", "批量编辑"}, false, func() {
-			if ui.Untrack(a.numChecked) == 0 {
-				a.multi.Set(true)
-				return
-			}
-			a.batchEdit()
-		}).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() })
+		nav(navItem{"edit", "list-checks", "批量编辑"}, false, a.beginBatchEdit).Tooltip("批量编辑  ·  Ctrl+B").Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() })
 		nav(navItem{"save", "save-all", "保存全部"}, false, a.saveAll).Disabled(func() bool { return a.dirty.Len() == 0 || a.writing.Get() || a.scanning.Get() }).Tooltip("保存全部草稿  ·  Ctrl+Shift+S")
 	})
 }

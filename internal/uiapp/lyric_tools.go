@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"meikotag/internal/charset"
 	"meikotag/internal/lyrics"
 )
 
@@ -20,6 +21,16 @@ type lyricImport struct {
 var deskLanes = []string{lyrics.Main, lyrics.Trans, lyrics.Roman, lyrics.Kana, lyrics.Word}
 var outputKind = []string{"LRC", "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT", "TXT"}
 
+func encodingMenu(m *ui.Menu, choose func(string)) {
+	for _, group := range charset.Groups() {
+		m.Submenu(group.Title, func(sub *ui.Menu) {
+			for _, name := range group.Names {
+				sub.Item(name).OnClick(func() { choose(name) })
+			}
+		})
+	}
+}
+
 func (d *lyricDesk) importMenu(m *ui.Menu) {
 	for _, k := range deskLanes {
 		if !d.main() && k != lyrics.Main {
@@ -28,9 +39,7 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 		m.Item(lyricName(k)).OnClick(func() { d.choose(k, "") })
 	}
 	m.Submenu("按编码导入原文", func(sub *ui.Menu) {
-		for _, charset := range lyrics.Charsets() {
-			sub.Item(charset).OnClick(func() { d.choose(lyrics.Main, charset) })
-		}
+		encodingMenu(sub, func(name string) { d.choose(lyrics.Main, name) })
 	})
 	m.Separator()
 	m.Item("粘贴或编辑源文…").OnClick(func() { d.sourceOpen.Set(true) })
@@ -40,11 +49,18 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 	if files := d.e.sidecars.Peek(); len(files) > 0 {
 		m.Separator()
 		m.Submenu("同名歌词", func(sub *ui.Menu) {
+			if d.main() {
+				sidecarMenu(sub, files, d.loadSidecars)
+				return
+			}
 			for _, path := range files {
 				sub.Item(filepath.Base(path)).OnClick(func() { d.drop([]string{path}) })
 			}
 		})
 	}
+}
+func (d *lyricDesk) loadSidecars(paths []string) {
+	d.loadFiles(paths, "", "")
 }
 func (d *lyricDesk) choose(key, charset string) {
 	path := d.a.chooseFile("导入"+lyricName(key), lyrics.Extensions)
@@ -93,13 +109,13 @@ func (d *lyricDesk) importDialog(p *lyricImport, panel ui.Element) {
 	ui.Text("将替换对应轨道。可撤销，原文件保持不变。").Style(caption)
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 		action("", "取消", button, func() { d.importing.Set(nil) })
-		action("", "载入编辑器", primary, func() {
+		dialogAction("", "载入编辑器", func() {
 			if err := d.loadLanes(p.lanes, byIndex.Peek()); err != nil {
 				d.a.notice(err)
 				return
 			}
 			d.importing.Set(nil)
-		})
+		}, nil)
 	})
 }
 
@@ -242,7 +258,7 @@ func (d *lyricDesk) replaceDialog(panel ui.Element) {
 	ui.Row().Style(s.Gap(9)).Children(func() {
 		ui.Spacer()
 		action("", "取消", button, func() { d.replace.Set(false) })
-		action("", "全部替换", primary, func() {
+		dialogAction("", "全部替换", func() {
 			old, repl, lane := find.Peek(), sub.Peek(), key.Peek()
 			if old == "" || old == repl {
 				return
@@ -276,7 +292,7 @@ func (d *lyricDesk) replaceDialog(panel ui.Element) {
 				d.search.Set(old)
 				d.a.c.Toast(fmt.Sprintf("已替换 %d 处", n))
 			}
-		}).Disabled(func() bool { return find.Get() == "" || find.Get() == sub.Get() })
+		}, func() bool { return find.Get() == "" || find.Get() == sub.Get() })
 	})
 }
 func (d *lyricDesk) adjustDialog(panel ui.Element) {
@@ -303,7 +319,7 @@ func (d *lyricDesk) adjustDialog(panel ui.Element) {
 	ui.Text("正数推迟，负数提前。逐字和附加轨一起移动，未打轴的行保留。").Style(s.TextColor(muted), s.LineHeight(1.55), s.FontSize(13))
 	ui.Row().Style(s.Gap(9), s.Justify(s.End)).Children(func() {
 		action("", "取消", button, func() { d.adjust.Set(false) })
-		action("", "应用偏移", primary, func() {
+		dialogAction("", "应用偏移", func() {
 			from, _ := strconv.Atoi(start.Peek())
 			to, _ := strconv.Atoi(end.Peek())
 			ms, e := strconv.ParseInt(delta.Peek(), 10, 32)
@@ -314,6 +330,6 @@ func (d *lyricDesk) adjustDialog(panel ui.Element) {
 			if d.mutate(func(b *lyrics.Sheet) error { return b.Shift(from-1, to, ms) }) {
 				d.adjust.Set(false)
 			}
-		})
+		}, nil)
 	})
 }

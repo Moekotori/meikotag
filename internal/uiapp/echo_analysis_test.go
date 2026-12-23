@@ -36,7 +36,7 @@ func TestEchoAnalysisSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err = db.Exec(`CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,bpm REAL,library_hidden INTEGER DEFAULT 0,
+	if _, err = db.Exec(`PRAGMA application_id=0x4543484f; CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,bpm REAL,library_hidden INTEGER DEFAULT 0,
  file_size INTEGER,modified_ms INTEGER,cue_hidden INTEGER DEFAULT 0,cue_file TEXT,cue_start REAL,cue_end REAL,tagged_integrated_lufs REAL);
  CREATE TABLE remote_tracks(track_id INTEGER PRIMARY KEY);
  CREATE TABLE local_track_loudness(track_id INTEGER PRIMARY KEY,integrated_lufs REAL NOT NULL,peak REAL);
@@ -51,7 +51,7 @@ func TestEchoAnalysisSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	if _, err = store.ImportEcho(t.Context(), src, echo.Scope{}, nil); err != nil {
+	if _, _, err = store.OpenForEdit(t.Context(), []string{file}, nil); err != nil {
 		t.Fatal(err)
 	}
 	app := New(store, nil)
@@ -60,7 +60,7 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	defer tt.Close()
 	eventually(t, tt, func() bool { return app.current.Peek() != nil })
 	app.c.Post(app.analyzeSelected)
-	eventually(t, tt, func() bool { return tt.HasText("已选 1 首 · 仅此库关联曲目") })
+	eventually(t, tt, func() bool { return tt.HasText("已选 1 首 · 按完整路径匹配") })
 	tt.Advance(time.Second)
 	if err := tt.Click("分析并回传…"); err != nil {
 		t.Fatal(err)
@@ -83,5 +83,27 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	var bpm, lufs float64
 	if err = db.QueryRow("SELECT bpm,integrated_lufs FROM tracks JOIN local_track_loudness ON track_id=id").Scan(&bpm, &lufs); err != nil || bpm != 135 || lufs > -20 || lufs < -22 {
 		t.Fatal(err, bpm, lufs)
+	}
+
+	// After ECHO reindexes a file only explicit relinking can replace the ID.
+	if _, err = db.Exec("UPDATE tracks SET id=2"); err != nil {
+		t.Fatal(err)
+	}
+	editor := app.current.Peek()
+	app.c.Post(func() {
+		app.set(editor, "TITLE", []string{"未保存标题"})
+		app.analyzeSelected()
+	})
+	eventually(t, tt, func() bool { return tt.HasText("已选 1 首 · 按完整路径匹配") })
+	tt.Advance(time.Second)
+	if err = tt.Click("关联所选"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, tt, func() bool { return !app.scanning.Peek() && len(editor.echo) == 1 && editor.echo[0].Ref.ID == "2" })
+	if app.current.Peek() != editor || editor.track().Title != "未保存标题" {
+		t.Fatal("draft replaced")
+	}
+	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness WHERE track_id=2").Scan(&n); err != nil || n != 0 {
+		t.Fatal("link wrote analysis", err, n)
 	}
 }

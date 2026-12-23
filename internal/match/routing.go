@@ -41,7 +41,7 @@ func supports(src, scope string, opt Options) bool {
 	case OnlyLyrics:
 		return src == NetEase || src == QQ || src == LRCLib || src == ITunes && opt.AMLL
 	case OnlyCover:
-		return src != LRCLib
+		return !opt.SkipCover && src != LRCLib
 	}
 	return true
 }
@@ -54,7 +54,7 @@ func (v Routes) permits(src, scope string, opt Options) bool {
 	return false
 }
 func sameRecording(a, b Candidate) bool {
-	return canonical(a.Title) == canonical(b.Title) && canonical(a.Artist) == canonical(b.Artist) &&
+	return sameCredits(a.Query, b.Query) &&
 		a.Millis > 0 && b.Millis > 0 && a.Millis-b.Millis <= 2500 && b.Millis-a.Millis <= 2500 &&
 		(a.ISRC == "" || b.ISRC == "" || canonical(a.ISRC) == canonical(b.ISRC)) &&
 		(a.Album == "" || b.Album == "" || canonical(a.Album) == canonical(b.Album)) && !variant(a.Title, b.Title)
@@ -62,6 +62,9 @@ func sameRecording(a, b Candidate) bool {
 func (v Routes) pick(list []Candidate, scope string, opt Options, threshold int) (map[string]Candidate, string) {
 	chosen := map[string]Candidate{}
 	for _, kind := range v.categories(scope) {
+		if kind == OnlyCover && opt.SkipCover {
+			continue
+		}
 		src := v.source(kind)
 		var pool []Candidate
 		for _, c := range list {
@@ -108,15 +111,13 @@ func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result
 func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Result, scope string, opt Options, threshold int, emptyOnly bool) (RoutedProposal, error) {
 	var missing []string
 	out := media.Patch{Tags: media.Tags{}}
+	if emptyOnly && Covered(scope, r) {
+		return RoutedProposal{Patch: out, Approved: true}, nil
+	}
+	scope, opt = opt.ForFill(scope, r, emptyOnly)
 	picks, reason := opt.Routes.pick(results.List, scope, opt, threshold)
 	if reason != "" {
 		return RoutedProposal{Note: reason}, nil
-	}
-	if emptyOnly && r.HasCover {
-		delete(picks, OnlyCover)
-	}
-	if emptyOnly && Covered(OnlyLyrics, r) {
-		delete(picks, OnlyLyrics)
 	}
 	// Resolving cover art already loads the recording's album metadata.
 	// Reuse that result for tags when both routes chose this exact item.

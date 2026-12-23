@@ -38,10 +38,11 @@ func TestKeepUSRLanguageAndOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Patch{Tags: Tags{"LYRICS": {"雪"}}}
-	out, err := tag.apply(p)
+	parts, err := tag.apply(p)
 	if err != nil {
 		t.Fatal(err)
 	}
+	out := bytes.Join(parts, nil)
 	changed := Record{Tags: make(Tags)}
 	_, err = parseID3(out, &changed, true)
 	if err != nil || changed.Tags.First("LYRICS") != "雪" || changed.Tags.First("LYRICS:zho") != "风" || !bytes.Contains(out, []byte("jpn\x00雪")) {

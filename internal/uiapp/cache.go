@@ -17,6 +17,7 @@ const pageSize = 96
 
 type page struct {
 	data   *ui.Signal[map[int64]media.Summary]
+	peers  map[int64]string
 	last   time.Time
 	cancel context.CancelFunc
 }
@@ -59,7 +60,7 @@ func (a *App) pageFor(id int64, index int) *page {
 	batch := ids.Copy(start, min(ids.Len(), start+pageSize))
 	go func() {
 		defer cancel()
-		rows, err := a.db.Page(ctx, batch)
+		rows, peers, err := a.db.DisplayPage(ctx, batch)
 		if ctx.Err() != nil {
 			return
 		}
@@ -71,6 +72,7 @@ func (a *App) pageFor(id int64, index int) *page {
 				a.notice(err)
 				return
 			}
+			result.peers = peers
 			result.data.Set(rows)
 		})
 	}()
@@ -94,7 +96,7 @@ func (a *App) updateSavedRow(next media.Summary, counts library.Counts, snapshot
 		}
 		rows[next.ID] = next
 		pg.data.Set(rows)
-		a.counts.Set(counts)
+		a.setCounts(counts)
 		a.snapshots.Set(snapshots)
 		return true
 	}

@@ -15,6 +15,7 @@ type appearance struct {
 	preset *ui.Signal[*preset]
 	accent *ui.Signal[s.Color]
 	wall   *wallpaper
+	frame  *ui.Signal[themeFrame]
 }
 
 func newAppearance(pref func(string) string) *appearance {
@@ -136,18 +137,8 @@ func (a *App) applyTheme() {
 	default:
 		a.c.SetTheme(p.theme(false, custom))
 	}
-	a.c.SetMenuPresentation(ui.PopoverMenus)
-}
-
-func (p *preset) wash(painter *ui.Painter, b ui.Rect, radius float32) {
-	g, ok := gradients[p.id]
-	if !ok {
-		return
+	if v.frame == nil {
+		a.c.SetMenuPresentation(ui.PopoverMenus)
+		v.followTheme(a.c)
 	}
-	colors := g.colors[0]
-	if painter.Theme().Dark {
-		colors = g.colors[1]
-	}
-	painter.FillGradient(b, ui.LinearGradient{From: rgb(colors[0]), To: rgb(colors[1]), Angle: g.angle}, radius)
-	painter.FillGradient(b, ui.LinearGradient{From: rgb(colors[2]).Alpha(.8), To: rgb(colors[2]).Alpha(0), Angle: g.angle + 90}, radius)
 }

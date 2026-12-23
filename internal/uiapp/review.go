@@ -112,8 +112,18 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 		keys = append(keys, coverChange)
 	}
 	pending := ui.NewSet[string]()
+	full := ui.NewSignal[*lyricComparison](nil)
+	lyricRows := 0
+	for _, k := range keys {
+		if media.IsLyrics(k) {
+			lyricRows++
+		}
+	}
 	revision := e.fields.Peek()
-	panel.Style(s.Width(730), s.MaxWidth(s.Percent(92)), s.Height(min(560, 211+len(keys)*75)), s.MaxHeight(s.Percent(87)), s.Padding(22), s.Gap(12), s.Radius(10), enter)
+	panel.Style(s.Width(730), s.MaxWidth(s.Percent(92)), s.Height(min(560, 211+len(keys)*75+lyricRows*33)), s.MaxHeight(s.Percent(87)), s.Padding(22), s.Gap(12), s.Radius(10), enter)
+	ui.DialogFor(full, func(v *lyricComparison, panel ui.Element) {
+		v.show(panel, func() { full.Set(nil) })
+	})
 	dialogTitle("pen-line", "检查修改", close)
 	ui.Text(e.record.DisplayTitle() + "  ·  " + count(len(keys)) + " 项未保存").Style(label).Tooltip(e.record.Path)
 	cols := s.Of(s.Padding(0, 10), s.Gap(14), s.NoShrink(true))
@@ -125,6 +135,7 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 	ui.ScrollView().Style(grow).Children(func() {
 		for _, key := range keys {
 			name := fieldName(key)
+			var lyric *lyricComparison
 			var old, next string
 			if key == coverChange {
 				name = "封面"
@@ -133,6 +144,9 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 				if e.patch.Pictures != nil {
 					next = gallerySummary(e.patch.Pictures)
 				}
+			} else if media.IsLyrics(key) {
+				lyric = &lyricComparison{name, fieldText(key, e.record.Tags[key]), fieldText(key, e.patch.Tags[key])}
+				old, next = lyric.excerpt()
 			} else {
 				old, next = compareText(fieldText(key, e.record.Tags[key]), fieldText(key, e.patch.Tags[key]))
 			}
@@ -165,11 +179,19 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 					cell(next, blue, nil)
 				}
 			})
+			if lyric != nil {
+				ui.Row().Style(s.Padding(0, 10, 3, 163), s.NoShrink(true)).Children(func() {
+					action("file-text", "查看"+name+"全文", ghost, func() { full.Set(lyric) }).Style(smallStyle, s.TextColor(blue))
+				})
+			}
 		}
 	})
 	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
 			if pending.Len() == 0 {
+				if a.showTips() {
+					return "只勾选要还原的项。核对完点「继续编辑」，再保存。"
+				}
 				return "勾选要还原的字段，其他修改会保留。"
 			}
 			return "将还原 " + count(pending.Len()) + " 项，原文件保持不变。"

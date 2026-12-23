@@ -13,6 +13,36 @@ import (
 	"meikotag/internal/media"
 )
 
+func TestDeskSidecarGroup(t *testing.T) {
+	path := tempWave(t)
+	stem := strings.TrimSuffix(path, filepath.Ext(path))
+	for ext, body := range map[string]string{".lrc": "[ti:归途]\n[00:00.10]山风\n[00:00.50]月色", ".en.lrc": "[00:00.10]Wind\n[00:00.50]Moonlight"} {
+		if err := os.WriteFile(stem+ext, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, tt := newTestView(t, path)
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	tt.Key(ui.Cmd, ui.KeyL)
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText("发现 2 份同名歌词") })
+	d := a.studio.Peek()
+	tt.Advance(time.Second)
+	clickControl(t, tt, "载入")
+	clickControl(t, tt, "按原文、翻译与罗马音载入")
+	eventually(t, tt, func() bool { return d.importing.Peek() != nil })
+	if d.changed() || len(d.importing.Peek().lanes) != 2 {
+		t.Fatal("group should await confirmation")
+	}
+	clickControl(t, tt, "载入编辑器")
+	if got := d.book.Cues; len(got) != 2 || got[0].Text != "山风" || got[1].Translation != "Moonlight" || a.dirty.PeekLen() != 0 {
+		t.Fatalf("unexpected lyrics %+v", got)
+	}
+	clickControl(t, tt, "撤销上一步  ·  Ctrl+Z")
+	if d.changed() || d.selected().Text != "" {
+		t.Fatal("group not undone")
+	}
+}
+
 func TestDeskOnlineLyrics(t *testing.T) {
 	file := tempWave(t)
 	a, tt := newTestView(t, file)

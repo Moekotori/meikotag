@@ -10,19 +10,7 @@ var fullLayer = s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.
 func (a *App) background(preview bool) {
 	v := a.appearance
 	w := v.wall
-	ui.DynamicOn(func() *preset {
-		if w.active() {
-			return nil
-		}
-		return v.preset.Get()
-	}, func(p *preset) {
-		if p == nil {
-			return
-		}
-		if _, ok := gradients[p.id]; ok {
-			ui.Box().IgnoreInput(true).Style(fullLayer).Draw(func(g *ui.Painter, b ui.Rect) { p.wash(g, b, 0) })
-		}
-	})
+	ui.Show(func() bool { return !w.active() }, v.gradientLayer)
 	ui.Show(w.active, func() {
 		ratio := func() float32 {
 			if !preview {

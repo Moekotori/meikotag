@@ -27,6 +27,14 @@ type jobReport struct {
 	Issue string
 }
 
+func (a *App) beginBatchEdit() {
+	if ui.Untrack(a.numChecked) == 0 {
+		a.multi.Set(true)
+		return
+	}
+	a.batchEdit()
+}
+
 func (a *App) batchEdit() {
 	targets := a.selectedSet()
 	if targets.n > 0 {
@@ -128,6 +136,11 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 	if p.drafts {
 		ui.Text("只写入各首歌曲的草稿差异。写入失败的草稿将继续保留。").Style(label)
 	} else if p.scope != "" {
+		// Surface any previously customized settings before a batch starts.
+		optionsOpen := ui.NewSignal(a.mode.Peek() == advancedMode || a.parallel.Peek() != defaultParallel ||
+			a.threshold.Peek() != match.DefaultThreshold || c.Routes != (match.Routes{}))
+		compact := func() bool { return !optionsOpen.Get() }
+		panel.Style(s.When(func() bool { return a.c.Size().Get().Height < 680 }, s.MaxHeight(s.Percent(96)), s.Gap(8), s.Padding(14, 23)))
 		remember(a, source, &c.BatchSource)
 		remember(a, scope, &c.BatchScope)
 		ui.Row().Style(s.Gap(7)).Children(func() {
@@ -149,7 +162,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 		})
 		ui.DynamicOn(source.Get, func(selected string) {
 			options := scopes
-			info := fmt.Sprintf("只接受匹配度 ≥ %d%% 且无歧义的首选结果。文件名推断、版本冲突或时长证据不足的曲目会跳过。", a.threshold.Peek())
+			info := "低于最低分或版本有冲突时跳过写入，可在预览或报告中手选。"
 			if selected == echoSource {
 				options = scopes[:3]
 				info = "从关联的 ECHO 曲库读取标签和歌词，保留原曲库。多个来源、路径变动或尚有写入任务时跳过。"
@@ -166,7 +179,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				})
 			}
 			if selected == webSource {
-				ui.Row().Style(s.Gap(9), s.NoShrink(true)).Children(func() {
+				ui.Row().Hidden(compact).Style(s.Gap(9), s.NoShrink(true)).Children(func() {
 					for _, choice := range scopes[1:] {
 						k := choice.id
 						ui.Show(func() bool { return scope.Get() == match.All || scope.Get() == k }, func() {
@@ -185,13 +198,20 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 						})
 					}
 				})
+				ui.Show(optionsOpen.Get, a.thresholdRow, func() {
+					ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+						ui.Text(fmt.Sprintf("自动选择来源，匹配度至少 %d%%", a.threshold.Peek())).Style(caption, grow)
+						action("chevron-down", "更多匹配选项", ghost, func() { optionsOpen.Set(true) }).
+							Style(smallStyle, s.TextColor(blue)).Tooltip("调整各项来源、最低匹配度和同时处理的歌曲数")
+					})
+				})
 			}
 			ui.Text(info).Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
 			if selected == webSource {
 				ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
 					ui.Checkbox(skipDone, "跳过已补全").Tooltip("同一来源和范围，文件未更改时跳过。取消勾选可重新匹配。")
 					ui.Spacer()
-					a.parallelPicker()
+					ui.Show(optionsOpen.Get, a.parallelPicker)
 				})
 			}
 		})
@@ -266,7 +286,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 			}
 		}
 		action("save-all", "确认写入", button, func() { submit(false) }).Tooltip("直接写入上面指定的内容")
-		action("table-2", "预览差异", primary, func() { submit(true) })
+		dialogAction("table-2", "预览差异", func() { submit(true) }, nil)
 	})
 }
 func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool, error) {
@@ -340,6 +360,7 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 	if err != nil {
 		return note, false, err
 	}
+	a.notifyEchoSaved(after.Path)
 	if err = a.db.RecordFill(after, rec, profile); err != nil {
 		return note, true, fmt.Errorf("写入成功，但索引更新失败 · %w", err)
 	}
@@ -441,8 +462,13 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (propos
 				fallback = info[0].Tags
 			}
 		}
+		query := matchQuery(r, fallback)
+		if reason := query.ReviewBeforeSearch(j.threshold); reason != "" {
+			return proposal{note: reviewPrefix + reason}, nil
+		}
+		j.scope, j.options = j.options.ForFill(j.scope, r, j.emptyOnly)
 		ctx = match.WithOptions(ctx, j.options)
-		result := a.online.SearchBatch(ctx, matchQuery(r, fallback), j.scope, j.threshold)
+		result := a.online.SearchBatch(ctx, query, j.scope, j.threshold)
 		if ctx.Err() != nil {
 			return proposal{}, ctx.Err()
 		}
@@ -451,14 +477,14 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (propos
 		}
 		if j.options.Routes != (match.Routes{}) {
 			routed, err := a.online.ProposeRouted(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
+			if err == nil && !routed.Approved && routed.Note != "" {
+				routed.Note = reviewReason(result, routed.Note)
+			}
 			return proposal{patch: routed.Patch, note: routed.Note, partial: routed.Missing, matched: routed.Approved}, err
 		}
 		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
 		if reason != "" {
-			if len(result.List) > 0 {
-				reason += fmt.Sprintf(" · %d%%", result.List[0].Score.Total)
-			}
-			return proposal{note: reason}, nil
+			return proposal{note: reviewReason(result, reason)}, nil
 		}
 		winner := d.Candidate
 		if ctx.Err() != nil {
@@ -489,6 +515,12 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (propos
 // Shared by preview and direct application. Do all cheap skips before reading
 // any audio or talking to a provider. Recheck the metadata on a token miss.
 func (j job) readFile(ctx context.Context, t media.Summary) (r media.Record, note string, err error) {
+	r, note, err = j.readTrack(ctx, t)
+	r.CompactArtwork()
+	return
+}
+
+func (j job) readTrack(ctx context.Context, t media.Summary) (r media.Record, note string, err error) {
 	if t.ID == 0 {
 		return r, "已移出曲库", nil
 	}
@@ -527,6 +559,5 @@ func (j job) readFile(ctx context.Context, t media.Summary) (r media.Record, not
 	if t.Modified >= 0 && r.Stamp != t.Stamp && !present {
 		return media.Record{}, "", media.ErrChanged
 	}
-	r.CompactArtwork()
 	return r, "", ctx.Err()
 }

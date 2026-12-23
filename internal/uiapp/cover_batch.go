@@ -396,7 +396,7 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text("先核对每首歌的差异，再暂存到草稿。").Style(caption, grow)
 		action("", "取消", button, close)
-		action("table-2", "预览差异", primary, func() {
+		dialogAction("table-2", "预览差异", func() {
 			settings := ui.Untrack(read)
 			o := settings.adjust
 			if o.Longest < 0 || o.Longest > 4096 || o.Quality < 1 || o.Quality > 100 {
@@ -407,6 +407,6 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 			back := *req
 			back.art = &settings
 			a.preparePlan(planOptions{mode: artworkMode, ids: req.ids, artwork: &artworkJob{artworkSettings: settings}, backTo: &back})
-		}).Disabled(pending.Get)
+		}, pending.Get)
 	})
 }

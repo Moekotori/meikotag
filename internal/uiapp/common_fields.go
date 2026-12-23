@@ -151,8 +151,32 @@ func (src fieldSource) common(ctx context.Context, ids []int64) *sharedSummary {
 }
 
 func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*ui.Signal[string], empty *ui.Signal[bool]) {
-	panel.Style(s.Width(624), s.MaxWidth(s.Percent(94)), s.Height(666), s.Gap(11))
 	state := ui.NewSignal[*sharedSummary](nil)
+	// Keep a returned form and actionable shared values visible. Never
+	// submit an input that the simplified form has collapsed.
+	const commonRows = 2
+	expanded := ui.NewSignal(a.mode.Peek() == advancedMode)
+	showAll := ui.NewMemo(func() bool {
+		if expanded.Get() {
+			return true
+		}
+		info := state.Get()
+		for _, pair := range batchFieldPairs[commonRows:] {
+			for _, k := range pair {
+				if p.form != nil && p.form.text[k] != "" {
+					return true
+				}
+				if info != nil && info.failed == 0 {
+					if v := info.fields[k]; v.missing > 0 && v.text(k) != "" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}).Get
+	compact := func() bool { return !showAll() }
+	panel.Style(s.Width(624), s.MaxWidth(s.Percent(94)), s.Height(666), s.Gap(11), s.When(compact, s.Height(485)))
 	loading := ui.NewSignal(false)
 	ctx, stop := context.WithCancel(a.ctx)
 	ui.OnCleanup(stop)
@@ -201,10 +225,6 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 			}
 		})
 		action("sliders-horizontal", "批量规则", gentle, func() {
-			if p.targets.n > 10000 {
-				a.c.Toast("每次可预览 10,000 首，请先缩小选区")
-				return
-			}
 			input := captureBatch(fields, empty.Peek())
 			rules, err := input.rules()
 			if err != nil {
@@ -224,7 +244,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 		}).Style(smallStyle).Tooltip("把已填内容转为可调整的规则，预览后再暂存")
 	})
 	ui.ScrollView().Style(grow, s.Gap(9), s.Padding(0, 6, 4, 0)).Children(func() {
-		for _, pair := range batchFieldPairs {
+		fieldPair := func(pair [2]string) {
 			ui.Row().Style(s.Gap(16), s.NoShrink(true)).Children(func() {
 				for _, k := range pair {
 					var initial string
@@ -268,6 +288,17 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 				}
 			})
 		}
+		for _, pair := range batchFieldPairs[:commonRows] {
+			fieldPair(pair)
+		}
+		ui.Show(showAll, func() {
+			for _, pair := range batchFieldPairs[commonRows:] {
+				fieldPair(pair)
+			}
+		}, func() {
+			action("chevron-down", "更多字段", ghost, func() { expanded.Set(true) }).
+				Style(smallStyle, s.TextColor(blue), s.NoShrink(true)).Tooltip("发行日期、碟号、作曲、作词、厂牌与版权")
+		})
 	})
 	ui.Row().Style(s.Gap(14), s.NoShrink(true)).Children(func() {
 		ui.Checkbox(empty, "只填入空字段")

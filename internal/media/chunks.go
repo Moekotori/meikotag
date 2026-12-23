@@ -27,6 +27,7 @@ type layout struct {
 	preparing                bool
 	artOnly                  bool
 	tag                      idTag
+	v1                       []byte
 	idStart, idEnd, appendAt int64
 	parentSizeAt, parentLen  int64
 	info                     []splice
@@ -481,25 +482,29 @@ func (l *layout) patchInfo(b []byte, tags Tags, changes Tags) ([]byte, error) {
 	return out, nil
 }
 func (l *layout) chunk(key string, data []byte) []byte {
+	header, pad := l.chunkHeader(key, len(data))
+	out := make([]byte, 0, len(header)+len(data)+pad)
+	out = append(out, header...)
+	out = append(out, data...)
+	return out[:len(out)+pad]
+}
+func (l *layout) chunkHeader(key string, size int) ([]byte, int) {
+	if l.kind == "DSD " || l.kind == "ADTS" {
+		return nil, 0
+	}
 	out := []byte(key)
 	align := 2
 	switch {
-	case l.kind == "DSD " || l.kind == "ADTS":
-		return data
 	case l.kind == "FRM8":
-		out = be.AppendUint64(out, uint64(len(data)))
+		out = be.AppendUint64(out, uint64(size))
 	case l.wide:
 		out = append(out, waveTail...)
-		out = le.AppendUint64(out, uint64(24+len(data)))
+		out = le.AppendUint64(out, uint64(24+size))
 		align = 8
 	default:
-		out = l.order.AppendUint32(out, uint32(len(data)))
+		out = l.order.AppendUint32(out, uint32(size))
 	}
-	out = append(out, data...)
-	for len(out)%align != 0 {
-		out = append(out, 0)
-	}
-	return out
+	return out, (align - (len(out)+size)%align) % align
 }
 func (l *layout) edits(p Patch) ([]splice, error) {
 	var parts []splice
@@ -547,11 +552,12 @@ func (l *layout) edits(p Patch) ([]splice, error) {
 	if l.idEnd == 0 {
 		l.idStart, l.idEnd = l.appendAt, l.appendAt
 	}
-	block := l.chunk(id, tag)
-	if l.endPad > 0 {
-		block = append(make([]byte, l.endPad), block...)
+	parts = l.spliceID3(parts, id, tag)
+	if l.v1 != nil {
+		if data := patchV1(l.v1, p.Tags); data != nil {
+			parts = append(parts, splice{l.r.Size - 128, l.r.Size, data})
+		}
 	}
-	parts = append(parts, splice{l.idStart, l.idEnd, block})
 	if l.kind == "FORM" {
 		parts = append(parts, l.aiffSplices(p.Tags)...)
 	}
@@ -593,6 +599,6 @@ func (l *layout) edits(p Patch) ([]splice, error) {
 		}
 		parts = append(parts, splice{4, 8, l.order.AppendUint32(nil, uint32(newEnd-8))})
 	}
-	slices.SortFunc(parts, func(a, b splice) int { return int(a.start - b.start) })
+	slices.SortStableFunc(parts, func(a, b splice) int { return int(a.start - b.start) })
 	return parts, nil
 }

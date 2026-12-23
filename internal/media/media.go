@@ -30,10 +30,13 @@ const (
 	maxBlock = 48 << 20
 )
 
-var Extensions = strings.Fields("mp3 flac m4a m4b mp4 m4p aac wav wave rifx rf64 bw64 w64 dsf dff dsd dsdiff iso aif aiff aifc ogg oga opus spx wma asf ape wv mpc tta mp2 tak caf adts bwf fla alac m4r mp4a mp1 mpa mpga vorbis mka webm weba 3ga 3gp 3g2")
+var Extensions = audioExtensions()
+
+var ErrInvalidAudio = errors.New("未找到有效音频，请检查文件格式或重新获取原文件")
 
 func Supported(path string) bool {
-	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+	_, ok := audioTypes[extension(path)]
+	return ok
 }
 
 func fileFormat(path string) string {
@@ -299,7 +302,8 @@ func readAs(path, original string, full bool) (r Record, err error) {
 	// Native readers use the same handle for the stamp and the bytes.
 	// Keep the path check for other backends and before opening a
 	// possible FIFO on Unix. Save still rechecks the path before commit.
-	native := r.Format == "ISO" || isChunked(r.Format) || mpegAudio(r.Format) || matroska(r.Format) || r.Format == "FLAC" || r.Format == "TAK" || r.Format == "CAF"
+	extra, supported := audioTypes[extension(original)]
+	native := extra != nil || r.Format == "ISO" || isChunked(r.Format) || mpegAudio(r.Format) || matroska(r.Format) || r.Format == "FLAC" || r.Format == "TAK" || r.Format == "CAF"
 	if !native || runtime.GOOS != "windows" {
 		r.Stamp, err = FileStamp(path)
 	}
@@ -315,8 +319,17 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		return r, err
 	}
 	r.Tags = make(Tags)
-	if !Supported(original) || r.Size < 10 {
-		return r, errors.New("不支持或已截断的音频文件")
+	if !supported {
+		return r, errors.New("不支持的音频格式")
+	}
+	if r.Size < 10 {
+		return r, ErrInvalidAudio
+	}
+	if extra != nil {
+		if err = r.readExtra(src, extra, full, TagPath(path)); err == nil {
+			r.finishRead(full)
+		}
+		return r, err
 	}
 	switch r.Format {
 	case "3GA", "3GP", "3G2":
@@ -341,11 +354,18 @@ func readAs(path, original string, full bool) (r Record, err error) {
 			err = genericRead(&r, full)
 		}
 	case "MP3", "MP1", "MP2", "MPA", "MPGA":
-		err = quickMP3(src, &r)
-		if err == nil && full {
-			err = fullMP3(src, &r)
+		if full {
+			l := layout{src: src, r: &r, full: true}
+			err = l.mp3()
+			r.nativeMP3 = err == nil
+		} else {
+			err = scanMPEG(src, &r, scanSummary)
+		}
+		if errors.Is(err, ErrInvalidAudio) {
+			return r, err
 		}
 		if err != nil {
+			r.Cover = nil
 			r.HasLyrics = false
 			r.HasCover = false
 			err = genericRead(&r, full)
@@ -414,9 +434,10 @@ func genericRead(r *Record, full bool) error {
 		if prop.Format != "mp4" || prop.SampleRate == 0 {
 			return errLayout
 		}
-	case "MP1", "MP2", "MPA", "MPGA":
-		if prop.Format != "mpeg" || prop.SampleRate == 0 {
-			return errLayout
+	case "MP3", "MP1", "MP2", "MPA", "MPGA":
+		// TagLib can return a tag-only MPEG file with no audio properties.
+		if prop.Format != "mpeg" || prop.SampleRate == 0 || prop.Channels == 0 {
+			return ErrInvalidAudio
 		}
 	case "VORBIS":
 		if prop.InnerCodec != "vorbis" || prop.SampleRate == 0 {

@@ -29,6 +29,8 @@ const (
 )
 
 type planOptions struct {
+	transfer              *transferBatch
+	collection            *collectionView
 	folders               *media.RhythmFolders
 	rules                 *organize.Program
 	backTo                *sheetRequest
@@ -58,9 +60,12 @@ type planFile struct {
 	selected              bool
 }
 type reviewPlan struct {
+	previewBytes int
+	reviewLeft   *ui.Signal[int]
 	editing      *ui.Signal[int]
 	opt          planOptions
 	rows         []planFile
+	remaining    []int64
 	links        []organize.Link
 	focus, rev   *ui.Signal[int]
 	onlyProblems *ui.Signal[bool]
@@ -131,11 +136,7 @@ func (a *App) previewBatch(work job) {
 	} else if work.scope != "" {
 		mode = "批量补全"
 	}
-	if work.targets.n > 10000 {
-		a.c.Toast("预览每次最多一万首。直接写入可分批处理整个选择。")
-		return
-	}
-	a.preparePlan(planOptions{mode: mode, ids: slices.Collect(work.targets.ids), batch: &work, empty: work.emptyOnly})
+	a.preparePlan(planOptions{mode: mode, ids: slices.AppendSeq(make([]int64, 0, work.targets.n), work.targets.ids), batch: &work, empty: work.emptyOnly})
 }
 
 func (a *App) preparePlan(o planOptions) {
@@ -143,9 +144,11 @@ func (a *App) preparePlan(o planOptions) {
 		return
 	}
 	o.pending = make(changeset)
-	for _, id := range o.ids {
-		if d, ok := a.drafts[id]; ok {
-			o.pending[id] = d
+	if len(a.drafts) > 0 {
+		for _, id := range o.ids {
+			if d, ok := a.drafts[id]; ok {
+				o.pending[id] = d
+			}
 		}
 	}
 	if o.batch != nil && o.batch.drafts {
@@ -169,7 +172,7 @@ func (a *App) preparePlan(o planOptions) {
 		if err == nil {
 			plan, err = a.makePlan(ctx, o)
 		}
-		if ctx.Err() != nil && plan == nil {
+		if ctx.Err() != nil && (plan == nil || o.transfer != nil) {
 			err = ctx.Err()
 		}
 		a.c.Post(func() {
@@ -177,7 +180,9 @@ func (a *App) preparePlan(o planOptions) {
 			a.status.Set("")
 			a.writing.Set(false)
 			if err != nil {
-				if o.backTo != nil && a.ctx.Err() == nil {
+				if o.collection != nil && a.ctx.Err() == nil {
+					a.showCollection(o.collection)
+				} else if o.backTo != nil && a.ctx.Err() == nil {
 					a.work.dialog.Set(o.backTo)
 				} else if o.batch != nil && o.batch.form != nil && a.ctx.Err() == nil {
 					a.batch.Set(&o.batch.batchPanel)
@@ -203,7 +208,7 @@ func (a *App) preparePlan(o planOptions) {
 // and load only proposed images, sharing one buffer per directory/album.
 func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) {
 	var err error
-	if o.batch != nil && o.batch.completes() || o.mode == albumMode || o.mode == "专辑封面" || o.mode == folderMode {
+	if o.transfer != nil || o.batch != nil && o.batch.completes() || o.mode == albumMode || o.mode == "专辑封面" || o.mode == folderMode {
 		o.folders = &media.RhythmFolders{}
 	}
 	if o.mode == pasteMode && len(o.tracks) == 0 {
@@ -212,10 +217,13 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			return nil, err
 		}
 	}
-	if len(o.ids) > 10000 || len(o.tracks) > 0 && len(o.ids) > 2000 {
-		return nil, errors.New("请分组预览，整专配对每次至多 2,000 首，其他预览至多 10,000 首")
+	if len(o.tracks) > 0 && len(o.ids) > 2000 {
+		return nil, errors.New("整专配对每次至多 2,000 首")
 	}
-	p := &reviewPlan{opt: o, rows: make([]planFile, len(o.ids))}
+	p, err := newReviewPage(o)
+	if err != nil {
+		return nil, err
+	}
 	if o.batch != nil && o.batch.source == webSource && o.batch.scope != "" && !o.batch.drafts {
 		return a.onlinePlan(ctx, p)
 	}
@@ -236,6 +244,10 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 	last := time.Time{}
 	budget := previewLimit
 	for i, id := range o.ids {
+		if o.transfer != nil && i > 0 && budget < 48<<20 {
+			p.rows = p.rows[:i]
+			break
+		}
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -308,7 +320,7 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
 		}
 		row.original = r
-		if len(r.Cover) > 0 && (o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0) {
+		if len(r.Cover) > 0 && (o.transfer != nil || o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0) {
 			row.coverInfo = coverDescription(r.Cover, r.HasCover)
 		}
 		row.original.CompactArtwork()
@@ -323,6 +335,9 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 			local = r
 		}
 		switch o.mode {
+		case transferMode:
+			e = o.transfer.propose(ctx, i, row, o.folders)
+			budget -= o.transfer.retained(&row.proposal)
 		case actionsMode:
 			row.proposal, row.note, e = o.rules.Apply(local.Summary, local.Tags)
 			for k, vs := range row.proposal.Tags {
@@ -494,11 +509,17 @@ func (a *App) acceptPlan(p *reviewPlan) {
 			row := &p.rows[i]
 			id := row.original.ID
 			if _, ok := next[id]; ok && a.drafts[id].onDisk {
+				row.before.view = a.drafts[id].view
 				a.drafts[id] = row.before
 			}
 		}
 		a.publish(next, "")
 		a.refreshDrafts(next)
 		a.c.Toast(fmt.Sprintf("已暂存 %d 首歌曲，Ctrl+Z 可撤销", len(next)))
+		if p.more() != 0 {
+			a.nextReviewPage(p)
+		} else if p.opt.collection != nil {
+			a.showCollection(p.opt.collection)
+		}
 	}
 }

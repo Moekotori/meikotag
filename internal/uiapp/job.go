@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"meikotag/internal/library"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
+)
+
+const (
+	defaultParallel = 12
+	maxParallel     = 16
 )
 
 // Store only the user's batch choices. Credentials, fetched results, audio
@@ -47,10 +53,16 @@ func (j job) profile() string {
 	return profile
 }
 func (j job) concurrency() int {
-	if j.source == webSource && j.scope != "" {
-		return min(8, max(1, j.parallel))
+	if j.output != "" || len(j.renames) != 0 {
+		return 1
 	}
-	return j.workers()
+	if j.networkMatch() {
+		if j.parallel == 0 {
+			return defaultParallel
+		}
+		return min(maxParallel, max(1, j.parallel))
+	}
+	return media.MaxFileWrites
 }
 func (a *App) resumeJob(r *jobReport, retry bool) {
 	if !a.canWrite() {
@@ -64,6 +76,7 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 	if opt.ExportWords && opt.ExportFormat == "" {
 		opt.ExportFormat = "原文"
 	}
+	opt.Threshold = match.Threshold(opt.Threshold)
 	if opt.Source == echoSource && a.hideEcho.Peek() {
 		a.c.Toast("已关闭 ECHO 补全")
 		return
@@ -146,8 +159,7 @@ func (a *App) runJob(work job) {
 					a.draftSeq++
 					for id := range a.drafts {
 						if saved.PeekHas(id) {
-							delete(a.drafts, id)
-							a.dirty.Delete(id)
+							a.replaceDraft(id, draft{})
 						}
 					}
 				}
@@ -208,7 +220,7 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 	if workers > 1 && j.source == webSource {
 		ctx = match.BatchContext(ctx)
 	}
-	j.reads = make(chan struct{}, 2)
+	j.reads = make(chan struct{}, min(workers, media.MaxFileWrites))
 	j.art = make(chan struct{}, 2)
 	tasks := make(chan task, workers)
 	results := make(chan completed, workers)
@@ -273,6 +285,9 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 			report.Failed++
 		case library.Skipped:
 			report.Skipped++
+			if strings.HasPrefix(c.result.Note, reviewPrefix) {
+				report.ToReview++
+			}
 		}
 		pending = append(pending, c.result)
 		if len(pending) >= cap(pending) || time.Since(committed) > 450*time.Millisecond {

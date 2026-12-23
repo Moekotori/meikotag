@@ -216,11 +216,11 @@ func readFLACGallery(ctx context.Context, f *os.File, size int64) (PictureList, 
 			}
 			ps = append(ps, p)
 		case 4:
-			b, err := readAt(f, pos, n)
+			b, err := readAt(f, pos-4, n+4)
 			if err != nil {
 				return nil, err
 			}
-			if _, err = editComment(b, Patch{ChangeCover: true}); err != nil {
+			if _, err = editCommentBlock(b, Patch{ChangeCover: true}); err != nil {
 				return nil, err
 			}
 		}
@@ -232,22 +232,23 @@ func readFLACGallery(ctx context.Context, f *os.File, size int64) (PictureList, 
 	return nil, errLayout
 }
 
-func (p Picture) appendAPIC(b []byte, version, enc byte) ([]byte, error) {
+func (p Picture) appendAPIC(out *id3Parts, version, enc byte) error {
 	if p.version == version && p.raw != nil {
 		if old, err := readAPIC(p.raw, version); err == nil && old.equal(p) {
-			return append(b, p.raw...), nil
+			out.add(p.raw)
+			return nil
 		}
 	}
 	mime, err := CheckCover(p.Data)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if p.Description == "" {
 		enc = 0
 	}
 	desc := encodeText(enc, p.Description, true)
 	n := len(mime) + 3 + len(desc) + len(p.Data)
-	b = slices.Grow(b, 10+n)
+	b := make([]byte, 0, 10+n-len(p.Data))
 	b = append(b, "APIC"...)
 	if version == 4 {
 		b = append(b, syncBytes(n)...)
@@ -258,7 +259,9 @@ func (p Picture) appendAPIC(b []byte, version, enc byte) ([]byte, error) {
 	b = append(b, mime...)
 	b = append(b, 0, p.Kind)
 	b = append(b, desc...)
-	return append(b, p.Data...), nil
+	out.add(b)
+	out.add(p.Data)
+	return nil
 }
 
 func (p Picture) flacBlock() ([]byte, error) {

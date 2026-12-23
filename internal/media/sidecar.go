@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 )
 
-// Untagged bitstreams and complete SACD images are immutable. One small
+// External-tag sources, including complete SACD images, are immutable. One small
 // sibling contains a version, source identity and UTF-8 tags followed by the
 // exact image bytes. A library probe skips the binary image entirely.
 const sideMagic = "MeikoTg1"
@@ -121,13 +121,15 @@ func sideVersion(path, side string) (Record, error) {
 		return r, e
 	}
 	defer f.Close()
-	r.Format = RawDSD
-	if pathIsISO(path) {
-		r.Format = SACD
-	}
+	r.Format = fileFormat(path)
 	r.Tags = Tags{}
 	r.identify(f)
-	if err = r.readDisc(f, true, side); err != nil {
+	if reader := extraFormats[r.Format]; reader != nil {
+		err = r.readExtra(f, reader, true, side)
+	} else {
+		err = r.readDisc(f, true, side)
+	}
+	if err != nil {
 		return r, err
 	}
 	r.finishRead(true)

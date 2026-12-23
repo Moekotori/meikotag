@@ -61,8 +61,8 @@ func TestPreview(t *testing.T) {
 	}
 	eventually(t, tt, func() bool { return !app.loading.Peek() })
 	if os.Getenv("MEIKOTAG_ECHO_PREVIEW") == "1" {
-		eventually(t, tt, func() bool { return tt.HasText("ECHO GPUI") })
-		if err := tt.Click("ECHO GPUI"); err != nil {
+		eventually(t, tt, func() bool { return tt.HasText("ECHO Steam") })
+		if err := tt.Click("ECHO Steam"); err != nil {
 			t.Fatal(err)
 		}
 		eventually(t, tt, func() bool { return tt.HasText("全部本地音乐") })

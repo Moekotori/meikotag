@@ -50,8 +50,8 @@ func TestScanLargeComments(t *testing.T) {
 	}
 	comment, _ := flacBlock(4, meta)
 	back, _ := flacBlock(6, be.AppendUint32(make([]byte, 1<<20), 4))
-	raw, _ := newPicture(img)
-	front, _ := flacBlock(134, raw)
+	front, _ := (Picture{Kind: 3, Data: img}).flacBlock()
+	front[0] |= 128
 	song := bytes.Join([][]byte{flacFixture()[:42], comment, back, front, sound}, nil)
 	for _, mode := range []string{"summary", "thumb", "full"} {
 		r := Record{Tags: Tags{}}

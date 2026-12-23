@@ -28,11 +28,13 @@ const (
 	masterOffset = 510 * sector
 )
 
-func (r Record) ExternalTags() bool { return r.Format == RawDSD || r.Format == SACD }
-func TagPath(path string) string    { return path + ".meikotag" }
+func (r Record) ExternalTags() bool {
+	return r.Format == RawDSD || r.Format == SACD || extraFormats[r.Format] != nil
+}
+func TagPath(path string) string { return path + ".meikotag" }
 func MayHaveCompanion(path string) bool {
-	ext := filepath.Ext(path)
-	return strings.EqualFold(ext, ".dsd") || strings.EqualFold(ext, ".iso")
+	ext := extension(path)
+	return ext == "dsd" || ext == "iso" || extraReaders[ext] != nil
 }
 
 // Only accept an actual SACD master table. A directory full of unrelated
@@ -155,39 +157,23 @@ func (r *Record) readMaster(f *os.File, toc []byte) error {
 }
 
 func (r *Record) readDisc(f *os.File, full bool, side string) error {
-	h := sha256.New()
-	var size [8]byte
-	binary.LittleEndian.PutUint64(size[:], uint64(r.Size))
-	h.Write(size[:])
+	var toc []byte
 	if r.Format == "ISO" || r.Format == SACD {
-		toc, err := readAt(f, masterOffset, 9*sector)
+		var err error
+		toc, err = readAt(f, masterOffset, 9*sector)
 		if err != nil {
 			return errors.New("SACD 主目录不完整")
 		}
 		if err = r.readMaster(f, toc); err != nil {
 			return err
 		}
-		h.Write(toc)
 	} else {
 		r.Format = RawDSD
 		r.Codec = "DSD"
 		r.Bits = 1
 	}
-	// Bind the sidecar to the source without hashing a multi-gigabyte image.
-	n := min(r.Size, int64(8192))
-	for _, off := range []int64{0, (r.Size - n) / 2, r.Size - n} {
-		b, e := readAt(f, off, n)
-		if e != nil {
-			return e
-		}
-		h.Write(b)
-	}
-	r.discID = hex.EncodeToString(h.Sum(nil)[:16])
-	r.token = ""
-	if side != "" {
-		if err := r.readSidecar(side, full); err != nil {
-			return err
-		}
+	if err := r.bindSidecar(f, full, side, toc, nil); err != nil {
+		return err
 	}
 	if r.Format == RawDSD {
 		rate, channels, layout, e := RawSettings(r.Tags)
@@ -196,6 +182,43 @@ func (r *Record) readDisc(f *os.File, full bool, side string) error {
 			r.Stream.Size, r.Stream.Block, r.Stream.LSB = r.Size, 1, layout == "LSB"
 			r.Millis = r.Size * 8000 / int64(rate*channels)
 		}
+	}
+	return nil
+}
+
+// Keep the original SACD and raw DSD fingerprint layout. New readers can
+// reuse their header for the first sample. No audio payload is rewritten.
+func (r *Record) bindSidecar(f *os.File, full bool, side string, prefix, head []byte) error {
+	if !full && side != "" {
+		if _, err := os.Lstat(side); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	h := sha256.New()
+	var size [8]byte
+	binary.LittleEndian.PutUint64(size[:], uint64(r.Size))
+	h.Write(size[:])
+	h.Write(prefix)
+	n := min(r.Size, int64(8192))
+	if len(head) != int(n) {
+		head = make([]byte, n)
+		if _, err := f.ReadAt(head, 0); err != nil {
+			return err
+		}
+	}
+	h.Write(head)
+	for _, off := range []int64{(r.Size - n) / 2, r.Size - n} {
+		if off != 0 {
+			if _, err := f.ReadAt(head, off); err != nil {
+				return err
+			}
+		}
+		h.Write(head)
+	}
+	r.discID = hex.EncodeToString(h.Sum(nil)[:16])
+	r.token = ""
+	if side != "" {
+		return r.readSidecar(side, full)
 	}
 	return nil
 }

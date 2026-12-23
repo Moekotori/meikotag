@@ -8,30 +8,40 @@ import (
 	"sync"
 )
 
-// Bound the number of simultaneous file copies, verification reads and syncs.
-// A claim owns both the original path and its deterministic .bak sibling.
-const maxFileWrites = 3
+// MaxFileWrites bounds the number of simultaneous file copies, verification reads and syncs.
+// A claim covers the source, its independent tag file if used, and the
+// backup of the file that will actually be replaced.
+const MaxFileWrites = 6
 
 type writeClaim struct {
-	path       string
-	file       os.FileInfo
-	withBackup bool
-	backupOnce sync.Once
-	backup     os.FileInfo
+	path                 string
+	file                 os.FileInfo
+	withBackup, external bool
+	relatedOnce          sync.Once
+	backup, companion    os.FileInfo
 }
 
-// Comparing two writers is the only reason to look up a backup here.
-// replaceVerified and Restore still recheck the actual backup before use.
-func (w *writeClaim) backupInfo() os.FileInfo {
-	if w.withBackup {
-		w.backupOnce.Do(func() { w.backup, _ = os.Lstat(backupPath(w.path)) })
+// Only inspect companion and backup identities when writers overlap.
+// Replacement and restore still validate the actual files before commit.
+func (w *writeClaim) relatedFiles() (os.FileInfo, os.FileInfo) {
+	if w.withBackup || w.external {
+		w.relatedOnce.Do(func() {
+			target := w.path
+			if w.external {
+				target = TagPath(target)
+				w.companion, _ = os.Lstat(target)
+			}
+			if w.withBackup {
+				w.backup, _ = os.Lstat(backupPath(target))
+			}
+		})
 	}
-	return w.backup
+	return w.companion, w.backup
 }
 
 type writeGate struct {
 	mu      sync.Mutex
-	active  [maxFileWrites]*writeClaim
+	active  [MaxFileWrites]*writeClaim
 	changed chan struct{}
 }
 
@@ -43,12 +53,26 @@ func (w *writeClaim) conflicts(other *writeClaim) bool {
 	if strings.EqualFold(w.path, other.path) || os.SameFile(w.file, other.file) {
 		return true
 	}
-	a, b := w.backupInfo(), other.backupInfo()
-	return a != nil && (os.SameFile(a, other.file) || b != nil && os.SameFile(a, b)) ||
-		b != nil && os.SameFile(w.file, b)
+	side, backup := w.relatedFiles()
+	otherSide, otherBackup := other.relatedFiles()
+	for i, a := range [...]os.FileInfo{w.file, side, backup} {
+		if a == nil {
+			continue
+		}
+		if i != 0 && os.SameFile(a, other.file) ||
+			otherSide != nil && os.SameFile(a, otherSide) ||
+			otherBackup != nil && os.SameFile(a, otherBackup) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *writeGate) acquire(ctx context.Context, path string, backup bool) (*writeClaim, error) {
+	return g.acquireFor(ctx, path, backup, false)
+}
+
+func (g *writeGate) acquireFor(ctx context.Context, path string, backup, external bool) (*writeClaim, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -61,7 +85,7 @@ func (g *writeGate) acquire(ctx context.Context, path string, backup bool) (*wri
 		if err != nil {
 			return nil, err
 		}
-		w := &writeClaim{path: abs, file: fi, withBackup: backup}
+		w := &writeClaim{path: abs, file: fi, withBackup: backup, external: external}
 		// Windows loads file IDs lazily. Compare against a snapshot so a
 		// slow filesystem cannot hold the gate while resolving aliases.
 		g.mu.Lock()

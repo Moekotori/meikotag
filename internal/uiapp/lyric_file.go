@@ -26,12 +26,14 @@ func (a *App) pickLyrics() {
 		a.openLyricFile(path)
 	}
 }
-func (a *App) openLyricFile(path string) {
+func (a *App) openLyricFile(path string) { a.openLyricFileAs(path, "") }
+
+func (a *App) openLyricFileAs(path, encoding string) {
 	if path == "" || a.writing.Peek() || a.studio.Peek() != nil {
 		return
 	}
 	go func() {
-		doc, err := lyrics.Open(path, "")
+		doc, err := lyrics.Open(path, encoding)
 		var b *lyrics.Sheet
 		var fallback bool
 		if err == nil {
@@ -211,13 +213,15 @@ func (d *lyricDesk) sourceDialog(panel ui.Element) {
 		}).Style(caption, grow)
 		action("", "另存源文…", ghost, func() {
 			ext := "txt"
-			if d.file != nil {
+			if d.file != nil && lyrics.Writable(d.file.path) {
 				ext = strings.TrimPrefix(filepath.Ext(d.file.path), ".")
+			} else if d.file != nil {
+				ext = lyrics.Extension(lyrics.Detect(value.Peek()))
 			}
 			d.saveCopy(value.Peek(), ext)
 		})
 		action("", "取消", button, func() { d.sourceOpen.Set(false) })
-		action("", "载入时间轴", primary, func() {
+		dialogAction("", "载入时间轴", func() {
 			if value.Peek() == raw {
 				d.sourceOpen.Set(false)
 				return
@@ -233,6 +237,6 @@ func (d *lyricDesk) sourceDialog(panel ui.Element) {
 			d.mark(true, true)
 			d.visible(0)
 			d.sourceOpen.Set(false)
-		})
+		}, nil)
 	})
 }

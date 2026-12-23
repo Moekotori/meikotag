@@ -15,6 +15,7 @@ import (
 )
 
 type playback struct {
+	comparison    *editor
 	a             *App
 	player        *audio.Player
 	busy, playing *ui.Signal[bool]
@@ -71,10 +72,20 @@ func (p *playback) reset() {
 }
 
 func (p *playback) target() *editor {
+	if p.comparison != nil {
+		return p.comparison
+	}
 	if d := p.a.studio.Peek(); d != nil && d.file != nil {
 		return d.file.reference.Peek()
 	}
 	return p.a.current.Peek()
+}
+
+func (p *playback) skip(delta int64) {
+	if p.a.writing.Peek() || p.busy.Peek() || p.dragMS.Peek() >= 0 || p.target() == nil || p.a.c.FocusTakesText() {
+		return
+	}
+	p.seek(p.position() + delta)
 }
 
 func (p *playback) seek(ms int64) {
@@ -333,7 +344,7 @@ func (a *App) listenBar(shown *ui.Signal[*editor]) {
 				}).Style(caption)
 				return
 			}
-			ui.Button("").Label("定位当前曲目").Tooltip("在列表中定位这首歌").OnClick(func() {
+			ui.Button("").Label("定位当前曲目").Tooltip("在列表中定位这首歌  ·  F6").OnClick(func() {
 				a.showTrack(e.record.ID, true)
 				if a.list != nil && a.list.Valid() {
 					a.list.Focus()

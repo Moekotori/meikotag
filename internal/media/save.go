@@ -180,15 +180,20 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 		return fail(errors.New("此文件不支持多图写入"))
 	}
 	path := old.Path
-	if !Supported(path) {
+	external := old.ExternalTags()
+	extra, supported := audioTypes[extension(path)]
+	if !supported || extra != nil && !external {
 		return fail(errLayout)
 	}
-	claim, err := writes.acquire(ctx, path, backup)
+	if mpegAudio(old.Format) && (old.Rate <= 0 || old.Channels <= 0) {
+		return fail(ErrInvalidAudio)
+	}
+	claim, err := writes.acquireFor(ctx, path, backup, external)
 	if err != nil {
 		return fail(err)
 	}
 	defer writes.release(claim)
-	if old.ExternalTags() {
+	if external {
 		return saveSidecar(ctx, old, p, backup, guard)
 	}
 	fi := claim.file
@@ -434,43 +439,41 @@ func checkBackupFolder(dir string) error {
 	return nil
 }
 func makeBackup(ctx context.Context, path, dest string, size int64) error {
-	dir := filepath.Dir(dest)
-	f, err := os.CreateTemp(dir, "backup-*")
+	// replaceVerified has already moved any previous backup aside. A
+	// hard link publishes the complete original atomically and never
+	// overwrites a file created by another program in the meantime.
+	if err := os.Link(path, dest); err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	// On filesystems without hard links, publish only a complete synced copy.
+	orig, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	temp := f.Name()
-	defer os.Remove(temp)
-	f.Close()
-	if err = os.Remove(temp); err != nil {
+	defer orig.Close()
+	dst, err := os.CreateTemp(filepath.Dir(dest), "backup-*")
+	if err != nil {
 		return err
 	}
-	if err = os.Link(path, temp); err != nil {
-		orig, e := os.Open(path)
-		if e != nil {
-			return e
-		}
-		defer orig.Close()
-		dst, e := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if e != nil {
-			return e
-		}
-		e = copySections(ctx, dst, orig, size, nil)
-		if e == nil {
-			e = dst.Sync()
-		}
-		ce := dst.Close()
-		if e != nil {
-			return e
-		}
-		if ce != nil {
-			return ce
-		}
-		if fi, e := orig.Stat(); e == nil {
-			if e = os.Chtimes(temp, fi.ModTime(), fi.ModTime()); e != nil {
-				return e
-			}
-		}
+	temp := dst.Name()
+	defer os.Remove(temp)
+	err = copySections(ctx, dst, orig, size, nil)
+	if err == nil {
+		err = dst.Sync()
+	}
+	closeErr := dst.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	fi, err := orig.Stat()
+	if err != nil {
+		return err
+	}
+	if err = os.Chtimes(temp, fi.ModTime(), fi.ModTime()); err != nil {
+		return err
 	}
 	return os.Rename(temp, dest)
 }
@@ -478,10 +481,15 @@ func makeBackup(ctx context.Context, path, dest string, size int64) error {
 func Restore(receipt Receipt) (Record, error) { return RestoreGuarded(receipt, nil) }
 func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	sidecar := MayHaveCompanion(receipt.Path) && receipt.Backup == backupPath(TagPath(receipt.Path))
+	// An old or malformed receipt must never replace a read-only source.
+	// A .dsd can also be a native DSF/DFF with an ordinary audio backup.
+	if !sidecar && (extraReaders[extension(receipt.Path)] != nil || pathIsISO(receipt.Path)) {
+		return Record{}, errors.New("此格式只能恢复独立标签备份")
+	}
 	if receipt.Backup == "" || !sidecar && receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
 		return Record{}, errors.New("没有可用备份")
 	}
-	claim, err := writes.acquire(context.Background(), receipt.Path, true)
+	claim, err := writes.acquireFor(context.Background(), receipt.Path, true, sidecar)
 	if err != nil {
 		return Record{}, err
 	}

@@ -17,7 +17,7 @@ func (d *lyricDesk) side() {
 			tabs = append(tabs, scopeChoice{"voice", "演唱信息"})
 		}
 		tabs = append(tabs, scopeChoice{"preview", "预览"})
-		tabStrip(tabs, d.mode.Get, func(id string) {
+		editorTabStrip(tabs, d.mode.Get, func(id string) {
 			d.mode.Set(id)
 			d.a.choices.LyricMode = id
 			d.a.savePrefsSoon()

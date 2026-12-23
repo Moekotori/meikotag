@@ -11,7 +11,7 @@ import (
 
 func TestWriteGateAliasesAndCapacity(t *testing.T) {
 	dir := t.TempDir()
-	paths := make([]string, maxFileWrites+1)
+	paths := make([]string, MaxFileWrites+1)
 	for i := range paths {
 		paths[i] = filepath.Join(dir, string(rune('a'+i))+".flac")
 		if err := os.WriteFile(paths[i], flacFixture(), 0600); err != nil {
@@ -59,14 +59,14 @@ func TestWriteGateAliasesAndCapacity(t *testing.T) {
 		g.release(w)
 
 		var held []*writeClaim
-		for _, path := range paths[:maxFileWrites] {
+		for _, path := range paths[:MaxFileWrites] {
 			w, err := g.acquire(t.Context(), path, false)
 			if err != nil {
 				t.Fatal(err)
 			}
 			held = append(held, w)
 		}
-		blocked(paths[maxFileWrites])
+		blocked(paths[MaxFileWrites])
 		for _, w := range held {
 			g.release(w)
 		}

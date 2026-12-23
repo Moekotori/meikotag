@@ -60,7 +60,7 @@ func (r *rewrite) xml(ctx context.Context, ext string) error {
 				if a.Name.Space != "" || !strings.EqualFold(a.Name.Local, key) {
 					continue
 				}
-				value, ok := r.reference(a.Value, false)
+				value, ok := r.reference(a.Value, playlistPath)
 				if !ok {
 					continue
 				}
@@ -90,7 +90,7 @@ func (r *rewrite) xml(ctx context.Context, ext string) error {
 			if ext != ".xspf" || n < 2 || stack[n-1] != "location" || stack[n-2] != "track" {
 				continue
 			}
-			value, ok := r.reference(strings.TrimSpace(string(t)), true)
+			value, ok := r.reference(strings.TrimSpace(string(t)), fileURI)
 			if !ok {
 				continue
 			}

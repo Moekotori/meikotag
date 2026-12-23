@@ -54,28 +54,39 @@ func (a *App) startPanel() {
 		})
 		ui.Column().Style(grow, s.Gap(6)).Children(func() {
 			ui.Text("打开音乐").Style(title, s.FontSize(32), s.LetterSpacing(-.7), s.When(small, s.FontSize(27)))
-			ui.Text("拖入音乐、文件夹或歌词文件").Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
-			for _, item := range []struct {
-				icon, title, key string
-				run              func()
+			ui.Text(func() string {
+				if a.advanced() {
+					return "拖入音乐、文件夹或歌词文件"
+				}
+				return "拖入歌曲，改好信息后点「保存标签」。"
+			}).Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
+			for i, item := range []struct {
+				icon, title, hint, key string
+				run                    func()
 			}{
-				{"folder-plus", "添加文件夹", "Ctrl + Shift + O", func() { a.pick(true) }},
-				{"file-plus-2", "添加文件", "Ctrl + O", func() { a.pick(false) }},
-				{"captions", "打开歌词", "Ctrl + Shift + L", a.pickLyrics},
+				{"file-plus-2", "选择音乐文件", "可选一首或多首", "Ctrl + O", func() { a.pick(false) }},
+				{"folder-plus", "添加文件夹", "包括子文件夹", "Ctrl + Shift + O", func() { a.pick(true) }},
+				{"captions", "打开歌词", "单独编辑歌词文件", "Ctrl + Shift + L", a.pickLyrics},
 			} {
 				look := ghost
 				keyColor := muted
-				if item.icon == "folder-plus" {
+				if i == 0 {
 					look = primary
 					keyColor = onAccent
 				}
-				ui.Button("").Label(item.title).OnClick(item.run).Style(look, s.Height(42), s.Padding(0, 13), s.Gap(12), s.Justify(s.Start), s.When(small, s.Height(36))).Children(func() {
+				ui.Button("").Label(item.title).Tooltip(item.key).OnClick(item.run).Style(look, s.Height(42), s.Padding(0, 13), s.Gap(12), s.Justify(s.Start), s.When(small, s.Height(36))).Children(func() {
 					icon(item.icon, 18)
 					ui.Text(item.title).Style(s.FontSize(15), s.FontWeight(s.Medium))
 					ui.Spacer()
-					ui.Text(item.key).Style(caption, figures, s.FontSize(12), s.TextColor(keyColor))
+					ui.Text(func() string {
+						if a.advanced() {
+							return item.key
+						}
+						return item.hint
+					}).Style(caption, figures, s.FontSize(12), s.TextColor(keyColor))
 				})
 			}
+			ui.Show(a.showTips, a.practiceInvite)
 		})
 	})
 }

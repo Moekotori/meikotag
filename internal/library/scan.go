@@ -23,6 +23,7 @@ type Progress struct {
 	Seen, Stored, Skipped, Failed, Moved, Lost, Blocked int
 	LastError, Path                                     string
 	FirstID                                             int64
+	ManualRhythm                                        bool
 }
 type candidate struct {
 	id     int64
@@ -146,13 +147,15 @@ func (s *Store) OpenForEdit(ctx context.Context, paths []string, report func(Pro
 	}
 	if path := singleAudioFile(paths); path != "" {
 		var folders media.RhythmFolders
-		if err := folders.Check(ctx, filepath.Dir(path)); errors.Is(err, media.ErrRhythmGame) {
-			return Progress{Blocked: 1, Path: path}, nil, nil
-		} else if err != nil {
+		err := folders.Check(ctx, filepath.Dir(path))
+		game := errors.Is(err, media.ErrRhythmGame)
+		if err != nil && !game {
 			return Progress{}, nil, err
 		}
 		if r, err := media.Read(path); err == nil {
-			return s.indexOpened(ctx, r)
+			return s.indexOpened(ctx, r, game)
+		} else if game {
+			return Progress{}, nil, err
 		}
 	}
 	p, err := s.Scan(ctx, paths, report)
@@ -174,10 +177,19 @@ func singleAudioFile(paths []string) string {
 	return path
 }
 
-func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *media.Record, error) {
-	p := Progress{Seen: 1, Path: r.Path}
+func (s *Store) indexOpened(ctx context.Context, r media.Record, game bool) (Progress, *media.Record, error) {
+	p := Progress{Seen: 1, Path: r.Path, ManualRhythm: game}
 	var stamp media.Stamp
-	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle)
+	var hidden, linked bool
+	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title,id IN rhythm_hidden,EXISTS(SELECT 1 FROM echo_links WHERE track_id=tracks.id) FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle, &hidden, &linked)
+	if err == nil {
+		p.ManualRhythm = game || hidden || linked && errors.Is(s.checkEcho(ctx, r.ID, r.Path, true), media.ErrRhythmGame)
+		if p.ManualRhythm && !hidden {
+			if e := s.hideRhythmPath(ctx, r.Path); e != nil {
+				return p, nil, e
+			}
+		}
+	}
 	if err == nil && stamp == r.Stamp && !r.ExternalTags() {
 		if e := s.MarkMissing(ctx, []int64{r.ID}, false); e != nil {
 			return p, nil, e
@@ -191,7 +203,7 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *med
 	if canceled := ctx.Err(); canceled != nil {
 		return p, nil, canceled
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) && !p.ManualRhythm {
 		if moved, e := s.followMove(ctx, &r.Summary); e != nil {
 			return p, nil, e
 		} else if moved {
@@ -202,7 +214,7 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record) (Progress, *med
 		}
 	}
 	batch := []media.Summary{r.Summary}
-	if err = s.Put(batch); err != nil {
+	if err = s.putTracks(batch, nil, nil, "", p.ManualRhythm); err != nil {
 		return p, nil, err
 	}
 	r.Summary = batch[0]
@@ -296,6 +308,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 			}
 		}
 	}()
+	var rechecked media.RhythmFolders
 	var workers sync.WaitGroup
 	for range min(6, max(2, runtime.GOMAXPROCS(0)/2)) {
 		workers.Go(func() {
@@ -306,7 +319,9 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 				a := answer{candidate: item}
 				if item.listed {
 					a.track.ID = item.id
-					if item.stamp.Modified >= 0 {
+					if errors.Is(rechecked.Check(ctx, filepath.Dir(item.path)), media.ErrRhythmGame) {
+						a.err = media.ErrRhythmGame
+					} else if item.stamp.Modified >= 0 {
 						current, e := media.FileStamp(item.path)
 						a.err = e
 						a.skipped = e == nil && current == item.stamp && !media.MayHaveCompanion(item.path)
@@ -349,7 +364,12 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 	}()
 	batch := make([]media.Summary, 0, 256)
 	lost := make([]int64, 0, 256)
+	var blocked []string
 	flush := func() error {
+		if err := s.hideRhythmFiles(ctx, blocked); err != nil {
+			return err
+		}
+		blocked = blocked[:0]
 		if len(lost) > 0 {
 			if err := s.MarkMissing(ctx, lost, true); err != nil {
 				return err
@@ -398,6 +418,18 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 				return p, e
 			}
 			if errors.Is(a.err, media.ErrRhythmGame) {
+				if a.listed {
+					blocked = append(blocked, a.path)
+					if len(blocked) == 256 {
+						if err := flush(); err != nil {
+							return p, err
+						}
+					}
+				} else if lookup {
+					if err := s.hideRhythmPath(ctx, a.path); err != nil {
+						return p, err
+					}
+				}
 				p.Blocked++
 				continue
 			}

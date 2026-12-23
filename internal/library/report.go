@@ -25,6 +25,8 @@ type BatchStats struct {
 	Options                               string
 	Started                               int64
 	Total, Done, Written, Skipped, Failed int
+	// ToReview is a subset of Skipped, derived from the persisted notes.
+	ToReview int
 }
 
 const (
@@ -32,8 +34,10 @@ const (
 	Written
 	Skipped
 	Failed
-	Pending        // only used by the viewer. Stored state zero means pending.
-	ReportPageSize = 32
+	Pending           // only used by the viewer. Stored state zero means pending.
+	MatchReview       // viewer filter, never a stored state
+	MatchReviewPrefix = "待手选 · "
+	ReportPageSize    = 32
 )
 
 type Outcome struct {
@@ -90,26 +94,37 @@ func (s *Store) SaveOutcomes(ctx context.Context, stats BatchStats, items []Outc
 	return tx.Commit()
 }
 func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
-	err = s.db.QueryRowContext(ctx, "SELECT j.started,total,done,written,skipped,failed,coalesce(o.options,'') FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options)
+	err = s.db.QueryRowContext(ctx, `SELECT j.started,total,done,written,skipped,failed,coalesce(o.options,''),
+		CASE WHEN skipped>0 THEN (SELECT COUNT(*) FROM job_items WHERE state=? AND note GLOB ?) ELSE 0 END
+		FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1`,
+		Skipped, MatchReviewPrefix+"*").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options, &b.ToReview)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
 	return
 }
 
+// A bulk selection must describe exactly the same group as the paged view.
+func reportFilter(state int) (string, []any) {
+	switch state {
+	case AnyState:
+		return " WHERE state<>0", nil
+	case Pending:
+		return " WHERE state=0", nil
+	case Written, Skipped, Failed:
+		return " WHERE state=?", []any{state}
+	case MatchReview:
+		return " WHERE state=? AND note GLOB ?", []any{Skipped, MatchReviewPrefix + "*"}
+	}
+	return "", nil
+}
+
 func (s *Store) ReportPage(ctx context.Context, started int64, state, page int) ([]OutcomeRow, error) {
-	if page < 0 || state < AnyState || state > Pending {
+	where, args := reportFilter(state)
+	if page < 0 || where == "" {
 		return nil, errors.New("无效的报告页")
 	}
 	// Limit the indexed result first, then fetch names for only this page.
-	where := " WHERE state<>0"
-	var args []any
-	if state == Pending {
-		where = " WHERE state=0"
-	} else if state != AnyState {
-		where = " WHERE state=?"
-		args = append(args, state)
-	}
 	q := `SELECT coalesce(t.id,0),j.state,j.note,coalesce(t.path,''),coalesce(nullif(t.title,''),t.echo_title,'')
       FROM (SELECT seq,track_id,state,note FROM job_items` + where + ` ORDER BY seq LIMIT ? OFFSET ?) AS j
       LEFT JOIN tracks t ON t.id=j.track_id WHERE (SELECT started FROM last_job WHERE single=1)=? ORDER BY j.seq`

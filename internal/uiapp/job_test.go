@@ -174,17 +174,17 @@ func TestConcurrentStopResumeRetryAndSkip(t *testing.T) {
 	}
 }
 func TestConcurrentFillThroughput(t *testing.T) {
-	path, j := sampleJob(t, 8)
+	path, j := sampleJob(t, maxParallel)
 	j.force = true
-	// Same starting tags, no writes on either timed pass.
+	// Same starting tags, no writes on the timed passes.
 	runIsolated(t, path, j, &simulatedCatalog{Client: match.NewClient()}, false)
-	for _, n := range []int{1, 4} {
+	for _, n := range []int{1, 4, defaultParallel, maxParallel} {
 		j.parallel = n
 		c := &simulatedCatalog{Client: match.NewClient(), delay: 18 * time.Millisecond}
 		begin := time.Now()
 		r := runIsolated(t, path, j, c, false)
 		t.Logf("workers=%d peak=%d elapsed=%v", n, c.peak.Load(), time.Since(begin))
-		if r.Done != 8 || r.Failed != 0 || c.peak.Load() > int32(n) || n > 1 && c.peak.Load() < 2 {
+		if r.Done != maxParallel || r.Failed != 0 || c.peak.Load() > int32(n) || n > 1 && c.peak.Load() < 2 {
 			t.Fatal(r, c.peak.Load())
 		}
 	}
@@ -275,8 +275,8 @@ func TestStopFromStatusAndContinueAfterReopening(t *testing.T) {
 	tt.Advance(time.Second)
 	clickControl(t, tt, "批量补全")
 	tt.Advance(time.Second)
-	if !tt.Checked("跳过已补全") || a.parallel.Peek() != 4 {
-		t.Fatal("new jobs should skip completed tracks and use four workers")
+	if !tt.Checked("跳过已补全") || a.parallel.Peek() != defaultParallel {
+		t.Fatal("new jobs should skip completed tracks and use the default concurrency")
 	}
 	clickControl(t, tt, "仅歌词")
 	clickControl(t, tt, "确认写入")

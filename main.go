@@ -15,7 +15,15 @@ import (
 func main() {
 	dir, _ := os.UserConfigDir()
 	dbPath := flag.String("library", filepath.Join(dir, "meikotag", "library.sqlite"), "曲库索引文件")
+	echoStdin := flag.Bool("echo-stdin", false, "从标准输入读取 ECHO 补全选曲")
 	flag.Parse()
+	paths := flag.Args()
+	complete := *echoStdin || os.Getenv("MEIKOTAG_ECHO_COMPLETE") == "1"
+	_ = os.Unsetenv("MEIKOTAG_ECHO_COMPLETE")
+	var inputErr error
+	if *echoStdin {
+		paths, inputErr = echoSelection(os.Stdin)
+	}
 	mygo.App.SetName(uiapp.Name)
 	store, err := library.Open(*dbPath)
 	if err != nil {
@@ -26,7 +34,16 @@ func main() {
 		})
 	} else {
 		defer store.Close()
-		app := uiapp.New(store, flag.Args())
+		registerEchoEditor()
+		app := uiapp.New(store, paths)
+		if complete {
+			var receipts *os.File
+			if os.Getenv("MEIKOTAG_ECHO_RECEIPTS") == "1" {
+				receipts = os.Stdout
+				_ = os.Unsetenv("MEIKOTAG_ECHO_RECEIPTS")
+			}
+			app.CompleteEchoSelection(inputErr, receipts)
+		}
 		mygo.App.WhenReady(func() {
 			work := mygo.Screen.PrimaryDisplay().WorkArea
 			width, height := 1420, 888

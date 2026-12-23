@@ -16,15 +16,8 @@ func flacBlock(kind byte, payload []byte) ([]byte, error) {
 	if len(payload) > 0xffffff {
 		return nil, errors.New("单个 FLAC 元数据块需要小于 16 MiB")
 	}
-	b := be.AppendUint32(nil, uint32(kind)<<24|uint32(len(payload)))
+	b := be.AppendUint32(make([]byte, 0, len(payload)+4), uint32(kind)<<24|uint32(len(payload)))
 	return append(b, payload...), nil
-}
-func newPicture(data []byte) ([]byte, error) {
-	b, err := (Picture{Kind: 3, Data: data}).flacBlock()
-	if err != nil {
-		return nil, err
-	}
-	return b[4:], nil
 }
 
 // Only the headers are needed to retain a picture's role and description.
@@ -43,22 +36,26 @@ func adjustedPicture(header []byte, size int64, data []byte) ([]byte, error) {
 	}
 	return (Picture{Kind: byte(be.Uint32(header)), Description: string(header[i+4 : end]), Data: data}).flacBlock()
 }
-func editComment(b []byte, p Patch) ([]byte, error) {
+
+// b is a private, complete metadata block (including its four-byte header).
+// Compact retained entries towards the front, then move any opaque suffix
+// before inserting the edits. No slices here may alias a shared read window.
+func editCommentBlock(b []byte, p Patch) ([]byte, error) {
 	if b == nil {
-		b = le.AppendUint32(nil, 8)
+		b = le.AppendUint32(make([]byte, 4, 128), 8)
 		b = append(b, "MeikoTag"...)
 		b = le.AppendUint32(b, 0)
 	}
-	if len(b) < 8 {
+	if len(b) < 12 {
 		return nil, errLayout
 	}
-	off := 4 + int(le.Uint32(b))
+	off := 8 + int(le.Uint32(b[4:]))
 	if off+4 > len(b) {
 		return nil, errLayout
 	}
 	count := le.Uint32(b[off:])
 	n := uint32(0)
-	out := slices.Clone(b[:off+4])
+	out := b[:off+4]
 	pos := off + 4
 	for range count {
 		if pos+4 > len(b) {
@@ -78,15 +75,35 @@ func editComment(b []byte, p Patch) ([]byte, error) {
 			return nil, errors.New("包含旧式注释封面，请保留封面并单独编辑文本")
 		}
 		if !ok || !edited {
-			out = append(out, b[pos:end]...)
+			if len(out) == pos {
+				out = out[:end]
+			} else {
+				out = append(out, b[pos:end]...)
+			}
 			n++
 		}
 		pos = end
 	}
-	for _, k := range slices.Sorted(maps.Keys(p.Tags)) {
+	added := 0
+	for k, values := range p.Tags {
 		if strings.IndexFunc(k, func(r rune) bool { return r < 32 || r > 125 || r == '=' }) >= 0 {
 			return nil, errors.New("FLAC 标签名只支持可打印的 ASCII 字符")
 		}
+		for _, v := range values {
+			added += 5 + len(k) + len(v)
+		}
+	}
+	total := len(out) + added + len(b) - pos
+	if total-4 > 0xffffff {
+		return nil, errors.New("单个 FLAC 元数据块需要小于 16 MiB")
+	}
+	if total > cap(out) {
+		grown := make([]byte, len(out), total)
+		copy(grown, out)
+		out = grown
+	}
+	copy(out[len(out)+added:total], b[pos:])
+	for _, k := range slices.Sorted(maps.Keys(p.Tags)) {
 		for _, v := range p.Tags[k] {
 			out = le.AppendUint32(out, uint32(len(k)+1+len(v)))
 			out = append(out, k...)
@@ -95,8 +112,9 @@ func editComment(b []byte, p Patch) ([]byte, error) {
 			n++
 		}
 	}
+	be.PutUint32(out, 4<<24|uint32(total-4))
 	le.PutUint32(out[off:], n)
-	return append(out, b[pos:]...), nil
+	return out[:total], nil
 }
 
 // Items are independent splice ranges; large existing pictures never have to
@@ -116,17 +134,18 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 		if steps > 10000 {
 			return nil, errLayout
 		}
-		hdr, e := readAt(w, pos, 4)
+		hdr, e := w.view(pos, 4)
 		if e != nil {
 			return nil, e
 		}
 		kind := hdr[0] & 127
+		final := hdr[0]&128 != 0
 		size := int64(be.Uint32(hdr) & 0xffffff)
 		end := pos + 4 + size
 		if end > old.Size || steps == 0 && (kind != 0 || size != 34) {
 			return nil, errLayout
 		}
-		var data, block []byte
+		var block []byte
 		var change bool
 		switch kind {
 		case 4:
@@ -135,15 +154,15 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			}
 			seen = true
 			if len(p.Tags) > 0 || p.ChangeCover {
-				b, e := readAt(w, pos+4, size)
+				b, e := readAt(w, pos, size+4)
 				if e != nil {
 					return nil, e
 				}
-				data, e = editComment(b, p)
+				block, e = editCommentBlock(b, p)
 				if e != nil {
 					return nil, e
 				}
-				change = !bytes.Equal(b, data)
+				change = len(p.Tags) > 0
 			}
 		case 6:
 			if p.Pictures != nil {
@@ -151,7 +170,7 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			} else if p.ChangeCover && artIndex == old.CoverIndex {
 				change, artDone = true, true
 				if len(p.Cover) > 0 {
-					header, e := readAt(w, pos+4, min(size, 8192))
+					header, e := w.view(pos+4, min(size, 8192))
 					if e != nil {
 						return nil, e
 					}
@@ -164,12 +183,6 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 			artIndex++
 		}
 		if change {
-			if data != nil {
-				block, e = flacBlock(kind, data)
-				if e != nil {
-					return nil, e
-				}
-			}
 			parts = append(parts, splice{pos, end, block})
 		}
 		if !change || block != nil {
@@ -178,16 +191,12 @@ func flacChanges(src *os.File, old Record, p Patch) ([]splice, error) {
 		}
 		oldFinal, oldFinalKind = pos, kind
 		pos = end
-		if hdr[0]&128 != 0 {
+		if final {
 			break
 		}
 	}
 	if !seen && len(p.Tags) > 0 {
-		b, e := editComment(nil, p)
-		if e != nil {
-			return nil, e
-		}
-		block, e := flacBlock(4, b)
+		block, e := editCommentBlock(nil, p)
 		if e != nil {
 			return nil, e
 		}

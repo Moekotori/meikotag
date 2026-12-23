@@ -14,7 +14,7 @@ import (
 	"meikotag/internal/analysis"
 )
 
-func analysisFixture(t testing.TB, gpui, decode bool) (Source, *sql.DB, string) {
+func analysisFixture(t testing.TB, decode bool) (Source, *sql.DB, string) {
 	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "测试 #1.wav")
@@ -39,7 +39,7 @@ func analysisFixture(t testing.TB, gpui, decode bool) (Source, *sql.DB, string) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	schema := `CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,bpm REAL,library_hidden INTEGER DEFAULT 0,
+	schema := `PRAGMA application_id=0x4543484f; CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,bpm REAL,library_hidden INTEGER DEFAULT 0,
  file_size INTEGER,modified_ms INTEGER,cue_hidden INTEGER DEFAULT 0,cue_file TEXT,cue_start REAL,cue_end REAL,tagged_integrated_lufs REAL);
  CREATE TABLE remote_tracks(track_id INTEGER PRIMARY KEY);
  CREATE TABLE track_tag_writes(path BLOB);
@@ -48,14 +48,6 @@ func analysisFixture(t testing.TB, gpui, decode bool) (Source, *sql.DB, string) 
  CREATE TABLE local_track_loudness(track_id INTEGER PRIMARY KEY,integrated_lufs REAL NOT NULL,peak REAL) STRICT;
  CREATE TABLE local_track_loudness_cache(track_id INTEGER PRIMARY KEY,file_bytes INTEGER,modified_seconds INTEGER,modified_nanos INTEGER,histogram TEXT) STRICT;`
 	insert := "INSERT INTO tracks(id,path,file_size,modified_ms) VALUES(7,?,?,?)"
-	if !gpui {
-		schema = `CREATE TABLE tracks(id TEXT PRIMARY KEY,path TEXT,title TEXT,artist TEXT,album TEXT,duration REAL,bpm REAL,library_hidden INTEGER DEFAULT 0,
-   size_bytes INTEGER,mtime_ms INTEGER,missing INTEGER DEFAULT 0,bpm_confidence REAL,beat_offset_ms REAL,analysis_status TEXT DEFAULT 'none',analysis_version INTEGER,analysis_error TEXT,analysis_updated_at TEXT,
-   field_sources_json TEXT DEFAULT '{"title":"manual"}',updated_at TEXT,replay_gain_track_gain_db REAL,replay_gain_track_peak REAL,replay_gain_integrated_lufs REAL,replay_gain_source TEXT,replay_gain_status TEXT DEFAULT 'none',
-   replay_gain_version INTEGER,replay_gain_error TEXT,replay_gain_updated_at TEXT);
-   CREATE TABLE replay_gain_measurements(track_id TEXT PRIMARY KEY,integrated_lufs REAL,peak REAL,histogram_json TEXT,version INTEGER,updated_at TEXT);`
-		insert = "INSERT INTO tracks(id,path,size_bytes,mtime_ms) VALUES('7',?,?,?)"
-	}
 	if _, err = db.Exec(schema); err != nil {
 		t.Fatal(err)
 	}
@@ -66,53 +58,43 @@ func analysisFixture(t testing.TB, gpui, decode bool) (Source, *sql.DB, string) 
 }
 
 func TestAnalysisRoundTrip(t *testing.T) {
-	for _, gpui := range []bool{true, false} {
-		src, db, file := analysisFixture(t, gpui, true)
-		ctx := t.Context()
-		scope := Scope{}
-		if gpui {
-			scope.Kind = "liked"
-		}
-		p, e := Analyze(ctx, src, scope, nil, nil)
-		if e != nil || p.BPM != 1 || p.Loudness != 1 {
-			t.Fatalf("%+v %v", p, e)
-		}
-		var bpm, lufs, peak float64
-		var valid bool
-		q := `SELECT bpm,integrated_lufs,peak,json_array_length(histogram,'$.loudness')>0 AND file_bytes=file_size FROM tracks JOIN local_track_loudness ON track_id=id JOIN local_track_loudness_cache USING(track_id)`
-		if !gpui {
-			q = `SELECT bpm,integrated_lufs,peak,version=3 AND json_array_length(histogram_json)=1001 AND analysis_version=5 AND json_extract(field_sources_json,'$.title')='manual' AND replay_gain_track_gain_db=-18-integrated_lufs FROM tracks JOIN replay_gain_measurements ON track_id=id`
-		}
-		if err := db.QueryRow(q).Scan(&bpm, &lufs, &peak, &valid); err != nil || !valid || math.Abs(bpm-120) > .1 || lufs >= -5 || lufs < -35 || peak <= .1 || peak > 1 {
-			t.Fatal(err, bpm, lufs, peak, valid)
-		}
-		if gpui {
-			decoder, _ := analysis.Decoder()
-			standalone, err := analysis.Measure(ctx, decoder, file, false, true)
-			if err != nil || standalone.Loudness == nil || standalone.Loudness.Integrated != lufs || standalone.Loudness.Peak != peak {
-				t.Fatal("combined analysis changed loudness", err, lufs, peak)
-			}
-		}
-		c, err := Open(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, e := c.Details(ctx, Ref{Source: src.Path, ID: "7", RawPath: file})
-		c.Close()
-		if e != nil || d.Tags.First("BPM") != "120" || d.Loudness == "" {
-			t.Fatal(d, e)
-		}
-		p, e = Analyze(ctx, src, scope, nil, nil)
-		if e != nil || p.Skipped != 1 {
-			t.Fatal(p, e)
-		}
+	src, db, file := analysisFixture(t, true)
+	ctx := t.Context()
+	scope := Scope{Kind: "liked"}
+	p, e := Analyze(ctx, src, scope, nil, nil)
+	if e != nil || p.BPM != 1 || p.Loudness != 1 {
+		t.Fatalf("%+v %v", p, e)
+	}
+	var bpm, lufs, peak float64
+	var valid bool
+	q := `SELECT bpm,integrated_lufs,peak,json_array_length(histogram,'$.loudness')>0 AND file_bytes=file_size FROM tracks JOIN local_track_loudness ON track_id=id JOIN local_track_loudness_cache USING(track_id)`
+	if err := db.QueryRow(q).Scan(&bpm, &lufs, &peak, &valid); err != nil || !valid || math.Abs(bpm-120) > .1 || lufs >= -5 || lufs < -35 || peak <= .1 || peak > 1 {
+		t.Fatal(err, bpm, lufs, peak, valid)
+	}
+	decoder, _ := analysis.Decoder()
+	standalone, err := analysis.Measure(ctx, decoder, file, false, true)
+	if err != nil || standalone.Loudness == nil || standalone.Loudness.Integrated != lufs || standalone.Loudness.Peak != peak {
+		t.Fatal("combined analysis changed loudness", err, lufs, peak)
+	}
+	c, err := Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, e := c.Details(ctx, Ref{Source: src.Path, ID: "7", RawPath: file})
+	c.Close()
+	if e != nil || d.Tags.First("BPM") != "120" || d.Loudness == "" {
+		t.Fatal(d, e)
+	}
+	p, e = Analyze(ctx, src, scope, nil, nil)
+	if e != nil || p.Skipped != 1 {
+		t.Fatal(p, e)
 	}
 }
 
 func TestAnalysisGuards(t *testing.T) {
-	for _, change := range []string{"pending", "move", "rewrite", "cancel", "conflict", "cache failure", "unreliable"} {
+	for _, change := range []string{"pending", "move", "rewrite", "cancel", "conflict", "identity", "cache failure", "unreliable"} {
 		t.Run(change, func(t *testing.T) {
-			src, db, file := analysisFixture(t, true, false)
+			src, db, file := analysisFixture(t, false)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			a, err := newAnalyzer(src, Scope{})
@@ -138,8 +120,10 @@ func TestAnalysisGuards(t *testing.T) {
 					cancel()
 				case "conflict":
 					_, e = db.Exec("UPDATE tracks SET bpm=132")
+				case "identity":
+					_, e = db.Exec("PRAGMA application_id=0")
 				case "cache failure":
-					_, e = db.Exec("CREATE TRIGGER reject BEFORE INSERT ON local_track_loudness_cache BEGIN SELECT RAISE(ABORT,'fail'); END")
+					_, e = db.Exec("INSERT INTO local_track_loudness_cache(track_id) VALUES(7)")
 				case "unreliable":
 					r.Confidence = .3
 				}

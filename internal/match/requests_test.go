@@ -83,6 +83,26 @@ func TestRequestSlotsAndPacing(t *testing.T) {
 	})
 }
 
+func TestPacingHonorsExtendedDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewClient()
+		const host = "lrclib.net"
+		if err := c.wait(t.Context(), host); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- c.wait(t.Context(), host) }()
+		synctest.Wait()
+		c.mu.Lock()
+		deadline := time.Now().Add(3 * time.Second)
+		c.last[host] = deadline
+		c.mu.Unlock()
+		if err := <-done; err != nil || time.Now().Before(deadline) {
+			t.Fatal("started a queued request during Retry-After", err)
+		}
+	})
+}
+
 func TestSharedReadCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := NewClient()

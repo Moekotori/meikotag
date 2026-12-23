@@ -149,7 +149,7 @@ func (a *App) columnsDialog(req *sheetRequest, panel ui.Element) {
 		action("rotate-ccw", "恢复默认列", ghost, func() { a.setColumns(nil); close() })
 		ui.Spacer()
 		action("", "取消", button, close)
-		action("check-check", "应用布局", primary, func() {
+		dialogAction("check-check", "应用布局", func() {
 			keys := current().Columns
 			if !validColumns(keys) {
 				a.c.Toast("请选择 1–12 个不同的字段，曲名和艺术家已固定显示")
@@ -157,7 +157,7 @@ func (a *App) columnsDialog(req *sheetRequest, panel ui.Element) {
 			}
 			a.setColumns(keys)
 			close()
-		})
+		}, nil)
 	})
 }
 
@@ -242,7 +242,10 @@ func (a *App) extraCells(t media.Summary, keys []string, hits map[string]ui.Elem
 				if v, ok := d.patch.Tags[k]; ok && !strings.HasPrefix(k, "@") {
 					return first(columnText(v), "—")
 				}
-				if d.patch.ChangeCover {
+				if d.view != nil {
+					summary.HasCover = d.view.Track.HasCover
+					summary.Title, summary.Artist, summary.Album = d.view.Track.Title, d.view.Track.Artist, d.view.Track.Album
+				} else if d.patch.ChangeCover {
 					summary.HasCover = len(d.patch.Cover) > 0
 				}
 				if d.lyricsKnown {

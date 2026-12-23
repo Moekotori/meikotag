@@ -11,6 +11,15 @@ import (
 	"meikotag/internal/media"
 )
 
+func sourceProgress(r match.Result) string {
+	failed := len(r.Failed())
+	status := fmt.Sprintf("成功 %d · 失败 %d", max(0, r.Finished-failed), failed)
+	if r.Finished < r.Total {
+		status += fmt.Sprintf(" · 等待 %d", r.Total-r.Finished)
+	}
+	return status
+}
+
 func (a *App) onlineOptions() match.Options {
 	return match.Options{QQ: a.qq.Peek(), AMLL: a.amll.Peek(), Smart: a.smart.Peek()}
 }
@@ -169,11 +178,16 @@ func (a *App) groupedResults(p *matchPanel, r *match.Result) {
 				}
 			}
 		}
-		ui.List(items, candidateKey, func(c match.Candidate, row ui.ListRow) {
+		choose := func(c match.Candidate) {
+			p.manual, p.automatic = true, false
+			p.reason.Set("")
+			a.selectResult(p, c)
+		}
+		list := ui.List(items, candidateKey, func(c match.Candidate, row ui.ListRow) {
 			key := candidateKey(c)
 			active := func() bool { return p.selected.Get() == key }
 			ui.Row().Style(s.Height(75), s.Gap(7), s.Padding(10, 12), s.When(nested[key], s.Padding(10, 12, 10, 30)), s.Cursor(s.CursorPointer), s.Hover(s.Background(hover)), s.When(active, s.Background(tint)), wash).
-				OnClick(func() { p.manual = true; p.automatic = false; p.reason.Set(""); a.selectResult(p, c) }).Children(func() {
+				OnClick(func() { choose(c) }).Children(func() {
 				ui.Column().Style(grow, s.Gap(5)).Children(func() {
 					ui.Text(c.Title).Style(subhead, s.When(active, s.TextColor(blue)), wash)
 					ui.Text(c.Artist + "  ·  " + first(c.Album, "未知专辑")).Style(caption)
@@ -182,8 +196,16 @@ func (a *App) groupedResults(p *matchPanel, r *match.Result) {
 				if t := names[key]; t != "" {
 					action("", t, ghost, func() { p.expanded.Toggle(key) }).Style(smallStyle, s.Padding(0, 6), s.TextColor(blue)).Tooltip("切换相同录音的其他来源")
 				}
-				ui.Text(fmt.Sprintf("%d%%", c.Score.Total)).Style(figures, s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(confidence(c.Score.Total)), s.NoShrink(true))
+				ui.Text(fmt.Sprintf("%d%%", c.Score.Total)).Style(figures, s.FontSize(16), s.FontWeight(s.Bold), a.confidence(c.Score, p.scope.Peek()), s.NoShrink(true))
 			})
-		}).RowHeight(75).Style(grow)
+		}).RowHeight(75)
+		list.Style(grow).Label("歌曲候选").Tooltip("Alt+↑ / ↓ 切换歌曲")
+		candidateKeys(len(items), func() int {
+			selected := p.selected.Peek()
+			return slices.IndexFunc(items, func(c match.Candidate) bool { return candidateKey(c) == selected })
+		}, func(i int) {
+			choose(items[i])
+			list.ScrollTo(i, 0)
+		})
 	})
 }

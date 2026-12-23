@@ -24,7 +24,7 @@ func (a *App) checkIndex(set trackSet) {
 		go func() {
 			defer cancel()
 			p, err := a.db.RecheckStream(ctx, set.ids, func(p library.Progress) {
-				msg := fmt.Sprintf("正在核对 %s / %s  ·  更新 %s 首  ·  失败 %s 首", count(p.Seen), count(set.n), count(p.Stored), count(p.Failed))
+				msg := fmt.Sprintf("正在核对 %s / %s  ·  更新 %s 首  ·  失败 %s 首", count(p.Seen+p.Blocked), count(set.n), count(p.Stored), count(p.Failed))
 				a.c.Post(func() { a.status.Set(msg) })
 			})
 			a.c.Post(func() {
@@ -36,6 +36,9 @@ func (a *App) checkIndex(set trackSet) {
 				}
 				a.refresh(0, false)
 				msg := fmt.Sprintf("已更新 %s 首  ·  未变化 %s 首  ·  失败 %s 首", count(p.Stored), count(p.Skipped), count(p.Failed))
+				if p.Blocked > 0 {
+					msg += fmt.Sprintf(" · 已隐藏 %d 首音游歌曲", p.Blocked)
+				}
 				if p.Lost > 0 {
 					msg += fmt.Sprintf(" · 文件缺失 %d 首", p.Lost)
 				}
