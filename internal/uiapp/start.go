@@ -54,12 +54,7 @@ func (a *App) startPanel() {
 		})
 		ui.Column().Style(grow, s.Gap(6)).Children(func() {
 			ui.Text("打开音乐").Style(title, s.FontSize(32), s.LetterSpacing(-.7), s.When(small, s.FontSize(27)))
-			ui.Text(func() string {
-				if a.advanced() {
-					return "拖入音乐、文件夹或歌词文件"
-				}
-				return "拖入歌曲，改好信息后点「保存标签」。"
-			}).Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
+			ui.Text("拖入歌曲、文件夹或歌词文件").Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
 			for i, item := range []struct {
 				icon, title, hint, key string
 				run                    func()

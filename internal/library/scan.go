@@ -192,7 +192,7 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record, game bool) (Pro
 			}
 		}
 	}
-	if err == nil && stamp == r.Stamp && !r.ExternalTags() {
+	if err == nil && stamp == r.Stamp && !r.ExternalTags() && r.EmbeddedFields() == "" {
 		if e := s.MarkMissing(ctx, []int64{r.ID}, false); e != nil {
 			return p, nil, e
 		}

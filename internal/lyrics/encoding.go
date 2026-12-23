@@ -8,8 +8,6 @@ import (
 	"meikotag/internal/charset"
 )
 
-func Charsets() []string { return charset.Names() }
-
 // Text exports always use UTF-8. Never alter declarations in the editor.
 func UTF8Text(text string) string { return charset.UTF8Header(text) }
 
@@ -24,6 +22,17 @@ func Decode(b []byte, hint string) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
+	doc := Document{Text: normalizeLines(data), Encoding: format.Name}
+	if alt := format.Alternative; alt != "" {
+		// A candidate must pass the same whole-input checks as the winner.
+		if other, _, err := charset.Decode(b, alt, MaxBytes); err == nil && !bytes.Equal(other, data) {
+			doc.Alternative = &Document{Text: normalizeLines(other), Encoding: alt}
+		}
+	}
+	return doc, nil
+}
+
+func normalizeLines(data []byte) string {
 	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	return Document{strings.ReplaceAll(text, "\r", "\n"), format.Name}, nil
+	return strings.ReplaceAll(text, "\r", "\n")
 }

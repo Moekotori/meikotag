@@ -18,9 +18,10 @@ type token struct {
 	width     int
 }
 type Template struct {
-	parts   []token
-	keys    []string
-	extract *regexp.Regexp
+	conditional *ArchiveTemplate
+	parts       []token
+	keys        []string
+	extract     *regexp.Regexp
 }
 
 var variable = lazyregexp.New(`\{([^{}:]+)(?::0?([1-9]))?\}`)
@@ -81,6 +82,9 @@ func Compile(pattern string, extract bool) (*Template, error) {
 }
 
 func (t *Template) Filename(r media.Record) (string, error) {
+	if t.conditional != nil {
+		return t.conditional.Destination(filepath.Dir(r.Path), r)
+	}
 	var b strings.Builder
 	for _, part := range t.parts {
 		b.WriteString(part.text)

@@ -102,12 +102,46 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			a.showCollection(p.opt.collection)
 		}
 	}
-	title := p.opt.mode + "  ·  核对差异"
+	title := modeLabel(p.opt.mode) + "  ·  核对差异"
+	if p.opt.returnTo != nil {
+		title = p.opt.returnTo.mode + "  ·  核对差异"
+	}
 	if p.more() > 0 {
 		title += "  ·  后续还有 " + count(p.more()) + " 首"
 	}
 	dialogTitle("table-2", title, close)
 
+	a.planToolbar(p, close)
+	ui.Row().Style(grow, border, s.Radius(8), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
+		p.reviewList(which, totals, workbench)
+		ui.Column().Style(grow, s.Gap(12), s.Padding(16)).Children(func() {
+			ui.DynamicOn(func() [2]int { return [2]int{p.focus.Get(), p.rev.Get()} }, func(state [2]int) {
+				i := state[0]
+				if i < 0 || i >= len(p.rows) {
+					return
+				}
+				a.planDetails(p, i)
+			})
+		})
+	})
+	a.planFooter(p, close)
+}
+
+func (p *reviewPlan) swapTrackCredits() {
+	for _, track := range p.opt.tracks {
+		if track.Tags.First("ARTIST") != "" {
+			track.Tags["TITLE"], track.Tags["ARTIST"] = track.Tags["ARTIST"], track.Tags["TITLE"]
+		}
+	}
+	files := make([]media.Record, len(p.rows))
+	for i := range files {
+		files[i] = p.rows[i].local()
+	}
+	p.pairTracks(files)
+	p.rev.Update(inc)
+}
+
+func (a *App) planToolbar(p *reviewPlan, close func()) {
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
 			summary := fmt.Sprintf("已勾选 %d / %d 首", p.selectedCount(), len(p.rows))
@@ -126,26 +160,14 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			return summary
 		}).Style(subhead, grow)
 		if len(p.links) > 0 {
+			a.missingTracksMenu(p)
 			action("list-music", "顺序建议", ghost, p.suggestOrder).Style(smallStyle).Tooltip("为未配对的文件按顺序分配剩余曲目，逐行确认后才会暂存")
-			action("arrow-up-down", "互换曲名与艺术家", ghost, func() {
-				for _, track := range p.opt.tracks {
-					if track.Tags.First("ARTIST") != "" {
-						track.Tags["TITLE"], track.Tags["ARTIST"] = track.Tags["ARTIST"], track.Tags["TITLE"]
-					}
-				}
-				files := make([]media.Record, len(p.rows))
-				for i := range files {
-					files[i] = p.rows[i].local()
-				}
-				p.links = organize.Pair(files, p.opt.tracks)
-				for i := range p.rows {
-					p.pairRow(i)
-				}
-				p.rev.Update(inc)
-			}).Style(smallStyle).Tooltip("对整张曲目表互换，重新配对并重置手动调整")
+			action("arrow-up-down", "互换曲名与艺术家", ghost, p.swapTrackCredits).Style(smallStyle).Tooltip("对整张曲目表互换，重新配对并重置手动调整")
 		}
 		if p.opt.collection != nil {
 			action("arrow-left", "返回结果", ghost, close).Style(smallStyle)
+		} else if p.opt.returnTo != nil {
+			action("arrow-left", "返回调整", ghost, func() { close(); a.organizer.Set(p.opt.returnTo) }).Style(smallStyle)
 		} else if p.opt.backTo != nil {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.work.dialog.Set(p.opt.backTo) }).Style(smallStyle)
 		} else if p.opt.batch != nil && p.opt.batch.form != nil {
@@ -166,111 +188,9 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 			p.rev.Update(inc)
 		}).Style(smallStyle)
 	})
-	ui.Row().Style(grow, border, s.Radius(8), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
-		ui.Column().Style(s.Width(s.Percent(43)), s.Background(mist), s.BorderWidth(0, 1, 0, 0), s.BorderColor(line)).Children(func() {
-			ui.Row().Style(s.Height(41), s.NoShrink(true), s.Padding(0, 12), rowline).Children(func() {
-				if workbench {
-					reviewTabs(which, totals)
-				} else if p.reviewLeft != nil {
-					p.matchTabs(which)
-				} else {
-					ui.Text("本地文件").Style(caption, grow)
-					ui.Checkbox(p.onlyProblems, "仅看待核对").Tooltip("显示无法处理、未配对或不确定的行")
-				}
-			})
-			// Refresh filtered rows on manual confirmation, not on every
-			// checkbox change. Leave the unfiltered list's scroll intact.
-			ui.DynamicOn(func() [2]int {
-				if p.reviewLeft != nil && which.Get() != 0 {
-					return [2]int{which.Get(), p.reviewLeft.Get()}
-				}
-				if workbench {
-					return [2]int{which.Get()}
-				}
-				if p.onlyProblems.Get() {
-					return [2]int{2}
-				}
-				return [2]int{}
-			}, func(filter [2]int) {
-				show := filter[0]
-				var ids []int
-				for i := range p.rows {
-					r := &p.rows[i]
-					if show == 0 || show == 1 && !r.proposal.Empty() && r.problem == "" ||
-						show == 2 && (r.needsReview() || len(p.links) > 0 && !p.links[i].Trusted || !workbench && !r.ready()) ||
-						show == 3 && strings.HasPrefix(r.note, reviewPrefix) {
-						ids = append(ids, i)
-					}
-				}
-				if len(ids) == 0 {
-					ui.Text("没有待核对项").Style(caption, s.Padding(18))
-					if workbench || p.reviewLeft != nil {
-						p.focus.Set(-1)
-					}
-					return
-				}
-				if !slices.Contains(ids, p.focus.Peek()) {
-					p.focus.Set(ids[0])
-				}
-				list := ui.List(ids, func(i int) int { return i }, func(i int, row ui.ListRow) {
-					r := &p.rows[i]
-					name := filepath.Base(r.original.Path)
-					ui.Row().Style(s.Height(62), s.Padding(0, 11), s.Gap(9), rowline, s.When(row.Selected, s.Background(tint)), s.Hover(s.Background(hover))).Children(func() {
-						selected := ui.NewSignal(r.selected)
-						ui.Watch(func() bool { p.rev.Get(); p.editing.Get(); return r.selected && r.ready() }, func(v, _ bool) { selected.Set(v) })
-						ui.Checkbox(selected, "").Label("勾选文件 " + name).OnChange(func() { p.choose(i, selected.Peek()) }).Disabled(func() bool { p.rev.Get(); p.editing.Get(); return !r.ready() })
-						ui.Column().Style(grow, s.Gap(4)).Children(func() {
-							ui.Text(name).Style(label).Tooltip(r.original.Path)
-							tip := func() string {
-								p.rev.Get()
-								p.editing.Get()
-								if r.caution != "" {
-									return r.caution
-								}
-								if r.problem != "" {
-									return r.problem
-								}
-								if p.opt.mode == actionsMode && !r.proposal.Empty() {
-									return r.ruleHint()
-								}
-								if p.opt.mode == artworkMode {
-									return first(r.note, "无差异")
-								}
-								if len(p.links) > 0 && p.links[i].Index >= 0 {
-									return r.note + "  ·  " + first(r.proposal.Tags.First("TITLE"), p.opt.tracks[p.links[i].Index].Tags.First("TITLE"))
-								}
-								if r.rename.To != "" {
-									if r.rename.Warning != "" {
-										return "有未核对的歌单，请检查"
-									}
-									return "→  " + r.note
-								}
-								if !r.ready() {
-									return first(r.note, "无差异")
-								}
-								return first(r.note, "修改标签") + "  ·  " + first(r.proposal.Tags.First("TITLE"), r.original.DisplayTitle())
-							}
-							ui.Text(tip).Style(caption, s.When(func() bool {
-								p.rev.Get()
-								return r.problem != "" || r.caution != "" || strings.HasPrefix(r.note, reviewPrefix) || r.rename.Warning != "" || len(p.links) > 0 && !p.links[i].Trusted
-							}, s.TextColor(amber))).Tooltip(tip)
-						})
-						icon("chevron-right", 14).Style(s.TextColor(muted))
-					})
-				})
-				list.RowHeight(62).Select(p.focus).SelectionColor(tint).Style(grow).Label("待处理文件")
-			})
-		})
-		ui.Column().Style(grow, s.Gap(12), s.Padding(16)).Children(func() {
-			ui.DynamicOn(func() [2]int { return [2]int{p.focus.Get(), p.rev.Get()} }, func(state [2]int) {
-				i := state[0]
-				if i < 0 || i >= len(p.rows) {
-					return
-				}
-				a.planDetails(p, i)
-			})
-		})
-	})
+}
+
+func (a *App) planFooter(p *reviewPlan, close func()) {
 	hint := "只暂存勾选的差异。保存前可用 Ctrl+Z 撤销整组。"
 	ok := "暂存所选"
 	if p.opt.mode == saveMode {

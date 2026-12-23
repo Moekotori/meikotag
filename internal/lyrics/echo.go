@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,123 +183,128 @@ func wordsFromLRC(line string, offset int64) []echoWord {
 	}
 	return result
 }
-func buildEcho(tags map[string][]string, duration int64) (string, error) {
-	get := func(k string) string {
-		if len(tags[k]) > 0 {
-			return tags[k][0]
+
+func indexEchoLines(lines []echoLyric) cuePositions {
+	at := make(cuePositions, len(lines))
+	for i, l := range lines {
+		if t := l.at(); t >= 0 {
+			at[t] = append(at[t], i)
 		}
-		return ""
 	}
-	raw := get("LYRICS")
-	if Detect(raw) == bundleJSON {
+	return at
+}
+
+func buildEcho(tags map[string][]string, duration int64) (string, error) {
+	raw := tagValue(tags, Main)
+	kind := Detect(raw)
+	if kind == EchoJSON {
+		return mergeCompanionText(raw, tags, false)
+	}
+	original := tagValue(tags, "LYRICS:ECHO")
+	if original != "" && kind != bundleJSON {
+		if old, err := EchoTracks(original); err == nil && slices.Equal(old[Main], tags[Main]) && slices.Equal(old[Word], tags[Word]) {
+			return mergeCompanionText(original, tags, true)
+		}
+	}
+	if kind == bundleJSON || kind == "TTML" || original != "" {
+		// Equivalent enhanced LRC can spell a shared boundary once or twice.
+		// Reattach aligned rich rows before falling back to the plain exporter.
 		book, err := OpenSheet(tags, duration, Main)
 		if err != nil {
 			return "", err
 		}
-		if len(book.Notes) > 0 {
-			return "", errors.New(strings.Join(book.Notes, "，"))
-		}
-		return book.Echo()
-	}
-	if Detect(raw) == EchoJSON {
-		return mergeCompanionText(raw, tags, false)
-	}
-	if original := get("LYRICS:ECHO"); original != "" {
-		if originalTracks, err := EchoTracks(original); err == nil && slices.Equal(originalTracks["LYRICS"], tags["LYRICS"]) && slices.Equal(originalTracks["LYRICS:WORD"], tags["LYRICS:WORD"]) {
-			return mergeCompanionText(original, tags, true)
-		}
-	}
-	if get("LYRICS:ECHO") != "" || Detect(raw) == "TTML" {
-		// Equivalent enhanced LRC can spell a shared boundary once or twice.
-		// Reattach aligned rich rows before falling back to the plain exporter.
-		if book, err := OpenSheet(tags, duration, Main); err == nil && (book.root != nil || book.Source == "TTML") && len(book.Notes) == 0 {
+		if book.root != nil || kind == bundleJSON || kind == "TTML" {
+			if len(book.Notes) > 0 {
+				return "", errors.New(strings.Join(book.Notes, "，"))
+			}
 			return book.Echo()
 		}
 	}
+
 	if raw == "" {
-		raw = get("LYRICS:WORD")
+		raw = tagValue(tags, Word)
+		kind = Detect(raw)
 	}
-	d := echoSong{Schema: "echo.lyrics", Version: 1, Title: get("TITLE"), Artist: strings.Join(tags["ARTIST"], " / "), Album: get("ALBUM"), Duration: float64(duration) / 1000, Kind: "plain"}
-	index := map[int64]int{}
-	d.Lines = structured(Detect(raw), raw)
-	if len(d.Lines) > 0 {
-		d.Kind = "synced"
-		for i, l := range d.Lines {
-			index[l.at()] = i
-		}
-	} else {
-		for i, l := range Parse(raw) {
-			line := echoLyric{Time: &l.Start, Text: l.Text}
-			if l.Start >= 0 {
-				d.Kind = "synced"
-				index[l.Start] = i
-			}
-			if l.End > l.Start && l.End > 0 {
-				line.End = &l.End
-			}
-			d.Lines = append(d.Lines, line)
+	lines, err := exportEchoLines(tags, kind, raw)
+	if err != nil {
+		return "", err
+	}
+	d := echoSong{
+		Schema: "echo.lyrics", Version: 1, Kind: "plain", Lines: lines,
+		Title: tagValue(tags, "TITLE"), Artist: strings.Join(tags["ARTIST"], " / "),
+		Album: tagValue(tags, "ALBUM"), Duration: float64(duration) / 1000,
+	}
+	for _, line := range lines {
+		if line.at() >= 0 {
+			d.Kind = "synced"
+			break
 		}
 	}
-	if len(d.Lines) == 0 {
-		return "", errors.New("没有可导出的原文歌词")
-	}
-	for _, key := range []string{"LYRICS:TRANSLATION", "LYRICS:ROMANIZATION", "LYRICS:KANA"} {
-		used := make(map[int]bool)
-		for i, l := range Parse(get(key)) {
-			if strings.TrimSpace(l.Text) == "" {
-				continue
-			}
-			if l.Start >= 0 {
-				n, ok := index[l.Start]
-				if !ok {
-					return "", fmt.Errorf("%s 的 %s 与原文不匹配，请先校准时间", key, Time(l.Start))
-				}
-				i = n
-			}
-			if i >= len(d.Lines) || used[i] {
-				return "", fmt.Errorf("%s 行数或时间戳与原文不匹配", key)
-			}
-			used[i] = true
-			line := &d.Lines[i]
-			switch key {
-			case "LYRICS:TRANSLATION":
-				line.Translation = l.Text
-			case "LYRICS:ROMANIZATION":
-				line.Roman = l.Text
-			case "LYRICS:KANA":
-				line.Kana = l.Text
-			}
-		}
-	}
-	wordText := get("LYRICS:WORD")
-	if wordText == "" && len(d.Lines) > 0 && len(d.Lines[0].Words) > 0 {
-		b, e := json.MarshalIndent(d, "", "  ")
-		return string(b), e
-	}
-	if wordText == "" {
-		wordText = raw
-	}
-	var offset int64
-	if m := lineOffset.FindStringSubmatch(wordText); m != nil {
-		offset = number(m[1])
-	}
-	for _, line := range strings.Split(wordText, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if m := LRCStamp.FindStringSubmatch(line); m != nil && strings.Contains(line, "<") {
-			if i, ok := index[max(0, stamp(m)-offset)]; ok {
-				d.Lines[i].Words = wordsFromLRC(line, offset)
-			}
-		} else if m := wordHead.FindStringSubmatch(line); m != nil && (word.MatchString(line) || kTag.MatchString(line)) {
-			if i, ok := index[number(m[1])]; ok {
-				d.Lines[i].Words = parseWordTiming(line)
-				end := number(m[1]) + number(m[2])
-				d.Lines[i].End = &end
-			}
-		}
-	}
-	b, e := json.MarshalIndent(d, "", "  ")
-	return string(b), e
+	b, err := json.MarshalIndent(d, "", "  ")
+	return string(b), err
 }
+
+// Keep the source rows for structured formats: the editor exposes only the
+// first backing vocal. Use the editor's alignment checks for separate tracks.
+func exportEchoLines(tags map[string][]string, kind, raw string) ([]echoLyric, error) {
+	lines := structured(kind, raw)
+	var sheet Sheet
+	if len(lines) == 0 {
+		rows, _, err := readRows(raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return nil, errors.New("没有可导出的原文歌词")
+		}
+		sheet.Cues = rows
+	}
+
+	writeTiming := len(lines) == 0
+	for _, key := range lanes[1:] {
+		text := tagValue(tags, key)
+		if text == "" || key == Word && text == raw {
+			continue
+		}
+		if sheet.Cues == nil {
+			sheet.Cues = make([]Cue, len(lines))
+			for i, l := range lines {
+				sheet.Cues[i] = fromEcho(l, 0)
+			}
+		}
+		if err := sheet.Attach(key, text, false); err != nil {
+			return nil, fmt.Errorf("%s · %w", key, err)
+		}
+		if key == Word {
+			writeTiming = true
+		}
+	}
+
+	if len(lines) == 0 {
+		sheet.Cues = slices.DeleteFunc(sheet.Cues, func(c Cue) bool {
+			return c.Start < 0 && strings.TrimSpace(c.Text) == "" && c.Translation == "" && c.Roman == "" && c.Kana == ""
+		})
+		slices.SortStableFunc(sheet.Cues, func(a, b Cue) int { return cmp.Compare(a.Start, b.Start) })
+		lines = make([]echoLyric, len(sheet.Cues))
+	}
+	for i, c := range sheet.Cues {
+		line := &lines[i]
+		line.Translation, line.Roman, line.Kana = c.Translation, c.Roman, c.Kana
+		if !writeTiming {
+			continue
+		}
+		line.Time, line.Text = new(c.Start), c.Text
+		if c.End > 0 {
+			line.End = new(c.End)
+		}
+		line.Words = line.Words[:0]
+		for _, w := range c.Words {
+			line.addWord(w.Start, w.End, w.Text)
+		}
+	}
+	return lines, nil
+}
+
 func parseWordTiming(line string) []echoWord {
 	h := wordHead.FindStringSubmatch(line)
 	if h == nil {

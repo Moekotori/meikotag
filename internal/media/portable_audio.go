@@ -1,12 +1,11 @@
 package media
 
 import (
-	"bytes"
 	"os"
 )
 
 // Legacy portable-player RIFF streams. Keep codec-specific fmt extensions,
-// seek tables and packet data untouched. Only the sidecar is editable.
+// seek tables and packet data untouched. Inspect metadata in the same pass.
 func readPortableRIFF(f *os.File, r *Record, b []byte) error {
 	if len(b) < 20 || string(b[:4]) != "RIFF" {
 		return errLayout
@@ -17,6 +16,8 @@ func readPortableRIFF(f *os.File, r *Record, b []byte) error {
 	}
 	kind := string(b[8:12])
 	var rate, ch int
+	l := layout{src: f, r: r, order: le, kind: "RIFF", full: r.fullRead, appendAt: end}
+	infos := Tags{}
 	var codec string
 	var samples, size int64
 	at := int64(12)
@@ -107,6 +108,10 @@ func readPortableRIFF(f *os.File, r *Record, b []byte) error {
 				}
 				samples = int64(le.Uint32(p))
 			}
+		case "LIST", "list", "ID3 ", "ID32", "id3 ":
+			if e := l.portableMetadata(string(h[:4]), at, n, infos); e != nil {
+				return e
+			}
 		case "data":
 			if size != 0 || n == 0 {
 				return errLayout
@@ -116,6 +121,11 @@ func readPortableRIFF(f *os.File, r *Record, b []byte) error {
 		at += n
 		if at < end {
 			at += n & 1
+		}
+	}
+	for k, v := range infos {
+		if r.Tags.First(k) == "" {
+			r.Tags[k] = v
 		}
 	}
 	if at != end || size <= 0 || codec == "" {
@@ -143,8 +153,14 @@ func readOMA(f *os.File, r *Record, b []byte) error {
 		if b[3] == 4 && b[5]&0x10 != 0 {
 			at += 10
 		}
-		if b[5] == 0 && at <= int64(len(b)) && (b[3] == 3 || b[3] == 4) {
-			readOMAText(r, b[10:at], b[3])
+		if !r.fullRead && b[5] == 0 && (b[3] == 3 || b[3] == 4) {
+			if e := scanID3(f, 0, at, r, false); e != nil {
+				return e
+			}
+		} else if at <= maxBlock && (b[3] == 3 || b[3] == 4) {
+			if _, e := omaTag(f, r, at); e != nil {
+				return e
+			}
 		}
 	}
 	if at+96 >= r.Size {
@@ -196,22 +212,4 @@ func readOMA(f *os.File, r *Record, b []byte) error {
 		return nil
 	}
 	return errLayout
-}
-
-func readOMAText(r *Record, body []byte, version byte) {
-	for len(body) >= 10 {
-		n := int64(be.Uint32(body[4:]))
-		if version == 4 {
-			n = syncSize(body[4:8])
-		}
-		if n <= 0 || n > int64(len(body)-10) {
-			return
-		}
-		name := string(body[:4])
-		if key := id3Keys[name]; key != "" && name[0] == 'T' && body[9] == 0 {
-			v, _, _ := bytes.Cut([]byte(decodeText(body[10], body[11:10+n])), []byte{0})
-			r.setDiscTag(key, string(v))
-		}
-		body = body[10+n:]
-	}
 }

@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -101,14 +98,15 @@ func (e *editor) track() media.Record {
 type question struct {
 	title, detail, confirm string
 	run                    func()
+	alternative            string
+	chooseAlternative      func()
 }
 type App struct {
 	choices         toolChoices
 	mode            *ui.Signal[int]
 	hideTips        *ui.Signal[bool]
 	practice        *ui.Signal[bool]
-	prefPending     func()
-	prefSaved       map[string]string // prefLock protects the last successful snapshot
+	prefs           preferenceWriter
 	updates         *updatePanel
 	hideEcho        *ui.Signal[bool]
 	work            *tagWorkbench
@@ -132,14 +130,12 @@ type App struct {
 	args            []string
 	completion      *echoCompletion
 	echoSaves       *echoReceipts
+	echoJournal     *echo.SaveJournal
 	online          onlineClient
 	player          *playback
 	thumbs          *artCache
-	prefSeq         atomic.Uint64
-	prefLock        sync.Mutex
-	prefWrites      sync.WaitGroup
 	reduceMotion    *ui.Signal[bool]
-	loadSlots       chan struct{}
+	loader          trackLoader
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -156,12 +152,11 @@ type App struct {
 	list                                                 *ui.ListElement[int64, int64]
 	searchField                                          *ui.TextInputElement
 	focusResults                                         bool
-	queryCancel, scanCancel, loadCancel                  context.CancelFunc
-	querySeq, loadSeq                                    int
+	queryCancel, scanCancel                              context.CancelFunc
+	querySeq                                             int
 	revealTarget                                         int64
 	reviewSeq                                            uint64
 	rhythmID                                             int64
-	opening                                              *media.Record
 	pages                                                map[int64]*page
 	epoch                                                *ui.Signal[int]
 	dirty                                                *ui.Set[int64]
@@ -186,7 +181,6 @@ type App struct {
 	allowClose                                           bool
 	openEcho                                             *ui.Signal[bool]
 	timeEdit, conflict                                   *ui.Signal[*editor]
-	compareAfterLoad                                     int64
 	studio                                               *ui.Signal[*lyricDesk]
 	lastEcho                                             *ui.Signal[bool]
 }
@@ -202,10 +196,10 @@ func New(db *library.Store, args []string) *App {
 		parallel = defaultParallel
 	}
 	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
-		page:      ui.NewSignal(workspacePage),
-		practice:  b(false),
-		studio:    ui.NewSignal[*lyricDesk](nil),
-		loadSlots: make(chan struct{}, 3), multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
+		page:     ui.NewSignal(workspacePage),
+		practice: b(false),
+		studio:   ui.NewSignal[*lyricDesk](nil),
+		loader:   trackLoader{slots: make(chan struct{}, 3)}, multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
 		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
 		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
 		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
@@ -297,14 +291,14 @@ func (a *App) shutdown() {
 	if a.journal != nil {
 		a.journal.flush()
 	}
-	if a.prefPending != nil {
+	if a.prefs.pending != nil {
 		a.savePrefs()
 	}
 	a.close()
 	if a.player != nil {
 		a.player.close()
 	}
-	a.prefWrites.Wait()
+	a.prefs.writes.Wait()
 }
 func (a *App) notice(e error) {
 	if e != nil && !errors.Is(e, context.Canceled) {
@@ -312,7 +306,7 @@ func (a *App) notice(e error) {
 	}
 }
 func (a *App) ask(title, detail, confirm string, fn func()) {
-	a.prompt.Set(&question{title, detail, confirm, fn})
+	a.prompt.Set(&question{title: title, detail: detail, confirm: confirm, run: fn})
 }
 
 func (a *App) connect() {
@@ -525,7 +519,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 			a.setCounts(result.Counts)
 			if row >= 0 {
-				a.opening = record
+				a.loader.cached = record
 				if old == target {
 					a.load(target)
 				} else {
@@ -602,221 +596,6 @@ func decodeFor(ctx context.Context, data []byte, size int) *ui.Bitmap {
 	}
 	b, _ := ui.DecodeBitmapScaled(data, size)
 	return b
-}
-func (a *App) load(id int64) {
-	if a.cell.Peek().id != id {
-		a.cell.Set(cellTarget{})
-	}
-	opened := a.opening
-	a.opening = nil
-	a.thumbs.cancelActive()
-	if a.loadCancel != nil {
-		a.loadCancel()
-	}
-	resume := a.player.auditionID == id && id != 0
-	a.player.reset()
-	if resume {
-		a.player.auditionID = id
-	}
-	complete := a.completion != nil && a.completion.single == id && id != 0
-	if a.completion != nil && a.completion.single != 0 {
-		a.completion = nil
-	}
-	a.loadSeq++
-	seq := a.loadSeq
-	// Retain list labels but release large recovered text and cover buffers
-	// as soon as their editor goes away. Re-open from the durable journal.
-	if previous := a.current.Peek(); previous != nil {
-		key := previous.record.ID
-		if old := a.drafts[key]; old.onDisk {
-			small := media.Tags{}
-			for _, k := range []string{"TITLE", "ARTIST", "ALBUM"} {
-				if v, ok := old.patch.Tags[k]; ok {
-					small[k] = v
-				}
-			}
-			old.patch = media.Patch{Tags: small}
-			a.drafts[key] = old
-		}
-	}
-	a.current.Set(nil)
-	a.failure.Set("")
-	if id == 0 {
-		return
-	}
-	ctx, cancel := context.WithCancel(a.ctx)
-	a.loadCancel = cancel
-	d, edited := a.drafts[id]
-	withEcho := !a.hideEcho.Peek()
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case a.loadSlots <- struct{}{}:
-		}
-		defer func() { <-a.loadSlots }()
-		if ctx.Err() != nil {
-			return
-		}
-		t, err := a.db.Track(id)
-		if err == nil && d.onDisk {
-			d, err = a.readDraft(ctx, id)
-			d.onDisk = true
-		}
-		var r media.Record
-		if err == nil && ctx.Err() == nil {
-			// An external editor may have saved the song between indexing
-			// and selection. Reuse the opened record only while it is fresh.
-			if opened != nil && opened.ID == id && opened.Path == t.Path && opened.Stamp == t.Stamp {
-				if stamp, e := media.FileStamp(t.Path); e == nil && stamp == opened.Stamp && (opened.CacheToken() == "" || media.SameToken(t.Path, opened.CacheToken())) {
-					r = *opened
-				}
-			}
-			if r.Path == "" {
-				r, err = media.Read(t.Path)
-			}
-			r.ID = id
-			r.LibraryTitle = t.LibraryTitle
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if errors.Is(err, os.ErrNotExist) && t.ID != 0 {
-			if e := a.db.MarkMissing(ctx, []int64{id}, true); e == nil {
-				if counts, _, e := a.db.Statistics(ctx); e == nil {
-					a.c.Post(func() {
-						if seq == a.loadSeq {
-							a.setCounts(counts)
-						}
-					})
-				}
-			}
-		} else if err == nil && a.db.IsMissing(ctx, id) {
-			if e := a.db.MarkMissing(ctx, []int64{id}, false); e == nil {
-				a.c.Post(func() {
-					if seq == a.loadSeq {
-						a.refresh(0, false)
-					}
-				})
-			}
-		}
-		var receipt media.Receipt
-		var details []echo.Detail
-		var updated bool
-		var counts library.Counts
-		var provisional bool
-		var refreshed bool
-		if err == nil {
-			receipt, _ = a.db.Receipt(t.Path)
-			if receipt.After != r.Stamp {
-				receipt = media.Receipt{}
-			}
-			if ctx.Err() == nil {
-				if withEcho {
-					details = a.db.EchoDetails(ctx, id)
-				}
-				if ctx.Err() == nil && (t.Stamp != r.Stamp || t.HasLyrics != r.HasLyrics || t.Title != r.Title || t.Artist != r.Artist || t.Album != r.Album || t.HasCover != r.HasCover) {
-					summary := r.Summary
-					updated = a.db.UpdateProbe(ctx, t, summary) == nil
-					if updated {
-						t = summary
-						var statErr error
-						counts, provisional, statErr = a.db.Statistics(ctx)
-						refreshed = statErr == nil
-					}
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		a.c.Post(func() {
-			if seq != a.loadSeq || a.active.Peek() != id {
-				return
-			}
-			if err != nil {
-				a.player.auditionID = 0
-				a.failure.Set(err.Error())
-				if a.recovering != nil && a.recovering.TrackID == id {
-					a.openRecovered(a.recovering, nil)
-				}
-				return
-			}
-			if header, ok := a.drafts[id]; ok && header.onDisk {
-				header.stamp, header.revision = d.stamp, d.revision
-				a.drafts[id] = header
-			}
-			mutable := d.patch
-			mutable.Tags = d.patch.Tags.Copy()
-			e := &editor{record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
-			e.lyricsOnly = id == a.rhythmID
-			e.sidecarCtx = ctx
-			e.lyricKey = ui.NewSignal(e.lyricLane(a.mode.Peek() == simpleMode))
-			if !a.hideEcho.Peek() {
-				e.echo = details
-			}
-			if edited && !d.lyricsKnown {
-				d.hasLyrics, d.lyricsKnown = e.hasLyrics(), true
-				a.replaceDraft(id, d.projected(r.Summary))
-			}
-			a.thumbs.showActive(e)
-			a.current.Set(e)
-			if complete && !e.stale {
-				a.startMatch(match.All)
-			}
-			if !withEcho && !a.hideEcho.Peek() {
-				a.reloadEchoDetails(e)
-			}
-			if a.compareAfterLoad == id {
-				a.compareAfterLoad = 0
-				if e.stale {
-					a.conflict.Set(e)
-				}
-			}
-			if a.recovering != nil && a.recovering.TrackID == id {
-				a.openRecovered(a.recovering, e)
-			}
-			if a.player.auditionID == id {
-				a.player.auditionID = 0
-				if a.studio.Peek() == nil {
-					a.player.toggle()
-				}
-			}
-			if updated {
-				if refreshed && counts.All == a.counts.Peek().All {
-					a.setCounts(counts)
-					a.snapshots.Set(provisional)
-				}
-				for _, pg := range a.pages {
-					m := pg.data.Peek()
-					if _, ok := m[id]; ok {
-						m[id] = t
-						pg.data.Set(m)
-					}
-				}
-			}
-			if r.HasCover {
-				return
-			}
-			go func() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(160 * time.Millisecond):
-				}
-				if pic, err := organize.FolderCover(ctx, r.Path); err == nil && ctx.Err() == nil {
-					a.c.Post(func() {
-						if a.current.Peek() == e && ctx.Err() == nil {
-							e.external = pic
-							if !e.patch.ChangeCover {
-								a.thumbs.showActive(e)
-							}
-						}
-					})
-				}
-			}()
-		})
-	}()
 }
 
 func (a *App) importPaths(paths []string) {

@@ -72,7 +72,7 @@ func scanID3(f io.ReaderAt, off, n int64, r *Record, artOnly bool) error {
 func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
 	var pic pictureFrame
 	h, e := w.view(off, 10)
-	if e != nil || string(h[:3]) != "ID3" || h[3] < 3 || h[3] > 4 || h[5] != 0 {
+	if e != nil || (string(h[:3]) != "ID3" && !(string(h[:3]) == "ea3" && (r.Format == "OMA" || r.Format == "AA3" || r.Format == "OMG"))) || h[3] < 3 || h[3] > 4 || h[5] != 0 {
 		return errLayout
 	}
 	size := syncSize(h[6:])
@@ -122,7 +122,7 @@ func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
 			if hdr[9] != 0 {
 				return errLayout
 			}
-			if name[0] == 'T' || name == "COMM" || name == "UFID" {
+			if name[0] == 'T' || name == "COMM" || name == "UFID" || name == "IPLS" || name == "MVNM" || name == "MVIN" {
 				b, err := w.view(pos, l)
 				if err != nil {
 					return err
@@ -182,6 +182,9 @@ func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
 			}
 		}
 		pos += l
+	}
+	if fields {
+		tag.finishFields(r)
 	}
 	return pic.readAPIC(w, r)
 }
@@ -521,7 +524,11 @@ func comments(b []byte, r *Record, full bool) error {
 			if err != nil {
 				return err
 			}
-			r.Tags[k] = append(r.Tags[k], text)
+			if key := totalName(k); key == "TRACKTOTAL" || key == "DISCTOTAL" {
+				r.Tags.addDistinct(key, text)
+			} else {
+				r.Tags[k] = append(r.Tags[k], text)
+			}
 		}
 	}
 	return nil

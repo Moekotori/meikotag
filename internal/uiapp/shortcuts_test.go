@@ -142,6 +142,11 @@ func TestShortcutListAndDialogs(t *testing.T) {
 	if !tt.Focused("搜索快捷键") {
 		t.Fatal("help filter not focused")
 	}
+	tt.Type("ctrl+h")
+	if !tt.HasExactText("批量规则") || tt.HasExactText(actionsMode) {
+		t.Fatal("F1 must show the localized command", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("ctrl+shift+b")
 	tt.Key(ui.Cmd, ui.KeyB)
 	if !tt.HasText("批量补全") || tt.HasText("重新读取文件") || a.batch.Peek() != nil {

@@ -45,6 +45,13 @@ func TestRenameAUWithCueAndRestore(t *testing.T) {
 	if err = s.RecordSave(r.Summary, rec); err != nil {
 		t.Fatal(err)
 	}
+	occupied := filepath.Join(dir, "claimed.au")
+	putRenameFile(t, media.TagPath(occupied), "unrelated")
+	blocked, err := s.PlanRenames(ctx, []RenameRequest{{Track: r.Summary, To: occupied}}, "")
+	if err != nil || len(blocked) != 1 || blocked[0].Err == nil {
+		t.Fatal("destination has a companion", blocked, err)
+	}
+	assertRenameFile(t, media.TagPath(occupied), "unrelated")
 	plans, err := s.PlanRenames(ctx, []RenameRequest{{Track: r.Summary, To: dst}}, "")
 	if err != nil || len(plans) != 1 || plans[0].Err != nil || len(plans[0].Playlists) != 1 {
 		t.Fatal(plans, err)
@@ -54,13 +61,12 @@ func TestRenameAUWithCueAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertRenameFile(t, list, encode(strings.Replace(before, "FILE 風.au", "FILE \"新 曲.au\"", 1)))
-	assertRenameFile(t, dst, string(audio))
 	got, err := media.Read(dst)
 	if err != nil || got.Title != "雨 🌧" {
 		t.Fatal(got.Title, err)
 	}
 	receipt, ok := s.Receipt(dst)
-	if !ok || receipt.Backup != backupOf(media.TagPath(dst)) {
+	if !ok || receipt.Backup != backupOf(dst) || got.ExternalTags() {
 		t.Fatal(receipt)
 	}
 	restored, err := media.Restore(receipt)

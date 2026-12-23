@@ -22,16 +22,6 @@ func (r *planFile) approvedProfile() string {
 	}
 	return r.filled
 }
-func payloadSize(tags media.Tags) int64 {
-	var n int64
-	for k, vs := range tags {
-		n += int64(len(k))
-		for _, v := range vs {
-			n += int64(len(v))
-		}
-	}
-	return n
-}
 func (a *App) previewFile(ctx context.Context, t media.Summary, j job) planFile {
 	row := planFile{original: media.Record{Summary: t}}
 	r, skip, err := j.readFile(ctx, t)

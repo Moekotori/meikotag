@@ -15,6 +15,24 @@ func collectionSong(path, title string) Song {
 	return Identify(media.Summary{Path: path, Title: title, Artist: "空色", Album: "星空", Millis: 224000}, nil)
 }
 
+func TestHealthRejectsConflictingTotals(t *testing.T) {
+	h := Health{}
+	h.Check(0, media.Record{Summary: media.Summary{Album: "A"}, Tags: media.Tags{
+		"TRACKNUMBER": {"1"}, "TRACKTOTAL": {"10", "12"}, "COMPILATION": {"0", "1"}, "DISCOGS_RELEASE_ID": {"1", "2"},
+	}}, false)
+	result, err := h.Results(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, f := range result {
+		found[f.Kind] = true
+	}
+	if !found["轨号异常"] || !found["发行信息冲突"] || !found["标识冲突"] || found["疑似缺轨"] {
+		t.Fatal(result)
+	}
+}
+
 func TestCollectionEvidence(t *testing.T) {
 	a, b := collectionSong("a", "Summer Sky"), collectionSong("b", "Summer Sky")
 	live := collectionSong("c", "Summer Sky (Live)")
@@ -114,6 +132,22 @@ func BenchmarkCollectionPairs(b *testing.B) {
 		results, err := Transfers(b.Context(), songs, n)
 		if err != nil || len(results) != n || results[0].Kind != Reliable || results[n-1].Kind != Reliable {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestDuplicateEditions(t *testing.T) {
+	a := collectionSong("original", "归途")
+	for _, suffix := range []string{"Live", "Cover", "Karaoke", "Inst.", "Remix", "Demo", "Nightcore", "不插电", "纯音乐", "翻唱", "重制版", "伴奏", "现场版", "Acoustic", "Unplugged", "カラオケ", "2021 Remaster", "Live at Tokyo"} {
+		b := collectionSong("alternative", "归途 ("+suffix+")")
+		songs := []Song{a, b}
+		rows, err := Duplicates(t.Context(), songs, nil)
+		if err != nil || len(rows) != 1 || rows[0].Kind != Editions {
+			t.Errorf("duplicates %s: %v %v", suffix, rows, err)
+		}
+		rows, err = Transfers(t.Context(), songs, 1)
+		if err != nil || len(rows) != 1 || rows[0].Kind != Editions {
+			t.Errorf("transfer %s: %v %v", suffix, rows, err)
 		}
 	}
 }

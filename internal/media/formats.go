@@ -8,9 +8,8 @@ import (
 	"strings"
 )
 
-// These formats have no common, safely editable tag block. A reader must
-// check the container, not just the extension. The original is never opened
-// for writing. The same reader is used to verify the temporary sidecar.
+// Readers verify layout and recover embedded tags before consulting any
+// existing companion. The same parser checks the staged file on either path.
 type extraReader func(*os.File, *Record, []byte) error
 
 var extraReaders = func() map[string]extraReader {
@@ -86,6 +85,11 @@ func (r *Record) readExtra(f *os.File, reader extraReader, full bool, side strin
 	}
 	if err = reader(f, r, head); err != nil {
 		return err
+	}
+	if r.EmbeddedFields() == "APEv2" {
+		if err = readAPE(f, r, full); err != nil {
+			return err
+		}
 	}
 	if err = r.bindSidecar(f, full, side, []byte(r.Codec), head); err == nil && r.Format == RawPCM {
 		_, err = r.rawPCMParams(false)

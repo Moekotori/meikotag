@@ -384,6 +384,10 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 		p.reason.Set("没有可直接填入的空字段，可手动勾选替换项")
 		return
 	}
+	if reason := p.pickConflict(); reason != "" {
+		p.reason.Set(reason + "，请取消冲突项或先核对已有标识")
+		return
+	}
 	values := p.combined()
 	if p.editor.lyricsOnly {
 		values = media.Patch{Tags: values.Tags}
@@ -618,7 +622,7 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text("匹配度").Style(subhead)
 		ui.Text(fmt.Sprintf("%d%%", score.Total)).Style(title, a.confidence(score, p.scope.Peek()))
-		if note := first(score.Warning, score.Hint); note != "" {
+		if note := first(score.Conflict(p.scope.Peek() == match.OnlyLyrics), score.Hint); note != "" {
 			ui.Text(note).Style(caption, s.TextColor(amber))
 		} else if score.Version != "" {
 			ui.Text(score.Version).Style(caption, s.TextColor(blue))

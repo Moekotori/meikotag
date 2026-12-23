@@ -12,12 +12,16 @@ import (
 
 type Stream struct {
 	Offset, Size, Samples int64
+	Index                 int64 // optional DSDIFF DSTI payload
 	Rate, Channels, Block int
 	LSB                   bool
 }
 type Decoder struct {
-	ctx             context.Context
-	f               *os.File
+	ctx context.Context
+	f   interface {
+		io.ReaderAt
+		io.Closer
+	}
 	src             Stream
 	rate, step, nch int
 	pos, length     int64

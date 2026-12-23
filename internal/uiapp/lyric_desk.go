@@ -361,7 +361,7 @@ func (d *lyricDesk) applyConfirmed(save bool) {
 	if save {
 		a.save()
 	} else if applied {
-		a.c.Toast("歌词已放入草稿，按 Ctrl+S 保存到音频")
+		a.c.Toast("歌词已加入草稿，按 Ctrl+S 保存")
 	}
 }
 func (d *lyricDesk) moveLine(ms int64) {

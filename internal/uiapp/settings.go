@@ -46,7 +46,6 @@ func (a *App) settingsOverview(compact func() bool) {
 		ui.Text("偏好设置").Style(title, s.FontSize(24))
 		ui.Spacer()
 		action("", "关于 MeikoTag", ghost, func() { a.page.Set(aboutPage) }).Style(s.TextColor(blue))
-		ui.Text("v" + Version).Style(caption)
 	})
 	column := s.Of(grow, s.Basis(0), s.Gap(30), s.When(compact, s.Gap(20)))
 	section := func(glyph, name string, controls func()) {
@@ -109,7 +108,7 @@ func (a *App) generalSettings() {
 }
 
 func (a *App) matchSettings() {
-	ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("联网补全并发数").Style(label); ui.Spacer(); a.parallelPicker() })
+	ui.Row().Style(s.Gap(12)).Children(func() { ui.Text("同时匹配").Style(label); ui.Spacer(); a.parallelPicker() })
 	ui.Checkbox(a.qq, "同时查询 QQ 音乐").OnChange(a.savePrefs)
 	ui.Checkbox(a.amll, "按歌曲编号查询 AMLL 逐字歌词").OnChange(a.savePrefs)
 	ui.Checkbox(a.smart, "结果太少时简化关键词补搜").OnChange(a.savePrefs).Tooltip("用简化后的曲名、专辑和艺术家补搜")
@@ -124,11 +123,11 @@ func (a *App) matchSettings() {
 }
 
 func (a *App) backupSettings() {
-	ui.Checkbox(a.backup, "保存前备份原文件").OnChange(a.savePrefs)
+	ui.Checkbox(a.backup, "保存前保留上一版").OnChange(a.savePrefs)
 	ui.Text(func() string {
 		if !a.backup.Get() {
 			return "备份已关闭。保存后无法从「文件」页恢复这一版。"
 		}
-		return "备份在同目录的 .meikotag-backups 中，可从「文件」页恢复。"
+		return "备份保存在同目录的 .meikotag-backups 中，可从「文件」页恢复音频或独立标签。"
 	}).Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted), s.When(func() bool { return !a.backup.Get() }, s.TextColor(amber)))
 }

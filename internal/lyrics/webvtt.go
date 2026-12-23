@@ -46,16 +46,13 @@ func subtitleLines(text, kind string) []echoLyric {
 			return
 		}
 		body := strings.Join(rows[i+1:j], "\n")
-		plain := func(s string) string {
-			return html.UnescapeString(xmlTag.ReplaceAllString(rawBreak.ReplaceAllString(s, "\n"), ""))
-		}
-		l := timed(start, end, plain(body))
+		l := timed(start, end, captionText(body))
 		if kind == "VTT" {
 			prev, pos := start, 0
 			valid := true
 			marks := inlineTime.FindAllStringSubmatchIndex(body, -1)
 			add := func(until int, to int64) {
-				if v := plain(body[pos:until]); v != "" {
+				if v := captionText(body[pos:until]); v != "" {
 					if to <= prev {
 						valid = false
 					}

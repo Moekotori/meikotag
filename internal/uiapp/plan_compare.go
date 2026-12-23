@@ -277,6 +277,9 @@ func (a *App) singleReview(p *reviewPlan, panel ui.Element) {
 	ui.Box().Style(rule)
 	ui.Column().Style(grow, s.Gap(12)).Children(func() { a.planDetails(p, 0) })
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
+		if p.opt.returnTo != nil {
+			action("arrow-left", "返回调整", ghost, func() { close(); a.organizer.Set(p.opt.returnTo) }).Style(smallStyle)
+		}
 		if p.opt.backTo != nil {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.work.dialog.Set(p.opt.backTo) }).Style(smallStyle)
 		}

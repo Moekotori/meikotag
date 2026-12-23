@@ -123,7 +123,7 @@ func (b *transferBatch) propose(ctx context.Context, i int, row *planFile, folde
 			for k, vs := range side {
 				if x := donor.Tags.First(k); x != "" {
 					if !lyrics.SameTrack(k, x, vs[0]) {
-						return errors.New("同名歌词与内嵌歌词冲突，请只选一种来源")
+						return errors.New("同名歌词与标签中的歌词冲突，请只选一种来源")
 					}
 					continue
 				}

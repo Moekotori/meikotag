@@ -21,4 +21,17 @@ go-taglib 的 LGPL 许可文本见 `licenses/go.senan.xyz-taglib-LICENSE.txt`。
 
 联网功能调用网易云音乐、[LRCLIB](https://lrclib.net/docs)、[MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API)、[Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API) 和 [iTunes Search](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/) 的查询服务。歌曲、封面及歌词归相应权利人所有。使用、展示或分发查询内容时请遵守适用条款。
 
-欢迎页使用本项目生成的海边列车插图。成品未附带音乐、用户曲库、测试封面或外部播放器。开发机可用 FFmpeg 进行互操作检查。需要额外解码器时，可调用用户另行安装的 FFmpeg 试听本地音频。发布包不含 FFmpeg。
+欢迎页使用本项目生成的海边列车插图。常规发布包不含音乐、用户曲库、测试素材或外部解码器。
+
+## 可选的本机解码工具
+
+[FFmpeg](https://ffmpeg.org/)、[LibreMPEG](https://github.com/librempeg/librempeg)、[vgmstream](https://github.com/vgmstream/vgmstream)、[ZXTune](https://zxtune.bitbucket.io/) 和 [OptimFROG](https://losslessaudio.org/) 通过独立进程提供本机试听。各工具与附带的动态库适用各自的许可。开发机还使用 FFmpeg、FFprobe 做互操作检查。
+
+`tools/dss-preview` 是可选的独立构建，使用 [dss-codec](https://github.com/hirparak/dss-codec/tree/c38d3192239005b0570c5987cbde62e69dd7dbbe) 读取未加密录音。其 [MIT 许可](https://github.com/hirparak/dss-codec/blob/c38d3192239005b0570c5987cbde62e69dd7dbbe/LICENSE) 和 Cargo.lock 中的依赖适用于该工具。常规 Go 构建不链接此库。
+
+`tools/console-preview` 可用 MinGW-w64 编译两个独立的本机试听程序。源码目录和输出目录由构建者传给 [build.ps1](tools/console-preview/build.ps1)，主程序不链接下列库。
+
+- `meiko-snsf` 以 [snsf9x](https://github.com/loveemu/snsf9x/tree/128cb0d500c98caa815da117eb0339873cf157ae) 的 `snsf9x` 目录为 `-SNSFSource`。参阅其中的 [Snes9x 使用条件](https://github.com/loveemu/snsf9x/blob/128cb0d500c98caa815da117eb0339873cf157ae/snsf9x/snes9x/docs/snes9x-license.txt) 与 APU 许可。Snes9x 有非商业使用限制。
+- `meiko-qsf` 使用 [Kodi 的 Highly Quixotic](https://github.com/xbmc/audiodecoder.qsf/tree/71f49d4cb6c6aeae98b4617e96a252afee12e3e9/lib/highly_quixotic)，`-QSFSource` 指向其 `Core` 目录。构建时在临时副本中补充采样地址边界检查。参阅其 [LICENSE.TXT](https://github.com/xbmc/audiodecoder.qsf/blob/71f49d4cb6c6aeae98b4617e96a252afee12e3e9/lib/highly_quixotic/LICENSE.TXT)。
+
+LA 文件可选用本机已有的 Lossless Audio 0.4b 的 `la.exe` 与 `la-core.dll`。本项目不提供这些闭源文件的再分发许可。上述外部工具均不随主程序的便携压缩包分发。

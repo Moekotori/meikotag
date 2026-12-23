@@ -40,11 +40,27 @@ type echoReceipts struct {
 	indices map[string]int
 }
 
+// Enable notifications for stand-alone launches and for edits outside the
+// original selection. The file is created lazily by the first successful save.
+func (a *App) EnableEchoNotifications() {
+	a.echoJournal = echo.NewSaveJournal()
+}
+
+func (a *App) CloseEchoNotifications() {
+	a.echoJournal.Close()
+}
+
 func (a *App) notifyEchoSaved(path string) {
 	if r := a.echoSaves; r != nil {
 		if index, ok := r.indices[filepath.Clean(echo.Canonical(path))]; ok {
-			_, _ = fmt.Fprintf(r.output, "ECHO-SAVED %d\n", index)
+			if _, err := fmt.Fprintf(r.output, "ECHO-SAVED %d\n", index); err == nil {
+				return
+			}
 		}
+	}
+	// Do not turn a failed notification into a failed media save.
+	if err := a.echoJournal.Record(path); err != nil {
+		fmt.Fprintln(os.Stderr, "MeikoTag: ECHO 保存通知失败", err)
 	}
 }
 

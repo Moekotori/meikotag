@@ -12,6 +12,12 @@ const mbOwner = "http://musicbrainz.org" + "\x00"
 func id3CustomKey(desc string) string {
 	upper := strings.ToUpper(desc)
 	switch upper {
+	case "MUSICBRAINZ ALBUM RELEASE COUNTRY":
+		return "RELEASECOUNTRY"
+	case "ACOUSTID ID":
+		return "ACOUSTID_ID"
+	case "TOTALTRACKS", "TOTALDISCS":
+		return totalName(upper)
 	case "MUSICBRAINZ TRACK ID":
 		return "MUSICBRAINZ_TRACKID"
 	case "MUSICBRAINZ ALBUM ID":
@@ -35,6 +41,10 @@ func id3CustomKey(desc string) string {
 }
 func id3CustomName(key string) string {
 	switch key {
+	case "RELEASECOUNTRY":
+		return "MusicBrainz Album Release Country"
+	case "ACOUSTID_ID":
+		return "Acoustid Id"
 	case "MUSICBRAINZ_ALBUMID":
 		return "MusicBrainz Album Id"
 	case "MUSICBRAINZ_ARTISTID":
@@ -57,7 +67,7 @@ func id3CustomName(key string) string {
 
 func singleIdentifier(k string) bool {
 	switch k {
-	case "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID":
+	case "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID", "DISCOGS_RELEASE_ID":
 		return true
 	}
 	return false
@@ -66,6 +76,12 @@ func singleIdentifier(k string) bool {
 // Leave the raw frames alone on unrelated edits. Equivalent legacy and
 // standard frames count as one value, conflicting values stay visible.
 func (t Tags) addID3Values(k string, values ...string) {
+	if k == "RELEASECOUNTRY" || k == "COMPILATION" || k == "TRACKTOTAL" || k == "DISCTOTAL" {
+		for _, v := range values {
+			t.addDistinct(k, v)
+		}
+		return
+	}
 	if !singleIdentifier(k) {
 		t[k] = append(t[k], values...)
 		return
@@ -89,7 +105,7 @@ func (t Tags) ConflictingID(k string) bool {
 	return false
 }
 func (t Tags) HasIDConflict() bool {
-	return t.ConflictingID("MUSICBRAINZ_TRACKID") || t.ConflictingID("MUSICBRAINZ_ALBUMID") || t.ConflictingID("MUSICBRAINZ_RELEASETRACKID") || t.ConflictingID("MUSICBRAINZ_RELEASEGROUPID")
+	return t.ConflictingID("MUSICBRAINZ_TRACKID") || t.ConflictingID("MUSICBRAINZ_ALBUMID") || t.ConflictingID("MUSICBRAINZ_RELEASETRACKID") || t.ConflictingID("MUSICBRAINZ_RELEASEGROUPID") || t.ConflictingID("DISCOGS_RELEASE_ID")
 }
 
 func validateRecordingID(id string) error {

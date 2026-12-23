@@ -147,9 +147,9 @@ func inspectSphere(r *Record, b []byte) (a studioLayout, err error) {
 				return a, errLayout
 			}
 		case "utterance_id":
-			r.setDiscTag("TITLE", val)
+			r.setDiscTag("TITLE", sphereString(raw))
 		case "speaker_id":
-			r.setDiscTag("ARTIST", val)
+			r.setDiscTag("ARTIST", sphereString(raw))
 		}
 	}
 	if !done {

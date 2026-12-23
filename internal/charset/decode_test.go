@@ -138,3 +138,20 @@ func TestDeclaredEncodings(t *testing.T) {
 		}
 	}
 }
+
+func TestShortLegacyTitles(t *testing.T) {
+	for _, tc := range []struct{ encoding, title string }{
+		{"GB18030", "兰亭序"}, {"GB18030", "浮夸"}, {"Big5", "彩虹"}, {"Big5", "旋木"},
+		{"GB18030", "海阔天空"}, {"Big5", "半島鐵盒"}, {"Shift JIS", "残響散歌"},
+	} {
+		want := "[00:01.00]" + tc.title + "\r\n"
+		raw, err := Codec(tc.encoding).NewEncoder().String(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, f, err := Decode([]byte(raw), "", 4096)
+		if err != nil || string(got) != want {
+			t.Errorf("%s %s -> %s %q %v", tc.encoding, tc.title, f.Name, got, err)
+		}
+	}
+}

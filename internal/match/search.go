@@ -77,7 +77,7 @@ func (c *Client) searchScored(ctx context.Context, name string, fn provider, sco
 				continue
 			}
 			seen[v.ID] = true
-			evidence := scoring.compare(v.Query)
+			evidence := scoring.assess(v)
 			if len(log.Attempts) > 1 && evidence.Title < 60 && !evidence.ExactISRC &&
 				similarity(simplify.ReplaceAllString(q.Title, ""), v.Title) < 90 {
 				continue
@@ -234,7 +234,10 @@ func Group(list []Candidate) [][]Candidate {
 		c := &list[i]
 		key := release{}
 		isrc := canonical(c.ISRC)
-		if c.Millis > 0 && c.Artist != "" && c.Album != "" {
+		// A user needs to see the separate edition or position when
+		// automation requested that decision, even behind a leading hit
+		// from an unrelated catalogue with identical text.
+		if !c.ambiguousRelease && !c.ambiguousPosition && c.Score.releaseIssue == "" && c.Millis > 0 && c.Artist != "" && c.Album != "" {
 			key.title, key.artist, _ = creditKey(c.Query)
 			key.album = canonical(c.Album)
 		}

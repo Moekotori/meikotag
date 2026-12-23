@@ -90,7 +90,7 @@ func (a *App) aboutContent(dialog bool) {
 				ui.Spacer()
 				action("arrow-right", "在 Steam 查看", gentle, func() { open("https://store.steampowered.com/app/5105090/") }).Style(smallStyle)
 			})
-			ui.Text("用 MeikoTag 整理好专辑和歌词，再到 ECHO 里听。也可以直接导入 ECHO 歌单，逐首校对标签和逐字歌词。").Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
+			ui.Text("可从 Steam 版 ECHO 导入曲库或歌单，核对标签、封面和歌词。经确认后可向曲库回传 BPM、响度和真峰值。").Style(s.FontSize(13), s.TextColor(body), s.LineHeight(1.55))
 		})
 	})
 }

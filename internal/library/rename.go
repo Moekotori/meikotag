@@ -108,11 +108,15 @@ func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (Rena
 			return p, e
 		}
 		p.External = r.ExternalTags()
-		if p.External {
-			fromTag, toTag = media.TagPath(t.Path), media.TagPath(to)
-			if e = checkDestination(toTag); e != nil {
+		// A tag at the destination would hide the embedded metadata after
+		// a move, even when there is no companion at the source.
+		if p.External || r.EmbeddedFields() != "" {
+			if e = checkDestination(media.TagPath(to)); e != nil {
 				return p, e
 			}
+		}
+		if p.External {
+			fromTag, toTag = media.TagPath(t.Path), media.TagPath(to)
 			info, statErr := os.Lstat(fromTag)
 			if statErr == nil {
 				if !info.Mode().IsRegular() {

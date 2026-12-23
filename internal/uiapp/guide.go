@@ -18,9 +18,9 @@ func (a *App) guideMenu(m *ui.Menu) {
 		m.Item(name).OnClick(func() { a.hideTips.Set(!a.hideTips.Peek()) })
 	}
 	m.Separator()
-	m.Item("选择音乐文件…").Subtitle("打开歌曲，修改后点右下角「保存标签」").Shortcut(ui.Cmd, ui.KeyO).
+	m.Item("选择音乐文件…").Subtitle("可一次选择多首歌曲").Shortcut(ui.Cmd, ui.KeyO).
 		OnClick(func() { a.pick(false) })
-	m.Item("添加文件夹…").Subtitle("也可以把音乐或文件夹拖进窗口").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).
+	m.Item("添加文件夹…").Subtitle("包括子文件夹里的歌曲").Shortcut(ui.Cmd|ui.Shift, ui.KeyO).
 		OnClick(func() { a.pick(true) })
 	m.Item("打开歌词…").Subtitle("单独编辑歌词文件，稍后可以配上音频").Shortcut(ui.Cmd|ui.Shift, ui.KeyL).
 		OnClick(a.pickLyrics)
@@ -53,13 +53,14 @@ func (a *App) guideMenu(m *ui.Menu) {
 				sub.Item("批量编辑").Shortcut(ui.Cmd, ui.KeyB).Subtitle("勾选歌曲，填入相同的专辑或歌手，先预览差异").
 					Disabled(n == 0 || a.querying.Peek()).OnClick(a.beginBatchEdit)
 			}
-			sub.Item(filtersMode+"…").Subtitle("按缺失字段、文字或数值范围找歌").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
-			sub.Item(actionsMode+"…").Subtitle("先试算，再逐首核对并暂存").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
-			sub.Item(columnsMode+"…").Subtitle("显示碟号、音轨、厂牌或自定义标签").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
-			sub.Item(artworkMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyP).Subtitle("统一主图或逐首压缩已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
+			sub.Item(modeLabel(filtersMode)+"…").Subtitle("按缺失字段、文字或数值范围找歌").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
+			sub.Item(modeLabel(actionsMode)+"…").Subtitle("先试算，再逐首核对并暂存").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
+			sub.Item(modeLabel(columnsMode)+"…").Subtitle("显示碟号、音轨、厂牌或自定义标签").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
+			sub.Item(modeLabel(artworkMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyP).Subtitle("统一主图或逐首压缩已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
 			if simple {
 				sub.Separator()
-				albumTools(sub)
+				a.organizeGroups(sub, off)
+				a.quickTagMenu(sub, off)
 			}
 		})
 		if !simple {

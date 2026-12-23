@@ -42,7 +42,7 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 	if wantsLyrics && !full {
 		providers[LRCLib] = c.lrclib
 	}
-	if q.ISRC != "" && scope != OnlyLyrics {
+	if (q.ISRC != "" || q.IDs.Release != "" || q.IDs.Track != "" || q.IDs.Recording != "") && scope != OnlyLyrics {
 		providers[MusicBrainz] = c.brainz
 	}
 	r := c.search(ctx, q, providers, nil)
@@ -94,7 +94,11 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 }
 
 func fallbackRecording(a, b Candidate, threshold int) bool {
-	if !b.Score.accepts(threshold, false) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
+	return canSupplement(a, b, threshold, false)
+}
+
+func canSupplement(a, b Candidate, threshold int, lyricsOnly bool) bool {
+	if a.Edition().Conflict(b.Edition(), lyricsOnly) != "" || !b.Score.Accepts(threshold, lyricsOnly) || b.Score.Duration < 85 || a.Millis <= 0 || b.Millis <= 0 || math.Abs(float64(a.Millis-b.Millis)) > 2000 {
 		return false
 	}
 	if !sameCredits(a.Query, b.Query) || variant(a.Title, b.Title) {
@@ -193,10 +197,10 @@ func (c *Client) Complete(ctx context.Context, d Resolved, list []Candidate, sco
 		if ctx.Err() != nil || attempts >= 3 || (!needsLyric && !needsCover) {
 			break
 		}
-		if (alt.Source == original.Source && alt.ID == original.ID) || !fallbackRecording(original, alt, threshold) {
+		if alt.Source == original.Source && alt.ID == original.ID {
 			continue
 		}
-		if needsLyric && (alt.Lyrics != "" || alt.Source == NetEase || alt.Source == QQ) {
+		if needsLyric && (alt.Lyrics != "" || alt.Source == NetEase || alt.Source == QQ) && canSupplement(original, alt, threshold, true) {
 			attempts++
 			other := c.Resolve(ctx, alt, OnlyLyrics)
 			v := other.Candidate
@@ -211,7 +215,7 @@ func (c *Client) Complete(ctx context.Context, d Resolved, list []Candidate, sco
 				needsLyric = false
 			}
 		}
-		if needsCover && (alt.ArtURL != "" || alt.Source == NetEase || alt.Source == QQ) {
+		if needsCover && (alt.ArtURL != "" || alt.Source == NetEase || alt.Source == QQ) && fallbackRecording(original, alt, threshold) {
 			attempts++
 			other := c.Resolve(ctx, alt, OnlyCover)
 			if len(other.Cover) > 0 {

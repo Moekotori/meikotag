@@ -26,7 +26,7 @@ func TestDSFScanClassification(t *testing.T) {
 	var ids []int64
 	for _, path := range []string{native, game} {
 		_, r, e := s.OpenForEdit(ctx, []string{path}, nil)
-		if e != nil || r == nil || r.ExternalTags() != (path == game) {
+		if e != nil || r == nil || r.ExternalTags() || r.SoundProgram() != (path == game) {
 			t.Fatal(path, e)
 		}
 		ids = append(ids, r.ID)

@@ -57,7 +57,7 @@ func TestAboutEchoVisibility(t *testing.T) {
 	if tt.HasText("ECHO 曲库") || !tt.HasText("打开音乐") {
 		t.Fatal(tt.Texts())
 	}
-	a.prefWrites.Wait()
+	a.prefs.writes.Wait()
 	again := New(db, nil)
 	defer again.close()
 	if !again.hideEcho.Peek() || again.updates.auto.Peek() || again.updates.autoInstall.Peek() {

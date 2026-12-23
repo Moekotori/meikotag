@@ -60,6 +60,13 @@ func readCompanions(ctx context.Context, files []string, forced, charset string,
 			}
 			continue
 		}
+		if doc.Alternative != nil {
+			if desk == nil || len(files) > 1 {
+				return nil, fmt.Errorf("%s 的编码不确定，请单独导入并选择编码", filepath.Base(path))
+			}
+			desk.ambiguous = &doc
+			desk.key = key
+		}
 		total += len(doc.Text)
 		if total > media.MaxText {
 			return nil, fmt.Errorf("歌词文件合计超过 4 MiB")
@@ -130,7 +137,7 @@ func (a *App) importCompanions(e *editor, paths []string) {
 				a.applyLyricTracks(e, tags)
 				e.lyricKey.Set(keys[0])
 				a.tab.Set("lyrics")
-				a.c.Toast(fmt.Sprintf("已载入 %d 条歌词轨，保存后内嵌", len(keys)))
+				a.c.Toast(fmt.Sprintf("已将 %d 条歌词轨加入草稿", len(keys)))
 			}
 			if len(replace) > 0 {
 				a.ask("替换已有歌词轨？", "将更新草稿中的"+strings.Join(replace, "、")+"，其他轨道保持原样。", "载入", apply)

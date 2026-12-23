@@ -112,7 +112,7 @@ func (a *App) simpleTools(e *editor) {
 	}
 	row("image", "封面", func() {
 		ui.Show(func() bool { return e.cover.Get() != nil && e.externalArt() }, func() {
-			ui.Text("文件夹中的图片，尚未嵌入").Style(caption, grow).Tooltip(e.external.Path)
+			ui.Text("文件夹中的图片，尚未导入").Style(caption, grow).Tooltip(e.external.Path)
 			action("", "用这张封面", ghost, func() { a.embedFolderCover(e) }).Style(s.TextColor(blue))
 		}, func() {
 			hint := "可直接拖入图片"

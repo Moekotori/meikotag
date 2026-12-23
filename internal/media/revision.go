@@ -72,7 +72,7 @@ func checkRevision(old Record) error {
 	if err != nil {
 		return err
 	}
-	if old.Revision == current.Revision && old.Stamp == current.Stamp {
+	if old.Revision == current.Revision && old.Stamp == current.Stamp && old.companion == current.companion && old.Format == current.Format {
 		return nil
 	}
 	for _, k := range slices.Sorted(maps.Keys(old.Tags)) {
@@ -98,6 +98,7 @@ func checkRevision(old Record) error {
 // picture in the container until a replacement is explicitly requested.
 func (r *Record) CompactArtwork() {
 	if len(r.Cover) > 0 {
+		r.artEdge = pictureEdge(r.Cover)
 		r.artDigest = sha256.Sum256(r.Cover)
 		r.Cover = nil
 	}

@@ -86,8 +86,8 @@ func TestLibrarySearchSelectionAndStep(t *testing.T) {
 	awaitRow(0)
 	// Stall the decoder without sleeping. A slow selection keeps the
 	// form's geometry briefly but cannot edit or save the previous song.
-	for range cap(a.loadSlots) {
-		a.loadSlots <- struct{}{}
+	for range cap(a.loader.slots) {
+		a.loader.slots <- struct{}{}
 	}
 	old := a.current.Peek()
 	box, ok := tt.Find("编辑曲名")
@@ -107,8 +107,8 @@ func TestLibrarySearchSelectionAndStep(t *testing.T) {
 	if !tt.HasText("正在读取歌曲…") {
 		t.Fatal("slow read should show loading feedback")
 	}
-	for range cap(a.loadSlots) {
-		<-a.loadSlots
+	for range cap(a.loader.slots) {
+		<-a.loader.slots
 	}
 	awaitRow(1)
 	tt.Key(ui.Alt, ui.KeyUp)

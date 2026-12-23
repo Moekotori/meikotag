@@ -132,7 +132,7 @@ func (a *App) draftHistory(redo bool) {
 func (a *App) refreshDrafts(changes changeset) {
 	if _, ok := changes[a.active.Peek()]; ok {
 		if e := a.current.Peek(); e != nil && e.record.ID == a.active.Peek() {
-			a.opening = &e.record
+			a.loader.cached = &e.record
 		}
 		a.load(a.active.Peek())
 	}

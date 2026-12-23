@@ -20,7 +20,7 @@ const coverChange = ""
 func coverDescription(raw []byte, embedded bool) string {
 	if len(raw) == 0 {
 		if embedded {
-			return "已有内嵌图片"
+			return "已有图片"
 		}
 		return "无封面"
 	}

@@ -70,7 +70,7 @@ func (a *App) rulesDialog(req *sheetRequest, panel ui.Element) {
 	}
 	close := func() { a.work.dialog.Set(nil) }
 	panel.Style(s.Width(866), s.MaxWidth(s.Percent(95)), s.Height(648), s.MaxHeight(s.Percent(92)), s.Padding(22), s.Radius(13), s.Gap(12), enter)
-	dialogTitle(ico, mode+"  ·  "+count(total)+" 首", close)
+	dialogTitle(ico, modeLabel(mode)+"  ·  "+count(total)+" 首", close)
 	a.recipeBar(mode, f.name, f.current, f.load)
 	ui.Box().Style(rule)
 	ui.ScrollView().Style(grow, s.Gap(9), s.Padding(0, 9, 4, 0)).Children(func() {
@@ -133,7 +133,7 @@ func (a *App) rulesDialog(req *sheetRequest, panel ui.Element) {
 				a.notice(err)
 				return
 			}
-			a.work.lastRules = v
+			a.work.lastRules.set(v)
 			a.savePrefsSoon()
 			close()
 			back := *req

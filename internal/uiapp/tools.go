@@ -40,6 +40,7 @@ func (a *App) quickTools(e *editor) {
 			tool := func(name string, fn func()) {
 				m.Item(name).OnClick(fn)
 			}
+			a.quickTagMenu(m, a.organizeDisabled())
 			tool("清理空格", func() { transform(func(v string) string { return strings.Join(strings.Fields(v), " ") }) })
 			tool("全角转半角", func() { transform(width.Narrow.String) })
 			tool("艺术家 → 专辑艺术家", func() {
@@ -87,7 +88,14 @@ func (a *App) fileInfo(e *editor) {
 				a.rawStreamControls(e)
 			}
 		}
+		if keys := r.EmbeddedFields(); keys != "" && !r.ExternalTags() {
+			field("文件内标签", embeddedLabel(keys))
+		}
 		field("文件格式", r.Format)
+		if v := r.ID3Version(); v != 0 && !e.lyricsOnly {
+			field("标签版本", fmt.Sprintf("ID3v2.%d", v))
+			action("file-text", "检查兼容性并转换到 ID3v2."+fmt.Sprint(7-v), button, func() { a.convertID3(e, 7-v) }).Disabled(func() bool { return a.dirty.Has(r.ID) || a.writing.Get() }).Tooltip("请先保存或撤销草稿。确认转换前会检查字段、日期、角色与图片。")
+		}
 		field("编码", r.Codec)
 		field("音频规格", quality(r.Summary))
 		if r.Kbps > 0 {
@@ -97,7 +105,11 @@ func (a *App) fileInfo(e *editor) {
 			field("声道", fmt.Sprintf("%d", r.Channels))
 		}
 		if r.Millis > 0 {
-			field("时长", timeCode(r.Millis))
+			duration := timeCode(r.Millis)
+			if r.Format == "AC4" && r.Size > 1<<20 {
+				duration = "约 " + duration
+			}
+			field("时长", duration)
 		}
 		field("文件大小", bytesLabel(r.Size))
 		field("修改时间", time.Unix(0, r.Modified).Format("2006-01-02  15:04:05"))
@@ -106,11 +118,7 @@ func (a *App) fileInfo(e *editor) {
 			ui.Text("上次保存的备份").Style(subhead)
 			ui.Text(e.receipt.Backup).Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.5))
 			action("history", "恢复上次保存前的文件", button, func() {
-				desc := "将恢复上一次保存前的完整音频文件。"
-				if r.ExternalTags() {
-					desc = "仅恢复独立标签的上一版，音频文件不会改变。"
-				}
-				a.ask("恢复备份？", desc, "恢复", func() { a.undo(r.ID, e.receipt) })
+				a.confirmRestore(r.ID, e.receipt)
 			}).Disabled(func() bool { return a.dirty.Has(r.ID) })
 		} else {
 			ui.Text("暂无可恢复的备份").Style(caption)

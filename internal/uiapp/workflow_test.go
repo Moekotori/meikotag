@@ -95,7 +95,7 @@ func TestEditSaveAndReopen(t *testing.T) {
 	if err := tt.Click("歌词"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Focus("内嵌歌词"); err != nil {
+	if err := tt.Focus("歌词文本"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("[00:01.250]潮汐")
@@ -199,7 +199,7 @@ func TestSingleFileAndDirectoryImport(t *testing.T) {
 	eventually(t, tt, func() bool {
 		return !app.loading.Peek() && !app.scanning.Peek() && app.current.Peek() != nil
 	})
-	if app.current.Peek().record.Path != selected || app.ids.Peek().Len() != 3 || app.opening != nil || app.querySeq != 1 {
+	if app.current.Peek().record.Path != selected || app.ids.Peek().Len() != 3 || app.loader.cached != nil || app.querySeq != 1 {
 		t.Fatal("initial query loaded an unrelated song or retained artwork")
 	}
 }

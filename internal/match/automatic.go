@@ -41,14 +41,33 @@ func (e Evidence) Conflict(lyricsOnly bool) string {
 	if e.Warning != "" {
 		return e.Warning
 	}
+	if !lyricsOnly && e.releaseIssue != "" {
+		return e.releaseIssue
+	}
+	if e.unverifiedRelease && !lyricsOnly {
+		return "无法核对已有发行或曲目标识，请手选"
+	}
 	if e.otherRelease && !lyricsOnly {
 		return "专辑不同"
 	}
 	return ""
 }
 
-func (e Evidence) accepts(minimum int, lyricsOnly bool) bool {
+// Accepts is the allocation-free check for candidate lists and fallbacks.
+func (e Evidence) Accepts(minimum int, lyricsOnly bool) bool {
 	return e.Total >= Threshold(minimum) && e.Conflict(lyricsOnly) == ""
+}
+
+// ReviewReason reports a recording or release conflict first. Lowering the
+// score threshold cannot resolve it.
+func (e Evidence) ReviewReason(minimum int, lyricsOnly bool) string {
+	if reason := e.Conflict(lyricsOnly); reason != "" {
+		return reason
+	}
+	if minimum = Threshold(minimum); e.Total < minimum {
+		return fmt.Sprintf("匹配度 %d%%，低于设定的 %d%%", e.Total, minimum)
+	}
+	return ""
 }
 
 // Identical pressings returned by multiple catalogs do not block automation.
@@ -58,11 +77,7 @@ func Automatic(list []Candidate, threshold int, lyricsOnly bool) (Candidate, str
 		return Candidate{}, "没有候选"
 	}
 	a := list[0]
-	minimum := Threshold(threshold)
-	if a.Score.Total < minimum {
-		return Candidate{}, fmt.Sprintf("匹配度 %d%%，低于设定的 %d%%", a.Score.Total, minimum)
-	}
-	if reason := a.Score.Conflict(lyricsOnly); reason != "" {
+	if reason := a.Score.ReviewReason(threshold, lyricsOnly); reason != "" {
 		return Candidate{}, reason
 	}
 	// A lead result without an ISRC must not hide two different ISRCs
@@ -86,6 +101,9 @@ func Automatic(list []Candidate, threshold int, lyricsOnly bool) (Candidate, str
 }
 
 func samePressing(a, b Candidate, lyricsOnly bool) bool {
+	if a.Edition().Conflict(b.Edition(), lyricsOnly) != "" || !lyricsOnly && b.Score.releaseIssue != "" {
+		return false
+	}
 	if a.Score.Version != b.Score.Version {
 		return false
 	}

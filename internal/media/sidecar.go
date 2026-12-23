@@ -65,6 +65,9 @@ func (r *Record) readSidecar(path string, full bool) error {
 	if err := (Patch{Tags: doc.Tags}).Validate(); err != nil {
 		return err
 	}
+	r.companion = true
+	r.Cover = nil
+	r.HasLyrics = false
 	r.Tags = doc.Tags
 	r.HasCover = artSize > 0
 	if full && artSize > 0 {
@@ -104,6 +107,7 @@ func writeSideTemp(dir string, parts ...[]byte) (string, error) {
 
 func sideVersion(path, side string) (Record, error) {
 	var r Record
+	r.fullRead = true
 	r.Path = path
 	if !MayHaveCompanion(path) {
 		return r, errLayout
@@ -150,7 +154,7 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if e != nil {
 		return fail(e)
 	}
-	if prev.Revision != old.Revision || prev.Stamp != old.Stamp || old.discID == "" || old.Format != prev.Format {
+	if prev.Revision != old.Revision || prev.Stamp != old.Stamp || prev.companion != old.companion || old.discID == "" || old.Format != prev.Format {
 		return fail(ErrChanged)
 	}
 	tags := prev.Tags.Copy()
@@ -209,7 +213,7 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 		if err != nil {
 			return err
 		}
-		if current.Stamp != old.Stamp || current.Revision != old.Revision {
+		if current.Stamp != old.Stamp || current.Revision != old.Revision || current.companion != old.companion || current.Format != old.Format {
 			return ErrChanged
 		}
 		return ctx.Err()
@@ -274,7 +278,7 @@ func restoreSidecar(rec Receipt, guard func() error) (Record, error) {
 	if e != nil {
 		return Record{}, e
 	}
-	if curr.Stamp != rec.After || curr.Revision != rec.AfterRevision || rec.BeforeRevision == "" {
+	if !curr.companion || curr.Stamp != rec.After || curr.Revision != rec.AfterRevision || rec.BeforeRevision == "" {
 		return Record{}, ErrChanged
 	}
 	info, e := os.Lstat(rec.Backup)

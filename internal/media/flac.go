@@ -68,7 +68,7 @@ func editCommentBlock(b []byte, p Patch) ([]byte, error) {
 		}
 		k, _, ok := bytes.Cut(b[pos+4:end], []byte{'='})
 		key := strings.ToUpper(string(k))
-		_, edited := p.Tags[key]
+		_, edited := p.Tags[totalName(key)]
 		if p.ChangeCover && (key == "METADATA_BLOCK_PICTURE" || key == "COVERART" || key == "COVERARTMIME") {
 			// These may contain multiple images. A replacement of one embedded
 			// picture must not also erase the others.

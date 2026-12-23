@@ -26,6 +26,9 @@ func (a *App) bindKeys(groups []keyGroup) {
 	for _, group := range groups {
 		for _, k := range group.keys {
 			ui.Shortcut(k.mods, k.key, func() {
+				if a.quickKeyDisabled(k) {
+					return
+				}
 				// Holding a key may move the cursor, but must not retrigger a
 				// dialog, toggle, save, or stamp on the following line.
 				if a.c.ShortcutRepeated() {
@@ -65,7 +68,7 @@ func (a *App) workspaceKeys(d *lyricDesk) []keyGroup {
 }
 
 func (a *App) libraryKeys() []keyGroup {
-	return []keyGroup{
+	groups := []keyGroup{
 		{"曲库", []hotkey{
 			{"添加音乐", ui.Cmd, ui.KeyO, func() { a.pick(false) }},
 			{"添加文件夹", ui.Cmd | ui.Shift, ui.KeyO, func() { a.pick(true) }},
@@ -83,8 +86,8 @@ func (a *App) libraryKeys() []keyGroup {
 			{"下一首", ui.Alt, ui.KeyDown, func() { a.stepTrack(1) }},
 			{"全选或取消全选", ui.Cmd, ui.KeyA, a.toggleAll},
 			{"退出多选或清空筛选", 0, ui.KeyEscape, a.escapeLibrary},
-			{filtersMode, ui.Cmd | ui.Shift, ui.KeyF, func() { a.openSheet(filtersMode) }},
-			{columnsMode, ui.Cmd | ui.Shift, ui.KeyC, func() { a.openSheet(columnsMode) }},
+			{modeLabel(filtersMode), ui.Cmd | ui.Shift, ui.KeyF, func() { a.openSheet(filtersMode) }},
+			{modeLabel(columnsMode), ui.Cmd | ui.Shift, ui.KeyC, func() { a.openSheet(columnsMode) }},
 			{"在文件夹中显示", ui.Cmd | ui.Shift, ui.KeyE, a.reveal},
 		}},
 		{"编辑与保存", []hotkey{
@@ -98,24 +101,41 @@ func (a *App) libraryKeys() []keyGroup {
 			{"详细编辑歌词", ui.Cmd, ui.KeyL, a.editLyrics},
 			{"重新读取文件", 0, ui.KeyF5, a.reload},
 		}},
-		{"批量与整理", append([]hotkey{
+		{quickMode, append(a.quickKeys(), hotkey{"设置快捷标签", ui.Cmd | ui.Alt, ui.KeyT, func() { a.organize(quickMode) }})},
+		{"批量与整理", []hotkey{
 			{"批量编辑", ui.Cmd, ui.KeyB, func() { a.batchShortcut(false) }},
 			{"批量补全", ui.Cmd | ui.Shift, ui.KeyB, func() { a.batchShortcut(true) }},
-			{actionsMode, ui.Cmd, ui.KeyH, func() { a.openSheet(actionsMode) }},
-			{artworkMode, ui.Cmd | ui.Shift, ui.KeyP, func() { a.openSheet(artworkMode) }},
-		}, a.organizeKeys()...)},
+			{modeLabel(actionsMode), ui.Cmd, ui.KeyH, func() { a.openSheet(actionsMode) }},
+			{modeLabel(artworkMode), ui.Cmd | ui.Shift, ui.KeyP, func() { a.openSheet(artworkMode) }},
+		}},
 	}
+	return append(groups, a.organizeKeyGroups()...)
 }
 
-func (a *App) organizeKeys() []hotkey {
-	return []hotkey{
-		{pasteMode, ui.Cmd, ui.KeyI, func() { a.organize(pasteMode) }},
-		{albumMode, ui.Cmd | ui.Shift, ui.KeyM, func() { a.organize(albumMode) }},
-		{folderMode, ui.Cmd | ui.Shift, ui.KeyG, func() { a.organize(folderMode) }},
-		{numberMode, ui.Cmd, ui.KeyN, func() { a.organize(numberMode) }},
-		{extractMode, ui.Cmd | ui.Shift, ui.KeyI, func() { a.organize(extractMode) }},
-		{renameMode, ui.Cmd, ui.KeyR, func() { a.organize(renameMode) }},
-		{exportMode, ui.Cmd, ui.KeyE, func() { a.organize(exportMode) }},
+func (a *App) organizeKeyGroups() []keyGroup {
+	return []keyGroup{
+		{"表格与拆分", []hotkey{
+			{pasteMode, ui.Cmd, ui.KeyI, func() { a.organize(pasteMode) }},
+			{cellsMode, ui.Cmd | ui.Shift, ui.KeyV, func() { a.pasteCells(cellTarget{}) }},
+			{"复制所选标签列", ui.Cmd | ui.Alt, ui.KeyC, a.copyCells},
+			{splitMode, ui.Cmd | ui.Alt, ui.KeyS, func() { a.organize(splitMode) }},
+		}},
+		{"专辑、指纹与响度", []hotkey{
+			{fingerprintMode, ui.Cmd | ui.Alt, ui.KeyM, func() { a.organize(fingerprintMode) }},
+			{albumMode, ui.Cmd | ui.Shift, ui.KeyM, func() { a.organize(albumMode) }},
+			{folderMode, ui.Cmd | ui.Shift, ui.KeyG, func() { a.organize(folderMode) }},
+			{gainMode, ui.Cmd | ui.Alt, ui.KeyG, func() { a.organize(gainMode) }},
+		}},
+		{"编号与命名", []hotkey{
+			{numberMode, ui.Cmd, ui.KeyN, func() { a.organize(numberMode) }},
+			{extractMode, ui.Cmd | ui.Shift, ui.KeyI, func() { a.organize(extractMode) }},
+			{renameMode, ui.Cmd, ui.KeyR, func() { a.organize(renameMode) }},
+		}},
+		{"归档与导出", []hotkey{
+			{archiveMode, ui.Cmd | ui.Alt, ui.KeyR, func() { a.organize(archiveMode) }},
+			{exportMode, ui.Cmd, ui.KeyE, func() { a.organize(exportMode) }},
+			{"导出 M3U8 歌单", ui.Cmd | ui.Alt, ui.KeyE, a.exportPlaylist},
+		}},
 	}
 }
 

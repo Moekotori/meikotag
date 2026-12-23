@@ -71,3 +71,41 @@ func TestExportLinkedLyrics(t *testing.T) {
 		t.Fatal(e, v)
 	}
 }
+
+func TestDistinctSidecarMatches(t *testing.T) {
+	// IT is both an audio extension and a language code.
+	for _, ext := range []string{"lrc", "ttml.gz", "srt.bz2", "lrc.zip"} {
+		name := "song.it." + ext
+		got := sidecarMatches("song.it", map[string]string{"it." + ext: name})
+		if !slices.Equal(got, []string{name}) {
+			t.Errorf("duplicated %s: %v", name, got)
+		}
+	}
+	main := "song.lrc"
+	echo := "song.echo-lyrics.json.gz"
+	if got := PreviewWordFile(main, []string{main, echo}); got != echo {
+		t.Error("lost compressed timing", got)
+	}
+	for _, suffix := range []string{".gz", ""} {
+		if got := PreviewWordFile(main, []string{main, "song.echo-lyrics.json", "song.wav.echo-lyrics.json" + suffix}); got != "" {
+			t.Error("ambiguous timing", got)
+		}
+	}
+}
+
+func TestSidecarPriority(t *testing.T) {
+	want := []string{"song.lrc", "song.ttml", "song.txt", "song.wav.lrc", "song.wav.en.lrc", "song.lrc.gz", "song.trans.srt"}
+	found := map[string]string{"json": "song.json", "lyrics.zip.zip": "song.lyrics.zip.zip", "mid.gz": "song.mid.gz", "config.yml": "song.config.yml"}
+	for _, n := range want {
+		found[n[len("song."):]] = n
+	}
+	if got := sidecarMatches("song.WAV", found); !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+	for _, n := range want {
+		bases := SidecarBases(n)
+		if !slices.Contains(bases, "song") && !slices.Contains(bases, "song.wav") {
+			t.Error("not recognized on rename", n, bases)
+		}
+	}
+}

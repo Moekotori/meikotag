@@ -90,7 +90,7 @@ func TestGameMusicTags(t *testing.T) {
 				t.Fatal(e, s)
 			}
 			r, e := Read(path)
-			if e != nil || !r.ExternalTags() || r.Title != s.Title || r.CanManagePictures() {
+			if e != nil || r.ExternalTags() || r.Title != s.Title || r.CanManagePictures() {
 				t.Fatal(e, r.Summary)
 			}
 			switch ext {
@@ -111,10 +111,11 @@ func TestGameMusicTags(t *testing.T) {
 					t.Fatal(r.Tags)
 				}
 			}
+			checkEmbeddedFixture(t, r, data)
 			art := cover(t)
 			p := Patch{Tags: Tags{"TITLE": {"風"}, "LYRICS": {"[00:01]歌"}}, ChangeCover: true, Cover: art}
 			next, rec, e := Save(t.Context(), r, p, true)
-			if e != nil || next.Title != "風" || !next.HasCover {
+			if e != nil || next.Title != "風" || !next.HasCover || !next.ExternalTags() {
 				t.Fatal(e, next.Summary)
 			}
 			if _, _, e = Save(t.Context(), r, p, true); !errors.Is(e, ErrChanged) {
@@ -226,7 +227,9 @@ func TestAUSeekAndProtection(t *testing.T) {
 	if n, e := d.Read(buf); n != 3 || e != nil || buf[0] != .5 || buf[1] != -1 || buf[2] != .5 {
 		t.Fatal(n, e, buf)
 	}
-	changed, _, e := Save(t.Context(), r, Patch{Tags: Tags{"TITLE": {"Ocean"}}}, true)
+	// Multiple artists cannot fit a single AU annotation. Keep checking
+	// the independent label's binding when the underlying audio changes.
+	changed, _, e := Save(t.Context(), r, Patch{Tags: Tags{"TITLE": {"Ocean"}, "ARTIST": {"A", "B"}}}, true)
 	if e != nil {
 		t.Fatal(e)
 	}

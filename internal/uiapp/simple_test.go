@@ -110,7 +110,7 @@ func TestSimpleAddLyrics(t *testing.T) {
 	})
 	eventually(t, tt, func() bool { return tt.HasText("缺少歌词原文") })
 	clickControl(t, tt, "添加歌词")
-	if err := tt.Focus("内嵌歌词"); err != nil {
+	if err := tt.Focus("歌词文本"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("原文")

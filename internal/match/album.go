@@ -14,6 +14,11 @@ import (
 )
 
 type Album struct {
+	// Direct ID lookups already contain the complete track list. Keep that
+	// immutable response only with its search result, never in a shared cache.
+	brainz                                           *mbRelease
+	discogs                                          *discogsRelease
+	Label, Catalog, Barcode, Medium, Note            string
 	Source, ID, Title, Artist, Country, Date, ArtURL string
 	Count                                            int
 }
@@ -31,7 +36,11 @@ func (c *Client) Albums(ctx context.Context, source, term, country string) ([]Al
 		return nil, errors.New("请输入有效的专辑名或艺术家")
 	}
 	var out []Album
-	switch source {
+	q, e := parseLookup(source, term)
+	if e != nil {
+		return nil, e
+	}
+	switch q.source {
 	case ITunes:
 		var data struct{ Results []appleRecord }
 		path := queryURL("https://itunes.apple.com/search", map[string]string{"term": term, "entity": "album", "media": "music", "limit": "35", "country": country})
@@ -45,29 +54,19 @@ func (c *Client) Albums(ctx context.Context, source, term, country string) ([]Al
 			out = append(out, Album{Source: source, ID: strconv.FormatInt(v.CollectionID, 10), Title: v.CollectionName, Artist: v.ArtistName, Country: country, Date: strings.Split(v.ReleaseDate, "T")[0], ArtURL: v.ArtworkURL100, Count: v.TrackCount})
 		}
 	case MusicBrainz:
-		var data struct {
-			Releases []struct {
-				ID, Title, Country, Date string
-				Credit                   []credit `json:"artist-credit"`
-				Count                    int      `json:"track-count"`
-			}
-		}
-		path := queryURL("https://musicbrainz.org/ws/2/release/", map[string]string{"query": strconv.Quote(term), "fmt": "json", "limit": "35"})
-		if err := c.json(ctx, path, &data); err != nil {
-			return nil, err
-		}
-		for _, v := range data.Releases {
-			if !releaseID.MatchString(v.ID) || v.Title == "" {
-				continue
-			}
-			out = append(out, Album{Source: source, ID: v.ID, Title: v.Title, Artist: credited(v.Credit), Country: v.Country, Date: v.Date, Count: v.Count, ArtURL: "https://coverartarchive.org/release/" + v.ID + "/front-1200"})
-		}
+		return c.brainzAlbums(context.WithValue(ctx, albumRequest{}, true), q)
+	case Discogs:
+		return c.discogsAlbums(ctx, q)
 	default:
 		return nil, errors.New("未知专辑来源")
 	}
 	return out, nil
 }
+
+type albumRequest struct{}
+
 func (c *Client) AlbumCover(ctx context.Context, a Album) ([]byte, error) {
+	ctx = context.WithValue(ctx, albumRequest{}, true)
 	if a.ArtURL == "" {
 		return nil, errors.New("此版本没有封面")
 	}
@@ -127,47 +126,15 @@ func (c *Client) AlbumTracks(ctx context.Context, a Album) ([]Candidate, error) 
 			}
 			add(item, v.TrackNumber, v.DiscNumber, total, v.DiscCount)
 		}
-	case MusicBrainz:
-		if !releaseID.MatchString(a.ID) {
-			return nil, errors.New("无效的发行编号")
+	case MusicBrainz, Discogs:
+		var err error
+		if a.Source == MusicBrainz {
+			tracks, err = c.releaseTracks(context.WithValue(ctx, albumRequest{}, true), a)
+		} else {
+			tracks, err = c.discogsTracks(ctx, a)
 		}
-		var data struct {
-			Media []struct {
-				Position int
-				Tracks   []struct {
-					Title     string
-					Length    int64
-					Position  int
-					Credit    []credit `json:"artist-credit"`
-					Recording struct {
-						ID, Title string
-						Length    int64
-						Credit    []credit `json:"artist-credit"`
-					}
-				}
-			}
-		}
-		path := queryURL("https://musicbrainz.org/ws/2/release/"+a.ID, map[string]string{"inc": "recordings artist-credits", "fmt": "json"})
-		if err := c.json(ctx, path, &data); err != nil {
+		if err != nil {
 			return nil, err
-		}
-		for _, disc := range data.Media {
-			for _, v := range disc.Tracks {
-				if v.Title == "" {
-					v.Title = v.Recording.Title
-				}
-				if v.Title == "" {
-					continue
-				}
-				if len(v.Credit) == 0 {
-					v.Credit = v.Recording.Credit
-				}
-				item := newCandidate(MusicBrainz, v.Recording.ID, v.Title, credited(v.Credit), a.Title, cmp.Or(v.Length, v.Recording.Length))
-				set(item.Tags, "MUSICBRAINZ_ALBUMID", a.ID)
-				set(item.Tags, "MUSICBRAINZ_TRACKID", v.Recording.ID)
-				set(item.Tags, "RELEASECOUNTRY", a.Country)
-				add(item, v.Position, disc.Position, len(disc.Tracks), len(data.Media))
-			}
 		}
 	default:
 		return nil, errors.New("未知专辑来源")

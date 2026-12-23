@@ -28,24 +28,26 @@ func inputExtensions() []string {
 	return all
 }
 
-func stripCompression(path string) (string, string) {
-	ext := strings.ToLower(filepath.Ext(path))
+// Split one optional archive suffix. The extension belongs to the inner
+// name so callers can distinguish "song.lrc.gz" from an unrelated archive.
+func inputName(path string) (name, ext, compression string) {
+	ext = extension(path)
 	switch ext {
-	case ".gz", ".bz2", ".zip":
-		return path[:len(path)-len(ext)], ext[1:]
+	case "gz", "bz2", "zip":
+		name = path[:len(path)-len(ext)-1]
+		return name, extension(name), ext
 	}
-	return path, ""
+	return path, ext, ""
 }
 
 // A generic archive is not a lyric. Require the actual inner extension
 // before the compression suffix, including when matching sidecar lanes.
 func inputType(path string) (string, string, bool) {
-	name, kind := stripCompression(path)
-	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+	name, ext, kind := inputName(path)
 	if kind == "" && ext == "miz" {
 		return strings.TrimSuffix(name, filepath.Ext(name)) + ".mid", "miz", true
 	}
-	return name, kind, slices.Contains(textExtensions, ext) || slices.Contains(midiExtensions, ext)
+	return name, kind, textExtension[ext] || slices.Contains(midiExtensions, ext)
 }
 
 func unpackLyrics(raw []byte, kind, name string) ([]byte, error) {

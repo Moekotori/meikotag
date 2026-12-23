@@ -26,6 +26,7 @@ func (a *App) onlineOptions() match.Options {
 
 // Keep only selected values, never a full copy of every candidate cover.
 type fieldPick struct {
+	ids                match.EditionIDs
 	key, source, title string
 	value              []string
 	cover              []byte
@@ -48,7 +49,7 @@ func (p *matchPanel) chooseField(d *match.Resolved, patch media.Patch, k string,
 		p.clearPicks()
 	}
 	if on {
-		item := fieldPick{key: candidateKey(d.Candidate), source: d.Candidate.Source, title: d.Candidate.Title}
+		item := fieldPick{ids: d.Candidate.Edition(), key: candidateKey(d.Candidate), source: d.Candidate.Source, title: d.Candidate.Title}
 		if k == coverChange && d.CoverFrom != "" {
 			item.source = d.CoverFrom
 		}
@@ -69,6 +70,23 @@ func (p *matchPanel) chooseField(d *match.Resolved, patch media.Patch, k string,
 	}
 	p.chosen.Set(k, on)
 	p.pickRev.Update(inc)
+}
+func (p *matchPanel) pickConflict() string {
+	local := match.EditionOf(p.track().Tags)
+	// Lyrics can come from another release of the same recording.
+	seen := make(map[string]match.EditionIDs)
+	for k, v := range p.picks {
+		if issue := local.Conflict(v.ids, media.IsLyrics(k)); issue != "" {
+			return issue
+		}
+		for other, id := range seen {
+			if issue := id.Conflict(v.ids, media.IsLyrics(other) || media.IsLyrics(k)); issue != "" {
+				return issue
+			}
+		}
+		seen[k] = v.ids
+	}
+	return ""
 }
 func (p *matchPanel) combined() media.Patch {
 	out := media.Patch{Tags: media.Tags{}}
@@ -128,7 +146,7 @@ func (a *App) searchTools(p *matchPanel, submit func()) {
 				a.savePrefs()
 				p.manual = true
 				p.automatic = false
-				p.reason.Set("来源设置已保存，重新匹配后生效")
+				p.reason.Set("重新匹配后使用新来源设置")
 			})
 		}
 		pref("QQ 音乐", "同时查询歌曲、歌词和封面", a.qq)
@@ -191,7 +209,11 @@ func (a *App) groupedResults(p *matchPanel, r *match.Result) {
 				ui.Column().Style(grow, s.Gap(5)).Children(func() {
 					ui.Text(c.Title).Style(subhead, s.When(active, s.TextColor(blue)), wash)
 					ui.Text(c.Artist + "  ·  " + first(c.Album, "未知专辑")).Style(caption)
-					ui.Text(c.Source+"    "+timeCode(c.Millis)).Style(caption, s.FontSize(11))
+					detail := strings.TrimSpace(c.Source + "    " + timeCode(c.Millis) + "    " + c.Tags.First("RELEASECOUNTRY") + " " + c.Tags.First("DATE"))
+					if num := c.Tags.First("TRACKNUMBER"); num != "" {
+						detail += "  ·  " + first(c.Tags.First("DISCNUMBER"), "1") + "-" + num
+					}
+					ui.Text(detail).Style(caption, s.FontSize(11), s.SingleLine(true)).Tooltip(strings.TrimSpace(detail + "  " + c.Tags.First("MUSICBRAINZ_ALBUMID") + "  " + c.Tags.First("MUSICBRAINZ_RELEASETRACKID")))
 				})
 				if t := names[key]; t != "" {
 					action("", t, ghost, func() { p.expanded.Toggle(key) }).Style(smallStyle, s.Padding(0, 6), s.TextColor(blue)).Tooltip("切换相同录音的其他来源")

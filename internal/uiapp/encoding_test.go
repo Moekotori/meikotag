@@ -3,6 +3,7 @@ package uiapp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,5 +40,23 @@ func TestLegacyLyricMenus(t *testing.T) {
 		if !tt.HasText(name) {
 			t.Fatal("missing", name)
 		}
+	}
+}
+
+func TestAmbiguousLyricSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "choices.lrc")
+	if err := os.WriteFile(path, []byte("[ar:"+strings.Repeat("Header ", 20)+"]\n[00:01.00]\xb8\xa1\xbf\xe4"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := companionTracks(t.Context(), []string{path}); err == nil {
+		t.Fatal("accepted ambiguous file without review")
+	}
+	a, tt := newTestView(t, path)
+	eventually(t, tt, func() bool { return a.prompt.Peek() != nil && tt.HasText("腹蹂") && tt.HasText("浮夸") })
+	clickControl(t, tt, "Big5")
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil })
+	d := a.studio.Peek()
+	if d.file.encoding != "Big5" || d.selected().Text != "腹蹂" {
+		t.Fatal(d.file.encoding, d.selected())
 	}
 }

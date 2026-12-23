@@ -56,18 +56,12 @@ func (a *App) defaultBlock(p *matchPanel, c match.Candidate) string {
 		return "检索条件已修改"
 	}
 	lyricsOnly := p.scope.Peek() == match.OnlyLyrics
-	if reason := c.Score.Conflict(lyricsOnly); reason != "" {
+	minimum := a.threshold.Peek()
+	if reason := c.Score.ReviewReason(minimum, lyricsOnly); reason != "" || p.manual {
 		return reason
 	}
-	minimum := match.Threshold(a.threshold.Peek())
-	if c.Score.Total < minimum {
-		return fmt.Sprintf("匹配度 %d%%，低于设定的 %d%%", c.Score.Total, minimum)
-	}
-	if !p.manual {
-		_, reason := match.Automatic(result.List, minimum, lyricsOnly)
-		return reason
-	}
-	return ""
+	_, reason := match.Automatic(result.List, minimum, lyricsOnly)
+	return reason
 }
 
 // Changing a threshold must not repeat a network query, discard manual
@@ -98,6 +92,6 @@ func (a *App) recheckAutomatic(p *matchPanel) {
 
 func (a *App) confidence(score match.Evidence, scope string) s.Attr {
 	return s.Of(s.TextColor(amber), s.When(func() bool {
-		return score.Total >= a.threshold.Get() && score.Conflict(scope == match.OnlyLyrics) == ""
+		return score.Accepts(a.threshold.Get(), scope == match.OnlyLyrics)
 	}, s.TextColor(green)))
 }

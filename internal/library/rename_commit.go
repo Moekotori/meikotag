@@ -89,8 +89,11 @@ func prepareList(src *listSnapshot, raw []byte) (out stagedList, err error) {
 	if _, err = f.Write(raw); err != nil {
 		return out, err
 	}
-	if err = f.Chmod(src.info.Mode().Perm()); err != nil {
-		return out, err
+	// Brand new exports keep CreateTemp's private permissions.
+	if src.info != nil {
+		if err = f.Chmod(src.info.Mode().Perm()); err != nil {
+			return out, err
+		}
 	}
 	if err = f.Sync(); err != nil {
 		return out, err

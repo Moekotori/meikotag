@@ -17,12 +17,15 @@ import (
 
 var fields = map[string]string{
 	"MUSICBRAINZ_RELEASETRACKID": "MusicBrainz 发行曲目 ID",
-	"ORIGINALTITLE":              "原曲", "MIXER": "混音",
+	"TAGS":                       "个人标签", "REPLAYGAIN_TRACK_GAIN": "单曲增益", "REPLAYGAIN_ALBUM_GAIN": "整专增益", "REPLAYGAIN_TRACK_PEAK": "单曲峰值", "REPLAYGAIN_ALBUM_PEAK": "整专峰值", "R128_TRACK_GAIN": "单曲 R128 增益", "R128_ALBUM_GAIN": "整专 R128 增益",
+	"FEATURING": "合作艺人", "VERSION": "版本", "WORK": "作品", "MOVEMENT": "乐章", "MOVEMENTNUMBER": "乐章号", "MOVEMENTTOTAL": "总乐章数", "SHOWMOVEMENT": "显示乐章", "MUSICBRAINZ_WORKID": "作品 ID", "DISCOGS_RELEASE_ID": "Discogs 发行 ID", "DISCOGS_POSITION": "原始曲序", "DISCOGS_SUBTRACKS": "原始分段", "MEDIA": "介质", "DISCSUBTITLE": "碟片副标题", "PRODUCER": "制作人", "ENGINEER": "录音师", "ACOUSTID_ID": "AcoustID 标识",
+	"ORIGINALTITLE": "原曲", "MIXER": "混音",
 	"BWF_DESCRIPTION": "广播描述", "BWF_ORIGINATOR": "制作机构", "BWF_DATE": "录音日期",
 	"TITLE": "曲名", "ARTIST": "艺术家", "ALBUM": "专辑", "ALBUMARTIST": "专辑艺术家", "TRACKNUMBER": "音轨号", "DISCNUMBER": "碟号", "DATE": "发行日期", "GENRE": "流派", "COMPOSER": "作曲", "BPM": "BPM", "COMMENT": "备注", "LYRICIST": "作词", "LABEL": "发行厂牌", "ISRC": "ISRC", "COPYRIGHT": "版权", "RELEASEDATE": "发布日", "TITLESORT": "曲名排序", "ARTISTSORT": "艺术家排序", "ALBUMSORT": "专辑排序", "ALBUMARTISTSORT": "专辑艺术家排序", "LYRICS": "歌词", "LANGUAGE": "语言", "CONDUCTOR": "指挥", "ARRANGER": "编曲", "MOOD": "情绪", "INITIALKEY": "调性", "GROUPING": "分组", "CATALOGNUMBER": "目录编号", "BARCODE": "条形码", "TRACKTOTAL": "总音轨数", "DISCTOTAL": "总碟数", "ENCODEDBY": "编码者", "SUBTITLE": "副标题", "ENCODING": "编码工具", "RELEASECOUNTRY": "发行地", "MUSICBRAINZ_TRACKID": "MusicBrainz 录音 ID", "MUSICBRAINZ_ALBUMID": "MusicBrainz 专辑 ID", "MUSICBRAINZ_ARTISTID": "艺人 ID", "MUSICBRAINZ_ALBUMARTISTID": "专辑艺人 ID", "MUSICBRAINZ_RELEASEGROUPID": "发行组 ID", "COMPILATION": "合辑", "PERFORMER": "演奏者",
 }
 var mainFields = strings.Fields("TITLE ARTIST ALBUM ALBUMARTIST DATE GENRE TRACKNUMBER DISCNUMBER COMPOSER LYRICIST COMMENT")
-var extraFields = strings.Fields("BPM INITIALKEY TRACKTOTAL DISCTOTAL ISRC LABEL LANGUAGE MOOD ARRANGER CONDUCTOR COPYRIGHT CATALOGNUMBER GROUPING BARCODE TITLESORT ARTISTSORT ALBUMSORT ALBUMARTISTSORT")
+var classicalFields = strings.Fields("WORK MOVEMENT MOVEMENTNUMBER MOVEMENTTOTAL SHOWMOVEMENT MUSICBRAINZ_WORKID CONDUCTOR PERFORMER ARRANGER PRODUCER ENGINEER FEATURING VERSION MEDIA DISCSUBTITLE DISCOGS_RELEASE_ID DISCOGS_POSITION DISCOGS_SUBTRACKS")
+var extraFields = strings.Fields("BPM INITIALKEY TRACKTOTAL DISCTOTAL ISRC LABEL LANGUAGE MOOD TAGS ARRANGER CONDUCTOR COPYRIGHT CATALOGNUMBER GROUPING BARCODE TITLESORT ARTISTSORT ALBUMSORT ALBUMARTISTSORT")
 
 func fieldName(k string) string {
 	if name := fields[k]; name != "" {
@@ -34,7 +37,7 @@ func fieldName(k string) string {
 	return k
 }
 func many(k string) bool {
-	return k == "ARTIST" || k == "ALBUMARTIST" || k == "GENRE" || k == "MUSICBRAINZ_ARTISTID" || k == "MUSICBRAINZ_ALBUMARTISTID" || fields[k] == "" && !media.IsLyrics(k)
+	return k == "MOOD" || k == "TAGS" || k == "PERFORMER" || k == "ARRANGER" || k == "COMPOSER" || k == "CONDUCTOR" || k == "WORK" || k == "PRODUCER" || k == "ENGINEER" || k == "FEATURING" || k == "MUSICBRAINZ_WORKID" || k == "ARTIST" || k == "ALBUMARTIST" || k == "GENRE" || k == "MUSICBRAINZ_ARTISTID" || k == "MUSICBRAINZ_ALBUMARTISTID" || fields[k] == "" && !media.IsLyrics(k)
 }
 func fieldText(k string, vs []string) string {
 	if many(k) || len(vs) > 1 {
@@ -165,7 +168,13 @@ func (a *App) canWrite() bool {
 }
 func (a *App) save() {
 	e := a.current.Peek()
-	if e == nil || e.patch.Empty() || !a.canWrite() {
+	if e == nil || e.patch.Empty() {
+		return
+	}
+	a.savePrepared(e, e.patch, false)
+}
+func (a *App) savePrepared(e *editor, p media.Patch, forceBackup bool) {
+	if a.current.Peek() != e || !a.canWrite() || p.Empty() {
 		return
 	}
 	if e.stale {
@@ -177,9 +186,8 @@ func (a *App) save() {
 	a.writing.Set(true)
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.jobCancel = cancel
-	p := e.patch
 	p.Tags = p.Tags.Copy()
-	backup := a.backup.Peek()
+	backup := forceBackup || a.backup.Peek()
 	plain := a.filter.Peek() == "all" && a.search.Peek() == "" && !a.querying.Peek()
 	seq := a.querySeq
 	cover := e.cover.Peek()
@@ -215,7 +223,7 @@ func (a *App) save() {
 			a.status.Set("")
 			if err != nil {
 				if errors.Is(err, media.ErrChanged) && a.current.Peek() == e {
-					a.compareAfterLoad = id
+					a.loader.compareID = id
 					a.load(id)
 				} else {
 					a.notice(err)
@@ -233,7 +241,7 @@ func (a *App) save() {
 				// load checks both the index and the live file stamp before
 				// reusing the record that Save just read for verification.
 				if ix == nil {
-					a.opening = &after
+					a.loader.cached = &after
 				}
 				a.load(id)
 			}
@@ -241,7 +249,7 @@ func (a *App) save() {
 				a.refresh(0, false)
 			}
 			if ix != nil {
-				a.notice(fmt.Errorf("音频已保存，索引更新失败 · %w", ix))
+				a.notice(fmt.Errorf("标签已保存，索引更新失败 · %w", ix))
 				return
 			}
 			if a.mode.Peek() == simpleMode {
@@ -261,6 +269,14 @@ func (a *App) save() {
 		})
 	}()
 }
+func (a *App) confirmRestore(id int64, receipt media.Receipt) {
+	desc := "将恢复上一次保存前的完整音频文件。"
+	if receipt.SidecarBackup() {
+		desc = "只恢复独立标签，音频文件不会改变。上次保存前没有独立标签时，会移除新建的 .meikotag 文件。"
+	}
+	a.ask("恢复备份？", desc, "恢复", func() { a.undo(id, receipt) })
+}
+
 func (a *App) undo(id int64, receipt media.Receipt) {
 	if !a.canWrite() {
 		return
@@ -292,11 +308,15 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 			a.forgetHistory([]int64{id})
 			if a.active.Peek() == id {
 				r.ID = id
-				a.opening = &r
+				a.loader.cached = &r
 				a.load(id)
 			}
 			a.refresh(0, false)
-			a.c.Toast("已恢复上一次保存前的文件")
+			if receipt.SidecarBackup() {
+				a.c.Toast("已恢复保存前的独立标签状态")
+			} else {
+				a.c.Toast("已恢复上一次保存前的音频文件")
+			}
 		})
 	}()
 }
@@ -314,7 +334,7 @@ func (a *App) relink() {
 	go func() {
 		old, err := a.db.Track(id)
 		if err == nil && hasDraft && pending.onDisk {
-			pending, err = a.readDraft(a.ctx, id)
+			pending, err = readDraft(a.ctx, a.db, id)
 		}
 		if err != nil {
 			a.c.Post(func() { a.notice(err) })

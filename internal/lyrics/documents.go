@@ -24,13 +24,13 @@ func (c documentCue) render() (echoLyric, bool) {
 			l.Time = w.Start
 		}
 		l.Words = append(l.Words, echoWord{Time: w.Start, End: w.End, Text: w.Text})
-		l.Text += w.Text
 	}
 	if l.End == nil && len(l.Words) > 0 {
 		l.End = l.Words[len(l.Words)-1].End
 	}
-	if c.Text != "" {
-		l.Text = c.Text
+	l.Text = c.Text
+	if l.Text == "" {
+		l.Text = l.wordText()
 	}
 	return l, l.Time != nil && l.Text != ""
 }
@@ -88,8 +88,9 @@ func jsonLines(kind, text string) []echoLyric {
 			start := event.TStartMs
 			l := timed(start, start+event.DDurationMs, "")
 			for _, seg := range event.Segs {
-				l.syllable(start+seg.TOffsetMs, 0, seg.Utf8)
+				l.addWord(start+seg.TOffsetMs, 0, seg.Utf8)
 			}
+			l.Text = l.wordText()
 			if strings.TrimSpace(l.Text) != "" {
 				lines = append(lines, l)
 			}

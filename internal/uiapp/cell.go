@@ -73,6 +73,7 @@ func (a *App) cellView(id int64, key string, hits map[string]ui.Element, width s
 			}
 		})
 		input := ui.TextInput(value).OnSubmit(func() { submit(nil) })
+		input.OnShortcut(ui.Cmd|ui.Shift, ui.KeyV, func() { submit(func() { a.pasteCells(target) }) })
 		input.Label("列表编辑"+fieldName(key)).Style(fieldStyle, width, s.Height(24), s.Padding(1, 5), s.FontSize(13)).
 			OnShortcut(0, ui.KeyEscape, finish).
 			OnShortcut(0, ui.KeyUp, func() { submit(func() { a.stepTrack(-1) }) }).

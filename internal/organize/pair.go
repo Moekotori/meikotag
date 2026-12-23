@@ -27,12 +27,13 @@ func FolderDisc(path string) string {
 }
 
 type hint struct {
+	ids                                  match.EditionIDs
 	title, stem, artist, disc, num, isrc string
 	millis                               int64
 }
 
 func localHint(r media.Record) hint {
-	h := hint{title: compact(r.Title), artist: compact(r.Artist), disc: number(r.Tags.First("DISCNUMBER")), num: number(r.Tags.First("TRACKNUMBER")), isrc: compact(r.Tags.First("ISRC")), millis: r.Millis}
+	h := hint{ids: match.EditionOf(r.Tags), title: compact(r.Title), artist: compact(r.Artist), disc: number(r.Tags.First("DISCNUMBER")), num: number(r.Tags.First("TRACKNUMBER")), isrc: compact(r.Tags.First("ISRC")), millis: r.Millis}
 	stem := strings.TrimSuffix(filepath.Base(r.Path), filepath.Ext(r.Path))
 	if m := filePrefix.FindStringSubmatch(stem); m != nil {
 		if h.num == "" {
@@ -87,7 +88,7 @@ func Pair(files []media.Record, tracks []Track) []Link {
 		used[h.num] = true
 	}
 	for j, t := range tracks {
-		h := hint{title: compact(t.Tags.First("TITLE")), artist: compact(strings.Join(t.Tags["ARTIST"], " / ")), disc: number(t.Tags.First("DISCNUMBER")), num: number(t.Tags.First("TRACKNUMBER")), isrc: compact(t.Tags.First("ISRC")), millis: t.Millis}
+		h := hint{ids: match.EditionOf(t.Tags), title: compact(t.Tags.First("TITLE")), artist: compact(strings.Join(t.Tags["ARTIST"], " / ")), disc: number(t.Tags.First("DISCNUMBER")), num: number(t.Tags.First("TRACKNUMBER")), isrc: compact(t.Tags.First("ISRC")), millis: t.Millis}
 		remote[j] = h
 		if h.num != strconv.Itoa(j) {
 			zero = false
@@ -99,7 +100,8 @@ func Pair(files []media.Record, tracks []Track) []Link {
 			a.num = strconv.Itoa(n - 1)
 		}
 		for j, b := range remote {
-			if a.disc != "" && b.disc != "" && a.disc != b.disc {
+			exactTrack := a.ids.Track != "" && strings.EqualFold(a.ids.Track, b.ids.Track)
+			if !exactTrack && a.disc != "" && b.disc != "" && a.disc != b.disc {
 				continue
 			}
 			score, why := 0, ""
@@ -133,6 +135,13 @@ func Pair(files []media.Record, tracks []Track) []Link {
 				score += 140
 				why = "ISRC"
 			}
+			if exactTrack {
+				score += 500
+				why = "发行曲目 ID"
+			} else if a.ids.Recording != "" && strings.EqualFold(a.ids.Recording, b.ids.Recording) {
+				score += 180
+				why = "录音 ID"
+			}
 			if score == 0 {
 				continue
 			}
@@ -159,6 +168,10 @@ func Pair(files []media.Record, tracks []Track) []Link {
 		l := Link{p.index, p.reason, p.score >= 48}
 		mismatch := func(reason string) { l.Trusted = false; l.Reason = reason }
 		switch {
+		case a.ids.Conflict(b.ids, false) != "":
+			mismatch(a.ids.Conflict(b.ids, false))
+		case a.disc != "" && b.disc != "" && a.disc != b.disc:
+			mismatch("碟号不同")
 		case a.isrc != "" && b.isrc != "" && a.isrc != b.isrc:
 			mismatch("ISRC 冲突")
 		case a.millis > 0 && b.millis > 0 && (a.millis-b.millis > 4000 || b.millis-a.millis > 4000):

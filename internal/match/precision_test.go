@@ -45,6 +45,23 @@ func TestUserThresholdBoundary(t *testing.T) {
 	}
 }
 
+func TestMatchReviewReason(t *testing.T) {
+	score := Evidence{Total: 79, Warning: "录音时长不一致"}
+	if _, got := Automatic([]Candidate{{Score: score}}, 96, false); got != score.Warning {
+		t.Fatalf("score hid the recording conflict: %q", got)
+	}
+	for _, e := range []Evidence{score, {Total: 95}, {Total: 96}, {Total: 100, otherRelease: true}} {
+		for _, minimum := range []int{0, 79, 96, 101} {
+			for _, lyricsOnly := range []bool{true, false} {
+				_, reason := Automatic([]Candidate{{Score: e}}, minimum, lyricsOnly)
+				if e.Accepts(minimum, lyricsOnly) != (reason == "") || reason != e.ReviewReason(minimum, lyricsOnly) {
+					t.Fatalf("inconsistent rule for %+v, threshold %d, lyrics only %v", e, minimum, lyricsOnly)
+				}
+			}
+		}
+	}
+}
+
 func TestRecordingGuardsAtLowThreshold(t *testing.T) {
 	q := Query{Title: "Piano Concerto No. 18", Artist: "北山", Album: "Sea", Millis: 210000, ISRC: "JPABC1234567"}
 	for _, change := range []func(*Query){

@@ -43,7 +43,7 @@ func (a *App) collectionDialog(v *collectionView, panel ui.Element) {
 		case healthMode:
 			ui.Text("检查标签缺失、乱码、专辑分组、轨号、碟号和录音标识。").Style(label, s.MaxLines(2))
 			ui.Checkbox(deep, "深入检查封面清晰度、专辑封面一致性和歌词时间")
-			ui.Text("建议选择完整专辑。仅检查已保存的内嵌内容，部分选区可能显示疑似缺轨。").Style(caption, s.MaxLines(3))
+			ui.Text("建议选择完整专辑。仅检查已保存的标签，部分选区可能显示疑似缺轨。").Style(caption, s.MaxLines(3))
 		case duplicateMode:
 			ui.Text("根据曲名、艺人、时长与录音标识找出相似歌曲，区分不同发行与版本。").Style(label, s.MaxLines(3))
 			ui.Checkbox(deep, "逐文件校验内容（会完整读取每首音频）")
@@ -94,8 +94,8 @@ func transferChecks(o *organize.TransferOptions) {
 			{"常用标签", "曲名、艺人、专辑、曲序、年份和署名等", &o.Text},
 			{"个人标签", "流派、评分、备注和自定义文本，跳过常见音频测量值与录音标识", &o.Personal},
 			{"主封面", "只复制主封面", &o.Cover},
-			{"内嵌歌词", "含翻译、罗马音等分轨", &o.Lyrics},
-			{"同名歌词", "将旧文件旁的歌词嵌入目标，来源冲突时跳过", &o.Sidecars},
+			{"标签中的歌词", "含翻译、罗马音等分轨", &o.Lyrics},
+			{"同名歌词", "导入旧文件旁的歌词，来源冲突时跳过", &o.Sidecars},
 			{"允许覆盖", "默认只填空，草稿中的字段始终保留", &o.Overwrite},
 		} {
 			b := ui.NewSignal(*item.field)

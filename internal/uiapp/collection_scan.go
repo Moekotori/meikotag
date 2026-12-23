@@ -106,6 +106,9 @@ func (a *App) runCollection(v *collectionView) {
 func scanCollection(ctx context.Context, db *library.Store, reader *library.FieldReader, opt collectionOptions, set trackSet, tick func(string, int)) (*collectionReport, error) {
 	r := &collectionReport{rows: map[string][]int{}}
 	var h organize.Health
+	if opt.mode == healthMode && opt.deep {
+		h.CompareCovers = coverComparator(ctx, r)
+	}
 	var hashes []media.ContentID
 	var buf []byte
 	if opt.mode == duplicateMode && opt.deep {

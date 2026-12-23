@@ -1,13 +1,12 @@
 package media
 
 import (
-	"bytes"
 	"os"
 )
 
 // These self-describing legacy streams have no shared writable metadata
 // layout. Keep the declared PCM properties separate from the file size.
-func readLegacyAudio(_ *os.File, r *Record, b []byte) error {
+func readLegacyAudio(f *os.File, r *Record, b []byte) error {
 	if len(b) <= 16 {
 		return errLayout
 	}
@@ -32,7 +31,19 @@ func readLegacyAudio(_ *os.File, r *Record, b []byte) error {
 			return errLayout
 		}
 		ch, rate, r.Codec = int(le.Uint16(b[26:])), int(le.Uint32(b[28:])), "La"
-		r.Bits, units = int(le.Uint16(b[38:])), int64(le.Uint32(b[40:]))
+		r.Bits = int(le.Uint16(b[38:]))
+		header := int64(le.Uint32(b[12:]))
+		if header == 0 || string(b[:4]) != "LA04" {
+			r.noEmbedded = true
+			units = int64(le.Uint32(b[40:]))
+		} else {
+			l := layout{r: r, src: f, kind: "RIFF", order: le, full: r.fullRead, appendAt: header + 16}
+			var e error
+			units, _, e = l.laHeader(b)
+			if e != nil {
+				return e
+			}
+		}
 		if r.Bits < 8 || r.Bits > 32 || r.Bits%8 != 0 || int(le.Uint16(b[36:])) != ch*r.Bits/8 {
 			return errLayout
 		}
@@ -44,11 +55,14 @@ func readLegacyAudio(_ *os.File, r *Record, b []byte) error {
 		ch, rate, r.Codec = int(b[12]), int(le.Uint32(b[8:])), "RKA"
 		units = int64(le.Uint32(b[4:])) * 8 / int64(r.Bits)
 	case "BONK":
-		i := bytes.Index(b, []byte("\x00BONK\x00"))
-		if i < 0 || len(b)-i <= 22 {
-			return errLayout
+		_, at, _, e := bonkHeader(f, r, b, false)
+		if e != nil {
+			return e
 		}
-		p := b[i:]
+		p, e := headerAt(f, b, at, 22)
+		if e != nil {
+			return e
+		}
 		if order := le.Uint16(p[17:]); order == 0 || order > 2048 || p[19] == 0 || le.Uint16(p[20:]) == 0 {
 			return errLayout
 		}

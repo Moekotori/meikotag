@@ -230,7 +230,7 @@ func (a *App) catalogTools() {
 		ui.Spacer()
 		a.catalogSearch()
 		ui.Show(func() bool { return a.advanced() || a.work.scope.Get() != nil }, func() {
-			tool("list-filter", filtersMode, func() { a.openSheet(filtersMode) }).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
+			tool("list-filter", modeLabel(filtersMode), func() { a.openSheet(filtersMode) }).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
 		})
 		tool("list-checks", "多选曲目", func() {
 			if ui.Untrack(a.choosing) {
@@ -242,8 +242,8 @@ func (a *App) catalogTools() {
 			Style(s.When(a.choosing, s.TextColor(blue), s.Background(tint))).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() }).Tooltip("多选曲目  ·  Ctrl 或 Shift + 点击")
 		tool("arrow-up-down", "排序", nil).Menu(a.sorting).Style(s.When(func() bool { return a.sort.Get() != "" || a.desc.Get() }, s.TextColor(blue)))
 		tool("ellipsis", "曲库操作", nil).Menu(func(m *ui.Menu) {
-			m.Item(columnsMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
-			m.Item(filtersMode+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
+			m.Item(modeLabel(columnsMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
+			m.Item(modeLabel(filtersMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
 			m.Separator()
 			a.collectionMenu(m)
 			m.Separator()
@@ -299,9 +299,9 @@ func (a *App) selectionTools() {
 		ui.Show(func() bool { return !a.advanced() || a.c.Size().Get().Width < 1320 }, func() {
 			ui.Show(a.advanced, func() {
 				action("", "编辑", ghost, a.batchEdit).Label("批量编辑").Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
-				action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(actionsMode).Style(smallStyle).Disabled(none)
+				action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(modeLabel(actionsMode)).Style(smallStyle).Disabled(none)
 				action("", "补全", ghost, func() { a.batchMatch(match.All) }).Label("批量补全").Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
-				tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
+				tool("image", modeLabel(artworkMode), func() { a.openSheet(artworkMode) }).Disabled(none)
 			}, func() {
 				action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
 				action("cloud-download", "批量补全", gentle, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
@@ -318,9 +318,9 @@ func (a *App) selectionTools() {
 			}).Disabled(none)
 		}, func() {
 			action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
-			action("sliders-horizontal", actionsMode, gentle, func() { a.openSheet(actionsMode) }).Style(smallStyle).Tooltip("自定义多步操作  ·  Ctrl+H").Disabled(none)
+			action("sliders-horizontal", modeLabel(actionsMode), gentle, func() { a.openSheet(actionsMode) }).Style(smallStyle).Tooltip("自定义多步操作  ·  Ctrl+H").Disabled(none)
 			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
-			tool("image", artworkMode, func() { a.openSheet(artworkMode) }).Disabled(none)
+			tool("image", modeLabel(artworkMode), func() { a.openSheet(artworkMode) }).Disabled(none)
 			tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
 			tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedSet()) }).Disabled(none)
 			ui.Show(a.echoVisible, func() {
@@ -476,6 +476,11 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 	row.Element().ContextMenu(func(m *ui.Menu) {
 		m.Item("勾选此曲").Checked(a.selectAll.Peek() != a.checked.PeekHas(id)).OnClick(func() { a.toggleRow(id, ui.Untrack(row.Index)) })
 		m.Item("编辑标签").OnClick(func() { a.active.Set(id); a.tab.Set("tags") })
+		m.Submenu("从此列粘贴表格", func(sub *ui.Menu) {
+			for _, k := range a.editableColumns() {
+				sub.Item(displayField(k)).OnClick(func() { a.pasteCells(cellTarget{id, k}) })
+			}
+		})
 		m.Item("编辑歌词").OnClick(func() { a.active.Set(id); a.tab.Set("lyrics") })
 		m.Item("在文件夹中显示").OnClick(func() {
 			go func() {

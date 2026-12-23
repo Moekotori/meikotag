@@ -39,6 +39,13 @@ func logicalName(k string) string {
 	return k
 }
 
+// TagLib exposes the native Apple movement atoms under these names.
+// Older MeikoTag and Picard-style freeform fields share their logical
+// names. Merge both when reading and replace only explicitly edited atoms.
+var mp4Movements = [...]struct{ logical, native string }{
+	{"MOVEMENT", "MOVEMENTNAME"}, {"MOVEMENTTOTAL", "MOVEMENTCOUNT"}, {"SHOWMOVEMENT", "SHOWWORKMOVEMENT"},
+}
+
 func mp4Fields(in Tags, toDisk bool) Tags {
 	out := make(Tags, len(in))
 	for k, v := range in {
@@ -47,6 +54,21 @@ func mp4Fields(in Tags, toDisk bool) Tags {
 			name = diskName(k)
 		}
 		out[name] = v
+	}
+	for _, pair := range mp4Movements {
+		if toDisk {
+			if v, ok := in[pair.logical]; ok {
+				out[pair.native], out[pair.logical] = v, nil
+			}
+		} else if v, ok := in[pair.native]; ok {
+			delete(out, pair.native)
+			delete(out, pair.logical)
+			for _, values := range [][]string{v, in[pair.logical]} {
+				for _, value := range values {
+					out.addDistinct(pair.logical, value)
+				}
+			}
+		}
 	}
 	return out
 }

@@ -23,8 +23,10 @@ func TestLegacyAudio(t *testing.T) {
 				b[12], b[13], b[15] = 2, 16, 2
 			case "la":
 				copy(b, "LA04")
-				le.PutUint32(b[4:], 17640)
+				le.PutUint32(b[4:], 17676)
 				copy(b[8:], "WAVE")
+				le.PutUint32(b[12:], 24)
+				le.PutUint32(b[49:], uint32(len(b)))
 				copy(b[16:], "fmt ")
 				le.PutUint32(b[20:], 16)
 				b[24], b[26], b[36], b[38] = 1, 2, 4, 16

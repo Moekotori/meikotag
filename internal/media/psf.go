@@ -21,8 +21,7 @@ var psfVersions = map[string]byte{
 	"QSF": 0x41, "MINIQSF": 0x41,
 }
 
-// SoundProgram prevents the player from passing PSF files and embedded
-// library paths to an external decoder.
+// SoundProgram identifies formats that require isolated emulator input.
 func (r *Record) SoundProgram() bool { return psfVersions[r.Format] != 0 }
 
 func readPSF(f *os.File, r *Record, b []byte) error {

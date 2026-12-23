@@ -46,6 +46,12 @@ type entry struct {
 	list  []Candidate
 }
 
+type responseStatus int
+
+func (s responseStatus) Error() string { return fmt.Sprintf("HTTP %d", int(s)) }
+
+const serviceAgent = "MeikoTag/0.1 ( https://github.com/Moekotori/meikotag )"
+
 func NewClient() *Client {
 	return &Client{http: &http.Client{Timeout: 5500 * time.Millisecond, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 5 || r.URL.Scheme != "https" || !allowed(r.URL.Hostname()) {
@@ -60,7 +66,7 @@ func NewClient() *Client {
 }
 func allowed(host string) bool {
 	switch host {
-	case "c.y.qq.com", "y.gtimg.cn", "raw.githubusercontent.com":
+	case "c.y.qq.com", "y.gtimg.cn", "raw.githubusercontent.com", "i.discogs.com", "i.discogsusercontent.com":
 		return true
 	case "music.163.com", "lrclib.net", "musicbrainz.org", "itunes.apple.com", "coverartarchive.org", "archive.org":
 		return true
@@ -95,14 +101,22 @@ func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reser
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "MeikoTag/0.1 (desktop music tag editor)")
+	req.Header.Set("User-Agent", serviceAgent)
 	if req.URL.Host == "music.163.com" {
 		req.Header.Set("Referer", "https://music.163.com/")
 	}
 	if req.URL.Host == "c.y.qq.com" {
 		req.Header.Set("Referer", "https://y.qq.com/")
 	}
-	res, e := c.http.Do(req)
+	client := c.http
+	// Explicit release requests may return large track lists or traverse
+	// archive CDNs. Leave the short automatic-search timeout intact.
+	if manual, _ := ctx.Value(albumRequest{}).(bool); manual && client.Timeout < 20*time.Second {
+		longer := *client
+		longer.Timeout = 20 * time.Second
+		client = &longer
+	}
+	res, e := client.Do(req)
 	if e != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -124,7 +138,7 @@ func (c *Client) fetchPaced(ctx context.Context, path string, limit int64, reser
 		c.mu.Unlock()
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+		return nil, responseStatus(res.StatusCode)
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if e != nil {
@@ -180,6 +194,9 @@ func cacheable(list []Candidate) bool {
 
 func (c *Client) lookup(ctx context.Context, name string, q Query, fn provider) ([]Candidate, error) {
 	key := name + "\x00" + q.Title + "\x00" + q.Artist + "\x00" + q.Album + "\x00" + q.ISRC
+	if name == MusicBrainz {
+		key += "\x00" + q.IDs.Release + "\x00" + q.IDs.Track + "\x00" + q.IDs.Recording
+	}
 	c.mu.Lock()
 	v, ok := c.cache[key]
 	c.mu.Unlock()
@@ -292,11 +309,17 @@ func (c *Client) itunes(ctx context.Context, q Query) ([]Candidate, error) {
 	return out, nil
 }
 
-type credit struct{ Name, Joinphrase string }
+type credit struct {
+	Name, Joinphrase string
+	Artist           struct{ ID, Name string }
+}
 
 func credited(names []credit) string {
 	var b strings.Builder
 	for _, n := range names {
+		if n.Name == "" {
+			n.Name = n.Artist.Name
+		}
 		b.WriteString(n.Name + n.Joinphrase)
 	}
 	return strings.TrimSpace(b.String())
@@ -308,14 +331,7 @@ func (c *Client) brainz(ctx context.Context, q Query) ([]Candidate, error) {
 			Length    int64
 			ISRCs     []string
 			Credit    []credit `json:"artist-credit"`
-			Releases  []struct {
-				ID, Title, Date, Status, Country string
-				Credit                           []credit `json:"artist-credit"`
-				Media                            []struct {
-					Position int
-					Track    []struct{ Number string }
-				}
-			}
+			Releases  []searchRelease
 		}
 	}
 	query := "recording:" + strconv.Quote(q.Title)
@@ -326,42 +342,86 @@ func (c *Client) brainz(ctx context.Context, q Query) ([]Candidate, error) {
 	if e := c.json(ctx, path, &data); e != nil {
 		return nil, e
 	}
+	// Inspect pins before applying the display limit. A compilation-heavy
+	// first hit can otherwise crowd out the exact recording or track.
+	if q.IDs.Track != "" || q.IDs.Release != "" || q.IDs.Recording != "" {
+		best, at := 0, 0
+		for i, s := range data.Recordings {
+			if differentID(s.ID, q.IDs.Recording) {
+				continue
+			}
+			rank := 0
+			for _, r := range s.Releases {
+				rank = max(rank, r.pinned(q.IDs))
+			}
+			if q.IDs.Recording != "" && strings.EqualFold(q.IDs.Recording, s.ID) {
+				rank++
+			}
+			if rank > best {
+				best, at = rank, i
+			}
+		}
+		if at != 0 {
+			first := data.Recordings[at]
+			copy(data.Recordings[1:at+1], data.Recordings[:at])
+			data.Recordings[0] = first
+		}
+	}
 	var out []Candidate
 	for _, s := range data.Recordings {
 		if len(s.Releases) == 0 {
 			continue
 		}
-		release := s.Releases[0]
-		for _, r := range s.Releases {
-			if q.Album != "" && similarity(q.Album, r.Title) > similarity(q.Album, release.Title) {
-				release = r
+		// Keep equally plausible editions visible. Never let API order choose
+		// a release, even if the result list is later truncated.
+		best := -1
+		var indices []int
+		for i, r := range s.Releases {
+			if r.ID == "" {
+				continue
 			}
+			rank := r.pinned(q.IDs)
+			if rank == 0 && q.Album != "" {
+				rank = similarity(q.Album, r.Title)
+			}
+			if rank < best {
+				continue
+			}
+			if rank > best {
+				indices = indices[:0]
+				best = rank
+			}
+			indices = append(indices, i)
 		}
-		item := newCandidate(MusicBrainz, s.ID+"/"+release.ID, s.Title, credited(s.Credit), release.Title, s.Length)
-		set(item.Tags, "ALBUMARTIST", credited(release.Credit))
-		set(item.Tags, "DATE", release.Date)
-		set(item.Tags, "MUSICBRAINZ_TRACKID", s.ID)
-		set(item.Tags, "MUSICBRAINZ_ALBUMID", release.ID)
-		set(item.Tags, "RELEASECOUNTRY", release.Country)
-		if len(s.ISRCs) > 0 {
-			item.ISRC = s.ISRCs[0]
-			for _, isrc := range s.ISRCs {
-				if canonical(q.ISRC) == canonical(isrc) {
-					item.ISRC = isrc
+		for _, i := range indices {
+			release := s.Releases[i]
+			item := newCandidate(MusicBrainz, s.ID+"/"+release.ID, s.Title, credited(s.Credit), release.Title, s.Length)
+			set(item.Tags, "ALBUMARTIST", credited(release.Credit))
+			set(item.Tags, "DATE", release.Date)
+			set(item.Tags, "MUSICBRAINZ_TRACKID", s.ID)
+			set(item.Tags, "MUSICBRAINZ_ALBUMID", release.ID)
+			set(item.Tags, "RELEASECOUNTRY", release.Country)
+			if len(s.ISRCs) > 0 {
+				item.ISRC = s.ISRCs[0]
+				for _, isrc := range s.ISRCs {
+					if canonical(q.ISRC) == canonical(isrc) {
+						item.ISRC = isrc
+					}
+				}
+				set(item.Tags, "ISRC", item.ISRC)
+			}
+			slots := positions(release.Media, q.IDs.Track)
+			if len(release.ID) == 36 {
+				item.ArtURL = "https://coverartarchive.org/release/" + release.ID + "/front-1200"
+			}
+			item.ambiguousRelease = len(indices) > 1
+			for _, slot := range slots {
+				out = append(out, slot.apply(item, len(slots) == 1))
+				if len(out) >= 36 {
+					return out, nil
 				}
 			}
-			set(item.Tags, "ISRC", item.ISRC)
 		}
-		if len(release.Media) > 0 {
-			numeric(item.Tags, "DISCNUMBER", release.Media[0].Position)
-			if len(release.Media[0].Track) > 0 {
-				set(item.Tags, "TRACKNUMBER", release.Media[0].Track[0].Number)
-			}
-		}
-		if len(release.ID) == 36 {
-			item.ArtURL = "https://coverartarchive.org/release/" + release.ID + "/front-1200"
-		}
-		out = append(out, item)
 	}
 	return out, nil
 }

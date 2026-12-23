@@ -14,9 +14,10 @@ func checkCompanionRoundTrip(t *testing.T, path string) Record {
 		t.Fatal(err)
 	}
 	r, err := Read(path)
-	if err != nil || r.Codec == "" || !r.ExternalTags() {
+	if err != nil || r.Codec == "" || !MayHaveCompanion(path) {
 		t.Fatal(path, r.Codec, err)
 	}
+	checkEmbeddedFixture(t, r, before)
 	s, e := Probe(path)
 	if e != nil || s.Title != r.Title || s.Rate != r.Rate || s.Millis != r.Millis {
 		t.Fatal("probe mismatch", s, e)
@@ -24,6 +25,14 @@ func checkCompanionRoundTrip(t *testing.T, path string) Record {
 	next, rec, err := Save(t.Context(), r, Patch{Tags: Tags{"TITLE": {"星 🌠 夜"}, "LYRICS": {"[00:00.00]空"}}}, true)
 	if err != nil || next.Title != "星 🌠 夜" || !next.HasLyrics {
 		t.Fatal("save", err, next.Summary)
+	}
+	if next.ExternalTags() {
+		still, e := os.ReadFile(path)
+		if e != nil || !bytes.Equal(still, before) || rec.Backup != backupPath(TagPath(path)) {
+			t.Fatal("unexpected source change", e)
+		}
+	} else if rec.Backup != backupPath(path) {
+		t.Fatal("wrong audio receipt")
 	}
 	back, err := Restore(rec)
 	if err != nil || back.Revision != r.Revision {

@@ -18,6 +18,8 @@ type cafInfo struct {
 	start, end                       int64
 	audioStart, audioBytes           int64
 	flags, packetBytes, packetFrames uint32
+	validFrames                      int64
+	priming                          uint32
 	keys                             []string
 	names                            map[string]string
 	values                           Tags
@@ -96,6 +98,7 @@ func inspectCAF(f *os.File, r *Record) (cafInfo, error) {
 				return info, e
 			}
 			frames = int64(be.Uint64(p[8:]))
+			info.priming = be.Uint32(p[16:])
 			if frames < 0 {
 				return info, errLayout
 			}
@@ -123,6 +126,7 @@ func inspectCAF(f *os.File, r *Record) (cafInfo, error) {
 		}
 		frames = data / packetBytes * packetFrames
 	}
+	info.validFrames = frames
 	ms := float64(frames) * 1000 / rate
 	if ms >= math.MaxInt64 {
 		return info, errLayout

@@ -68,7 +68,7 @@ func reviewCredits(files []media.Record) []string {
 		albumArtist := fold(strings.TrimSpace(strings.Join(t["ALBUMARTIST"], " / ")))
 		compilation := fold(strings.TrimSpace(t.First("COMPILATION")))
 		if album == "" || name == "" || len(t["ARTIST"]) != 1 || jointCredit.MatchString(name) || g.artist != "" && g.artist != name ||
-			albumArtist != "" && name != albumArtist || compilation != "" && compilation != "0" && compilation != "false" && compilation != "no" || t.ConflictingID("MUSICBRAINZ_ALBUMID") {
+			albumArtist != "" && name != albumArtist || compilation != "" && compilation != "0" && compilation != "false" && compilation != "no" || t.ConflictingMetadata() {
 			g.warning = "合辑、合作或署名不一致，请核对专辑艺术家"
 		}
 		g.artist = name

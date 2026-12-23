@@ -21,19 +21,25 @@ var textExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass s
 var midiExtensions = strings.Fields("mid midi kar rmi rmid smf")
 var Extensions = inputExtensions()
 
-func Writable(path string) bool {
-	return slices.Contains(textExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+var textExtension = func() map[string]bool {
+	m := make(map[string]bool, len(textExtensions))
+	for _, ext := range textExtensions {
+		m[ext] = true
+	}
+	return m
+}()
+
+func extension(path string) string {
+	return strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
 }
+
+func Writable(path string) bool { return textExtension[extension(path)] }
 
 func TextExtensions() []string { return slices.Clone(textExtensions) }
 func Supported(path string) bool {
 	_, _, ok := inputType(path)
 	return ok
 }
-
-// Multi-part extensions are deliberately exact. Avoid importing a same-name
-// settings .json, unrelated .xml or .yaml as a song lyric.
-var sidecarExtensions = strings.Fields("lrc ttml vtt yrc qrc krc srt ass ssa trc lrcx snc txt echo-lyrics.json spl lys lyl lqe ksc awlrc elrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt lyrics.json lyrics.xml lyricsfile.yaml lyricsfile.yml lyrics lyric lyr tlrc rlrc ja.lrc zh.lrc en.lrc romaji.lrc trans.lrc sub lab")
 
 // Extension is shared by single-track, detailed and batch exports.
 func Extension(kind string) string {
@@ -50,13 +56,16 @@ func Extension(kind string) string {
 		return "sub"
 	}
 	ext := strings.ToLower(kind)
-	if slices.Contains(textExtensions, ext) {
+	if textExtension[ext] {
 		return ext
 	}
 	return "txt"
 }
 
-type Document struct{ Text, Encoding string }
+type Document struct {
+	Text, Encoding string
+	Alternative    *Document
+}
 
 func Open(path, charset string) (Document, error) {
 	data, e := boundedfile.Read(context.Background(), path, MaxBytes)

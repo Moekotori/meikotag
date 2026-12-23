@@ -3,6 +3,7 @@
 package audition
 
 import (
+	"context"
 	"os"
 
 	"meikotag/internal/media"
@@ -14,18 +15,29 @@ import (
 )
 
 func Open(path, format string) (*audio.Player, error) {
+	return openLocal(context.Background(), path, format)
+}
+
+func openLocal(ctx context.Context, path, format string) (*audio.Player, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	var d audio.Decoder
 	switch format {
-	case "AU", "SND", "CAF", "WAV", "WAVE", "BWF", "RIFX", "RF64", "BW64", "W64":
+	case "QOA", "ADX", "VAG", "KVAG", "APM", "ALP", "TUN", "AUD", "MMF", "SMAF":
+		d, err = openBlocks(ctx, f, format)
+	case "MSF", "RSD", "IFF", "8SVX", "WAV", "WAVE", "BWF", "W64", "RF64", "BW64", "CAF":
+		d, err = media.OpenPCM(f)
+		if err != nil {
+			d, err = openBlocks(ctx, f, format)
+		}
+	case "AU", "SND", "RIFX":
 		d, err = media.OpenPCM(f)
 	case "MKA", "WEBM", "WEBA":
 		d, err = openMatroska(f)
 	default:
-		if media.StudioPCM(format) {
+		if media.StudioPCM(format) || media.ExtraPCM(format) {
 			d, err = media.OpenPCM(f)
 		} else if media.IsPacketOgg(f) {
 			d, err = openOgg(f)

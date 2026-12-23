@@ -142,8 +142,8 @@ func (a *App) rememberDrafts(changes changeset) {
 		a.journal.queue(changes)
 	}
 }
-func (a *App) readDraft(ctx context.Context, id int64) (draft, error) {
-	c, e := a.db.ReadDraft(ctx, id)
+func readDraft(ctx context.Context, db *library.Store, id int64) (draft, error) {
+	c, e := db.ReadDraft(ctx, id)
 	return draft{stamp: c.Stamp, revision: c.Revision, filled: c.Profile, patch: c.Patch}, e
 }
 func (a *App) finishEdits(discard bool) {

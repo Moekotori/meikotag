@@ -36,6 +36,8 @@ func main() {
 		defer store.Close()
 		registerEchoEditor()
 		app := uiapp.New(store, paths)
+		app.EnableEchoNotifications()
+		defer app.CloseEchoNotifications()
 		if complete {
 			var receipts *os.File
 			if os.Getenv("MEIKOTAG_ECHO_RECEIPTS") == "1" {

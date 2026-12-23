@@ -156,26 +156,38 @@ type Record struct {
 	discID               string
 	identified, fullRead bool
 	artDigest            [32]byte
+	artEdge              int
 	Tags                 Tags
 	Codec                string
 	Channels             int
 	Cover                []byte
 	CoverIndex           int
 	nativeMP3            bool
+	id3Version           byte
 	flac, oggFLAC        bool
+	companion, vgz       bool
+	noEmbedded           bool // the detected variant lacks a safe in-file representation
 }
 
-func (r Record) SupportsSYLT() bool { return isChunked(r.Format) || r.nativeMP3 }
+func (r Record) SupportsSYLT() bool {
+	if isChunked(r.Format) || r.nativeMP3 {
+		return true
+	}
+	return !r.companion && (r.EmbeddedFields() == "ID3" || r.EmbeddedFields() == "RIFF+ID3")
+}
 
 type Patch struct {
 	Tags        Tags
 	ChangeCover bool
 	Cover       []byte
 	// nil edits only the primary cover. A non-nil list is an explicit gallery edit.
-	Pictures PictureList
+	Pictures  PictureList
+	id3Target byte
 }
 
-func (p Patch) Empty() bool { return len(p.Tags) == 0 && !p.ChangeCover && p.Pictures == nil }
+func (p Patch) Empty() bool {
+	return len(p.Tags) == 0 && !p.ChangeCover && p.Pictures == nil && p.id3Target == 0
+}
 func (p Patch) Validate() error {
 	size := 0
 	for k, values := range p.Tags {
@@ -207,6 +219,30 @@ func (p Patch) Validate() error {
 		return err
 	}
 	return nil
+}
+
+func pictureEdge(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	_, cfg, err := CoverInfo(data)
+	if err != nil {
+		return 0
+	}
+	return min(cfg.Width, cfg.Height)
+}
+
+// CoverDowngrade compares the shorter edge so that a wide, low-resolution
+// scan cannot silently replace a higher resolution sleeve.
+func (r Record) CoverDowngrade(next []byte) bool {
+	if !r.HasCover || len(next) == 0 {
+		return false
+	}
+	old := r.artEdge
+	if len(r.Cover) != 0 {
+		old = pictureEdge(r.Cover)
+	}
+	return old > pictureEdge(next)
 }
 
 func CheckCover(data []byte) (string, error) {
@@ -419,6 +455,7 @@ func genericRead(r *Record, full bool) error {
 	r.Tags = Tags(tags)
 	if isMP4(r.Format) {
 		r.Tags = mp4Fields(r.Tags, false)
+		r.Tags.unpackNumbers()
 	}
 	if isASF(r.Format) {
 		readASFAux(r)
@@ -468,7 +505,11 @@ func genericWrite(ctx context.Context, path string, old Record, p Patch) error {
 		p.Tags, extra = asfPatches(old, p.Tags)
 	}
 	if isMP4(old.Format) {
-		p.Tags = mp4Fields(p.Tags, true)
+		packed, err := packedNumbers(old.Tags, p.Tags, true)
+		if err != nil {
+			return err
+		}
+		p.Tags = mp4Fields(packed, true)
 	}
 	if len(p.Tags) > 0 || len(extra) > 0 {
 		if err := taglib.WriteTags(path, map[string][]string(p.Tags), 0); err != nil {

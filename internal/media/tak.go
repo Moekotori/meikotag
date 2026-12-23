@@ -67,6 +67,10 @@ func readTAK(f *os.File, r *Record, full bool) error {
 	if r.Rate == 0 {
 		return errLayout
 	}
+	return readAPE(f, r, full)
+}
+
+func readAPE(f *os.File, r *Record, full bool) error {
 	a, e := parseAPE(f, r.Size)
 	if e != nil {
 		return e
@@ -180,7 +184,7 @@ func parseAPE(f *os.File, size int64) (apeTail, error) {
 	}
 	return a, nil
 }
-func takChanges(f *os.File, old Record, p Patch) ([]splice, error) {
+func apeChanges(f *os.File, old Record, p Patch) ([]splice, error) {
 	a, err := parseAPE(f, old.Size)
 	if err != nil {
 		return nil, err

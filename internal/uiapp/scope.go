@@ -133,7 +133,7 @@ func (a *App) applyFilter(base library.Order, v recipe) {
 	}
 	source := a.fieldSource()
 	a.work.dialog.Set(nil)
-	a.work.lastFilter = v
+	a.work.lastFilter.set(v)
 	a.savePrefsSoon()
 	a.writing.Set(true)
 	ctx, cancel := context.WithCancel(a.ctx)

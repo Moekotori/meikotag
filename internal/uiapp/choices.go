@@ -21,6 +21,7 @@ const (
 )
 
 type toolChoices struct {
+	Quick                                                       quickTags
 	Mode                                                        int
 	HideTips                                                    bool
 	Sort, Tab, ThemeFamily                                      string
@@ -34,6 +35,7 @@ type toolChoices struct {
 	ExportWords, ExportArt                                      bool
 	ExportFormat, ExportDir                                     string
 	RenamePattern, ExtractPattern, PlaylistDir                  string
+	RenameConditional                                           bool
 	Start, Disc                                                 string
 	ByDisc, Totals                                              bool
 	Adjust                                                      artwork.Adjustments
@@ -46,7 +48,8 @@ type toolChoices struct {
 
 func loadChoices(raw string, columns []string) toolChoices {
 	defaults := toolChoices{
-		Tab: "tags", ThemeFamily: "全部", MatchScope: match.All, BatchSource: webSource, BatchScope: match.All,
+		Quick: defaultQuickTags,
+		Tab:   "tags", ThemeFamily: "全部", MatchScope: match.All, BatchSource: webSource, BatchScope: match.All,
 		AlbumSource: match.ITunes, Region: "JP", FolderEmpty: true,
 		ExportWords: true, ExportArt: true, ExportFormat: "原文",
 		Start: "1", Disc: "1", ByDisc: true, LyricMode: "line", ReplaceLane: lyrics.Main,
@@ -55,6 +58,11 @@ func loadChoices(raw string, columns []string) toolChoices {
 	c := defaults
 	if raw == "" || len(raw) > 128<<10 || json.Unmarshal([]byte(raw), &c) != nil {
 		return defaults
+	}
+	for i, q := range c.Quick {
+		if !q.valid() {
+			c.Quick[i] = defaults.Quick[i]
+		}
 	}
 	// Old or unsupported values must not turn into invisible selections.
 	valid := func(value *string, options ...string) {
@@ -77,13 +85,19 @@ func loadChoices(raw string, columns []string) toolChoices {
 	if c.ColumnPart < 0 || c.ColumnPart >= len(columns) {
 		c.ColumnPart = 0
 	}
+	if !trackStart.valid(c.Start) {
+		c.Start = defaults.Start
+	}
+	if !discStart.valid(c.Disc) {
+		c.Disc = defaults.Disc
+	}
 	valid(&c.BatchSource, webSource, echoSource, fileSource)
 	valid(&c.MatchScope, match.All, match.OnlyTags, match.OnlyLyrics, match.OnlyCover)
 	valid(&c.BatchScope, match.All, match.OnlyTags, match.OnlyLyrics, match.OnlyCover)
 	valid(&c.Routes.Tags, "", match.NetEase, match.QQ, match.MusicBrainz, match.ITunes)
 	valid(&c.Routes.Cover, "", match.NetEase, match.QQ, match.MusicBrainz, match.ITunes)
 	valid(&c.Routes.Lyrics, "", match.NetEase, match.QQ, match.LRCLib, match.ITunes)
-	valid(&c.AlbumSource, match.ITunes, match.MusicBrainz)
+	valid(&c.AlbumSource, match.ITunes, match.MusicBrainz, match.Discogs)
 	valid(&c.Region, "JP", "CN", "US", "TW", "GB")
 	valid(&c.LyricMode, "line", "word", "voice", "preview")
 	valid(&c.ReplaceLane, deskLanes[:4]...)
@@ -138,7 +152,7 @@ func (a *App) restoreChoices() {
 	a.desc.Set(c.Desc)
 	a.tab.Set(c.Tab)
 	a.work.part.Set(c.ColumnPart)
-	for key, dest := range map[string]*recipe{"lastRules": &a.work.lastRules, "lastFilter": &a.work.lastFilter} {
+	for key, dest := range map[string]*recentRecipe{"lastRules": &a.work.lastRules, "lastFilter": &a.work.lastFilter} {
 		raw := a.db.Preference(key)
 		var value recipe
 		if len(raw) == 0 || len(raw) > 128<<10 || json.Unmarshal([]byte(raw), &value) != nil {
@@ -148,7 +162,7 @@ func (a *App) restoreChoices() {
 		probe := value
 		probe.Name = "最近使用"
 		if validRecipe(probe) && ((key == "lastFilter" && value.Mode == filtersMode) || (key == "lastRules" && value.Mode == actionsMode)) {
-			*dest = value
+			dest.set(value)
 		}
 	}
 }

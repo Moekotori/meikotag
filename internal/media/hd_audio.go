@@ -60,8 +60,9 @@ func readMLP(_ *os.File, r *Record, b []byte) error {
 	return nil
 }
 
-func readAC4(_ *os.File, r *Record, b []byte) error {
-	_, _, e := walkFrames(b, r.Size, 7, func(p []byte) int {
+func readAC4(f *os.File, r *Record, b []byte) error {
+	var rate, fifths int
+	frame := func(p []byte) int {
 		if be.Uint16(p)&0xfffe != 0xac40 {
 			return 0
 		}
@@ -72,13 +73,89 @@ func readAC4(_ *os.File, r *Record, b []byte) error {
 		if n < 4 {
 			return 0
 		}
+		if rate == 0 && len(p) >= h+4 {
+			rate, fifths = ac4Clock(p[h:min(len(p), h+min(n, 16))])
+		}
 		return h + n + int(p[1]&1)*2
-	})
+	}
+	span, count, e := walkFrames(b, r.Size, 7, frame)
 	if e != nil {
 		return e
 	}
+	// Scans use the existing header. On an explicit open, count whole
+	// frames for short clips and sample a longer window for VBR streams.
+	if r.fullRead && int64(span) < r.Size {
+		const window = 32 << 10
+		limit := int64(1 << 20)
+		if r.Size > limit {
+			limit = 128 << 10
+		}
+		buf := make([]byte, min(window, r.Size-int64(span)))
+		for int64(span) < min(limit, r.Size) {
+			left := r.Size - int64(span)
+			buf = buf[:min(int64(len(buf)), left)]
+			if _, e = f.ReadAt(buf, int64(span)); e != nil {
+				return e
+			}
+			n, c, e := walkFrames(buf, left, 7, frame)
+			if e != nil {
+				return e
+			}
+			span += n
+			count += c
+		}
+	}
 	r.Codec = "AC-4"
+	if rate != 0 {
+		r.Rate = rate
+		r.Millis = frameDuration(r.Size, span, count, fifths, rate*5)
+	}
 	return nil
+}
+
+// The TOC follows the variable-size sync header. Skip the optional
+// bitstream version extension and wait fields. Fractional frame rates
+// repeat on a five-frame cycle, so keep fifths of a sample until rounding.
+func ac4Clock(b []byte) (int, int) {
+	if len(b) < 4 {
+		return 0, 0
+	}
+	bit := func(i int) byte { return b[i/8] >> (7 - i%8) & 1 }
+	pos := 2
+	if b[0]>>6 == 3 {
+		for {
+			pos += 3
+			if pos > len(b)*8-18 {
+				return 0, 0
+			}
+			if bit(pos-1) == 0 {
+				break
+			}
+		}
+	}
+	pos += 10
+	if bit(pos) != 0 {
+		if bit(pos+1)|bit(pos+2)|bit(pos+3) != 0 {
+			pos += 2
+		}
+		pos += 3
+	}
+	pos++
+	if pos+5 > len(b)*8 {
+		return 0, 0
+	}
+	idx := bit(pos+1)<<3 | bit(pos+2)<<2 | bit(pos+3)<<1 | bit(pos+4)
+	if bit(pos) == 0 {
+		if idx == 13 {
+			return 44100, 5 * 2048
+		}
+		return 0, 0
+	}
+	samples := [...]int{10010, 10000, 9600, 8008, 8000, 5005, 5000, 4800, 4004, 4000, 2400, 2002, 2000, 10240}
+	if int(idx) >= len(samples) {
+		return 0, 0
+	}
+	return 48000, samples[idx]
 }
 
 func readDTSHD(f *os.File, r *Record, b []byte) error {
@@ -94,43 +171,12 @@ func readDTSHD(f *os.File, r *Record, b []byte) error {
 		if e != nil || be.Uint32(ext) != 0x64582025 {
 			return errLayout
 		}
+		r.noEmbedded = true
 		r.Codec, r.Rate, r.Channels = "DTS-HD", core.rate, core.channels
 		return nil
 	}
-	var offset int64
-	for range 128 {
-		if offset > r.Size-16 {
-			return errLayout
-		}
-		chunk, e := headerAt(f, b, offset, 16)
-		if e != nil {
-			return e
-		}
-		offset += 16
-		size := be.Uint64(chunk[8:])
-		if size > uint64(r.Size-offset) {
-			return errLayout
-		}
-		if string(chunk[:8]) == "STRMDATA" {
-			if size < 16 {
-				return errLayout
-			}
-			p, e := headerAt(f, b, offset, 16)
-			if e != nil {
-				return e
-			}
-			core := dtsCore(p)
-			if core.rate > 0 && core.size >= 12 && uint64(core.size) <= size {
-				r.Rate, r.Channels = core.rate, core.channels
-			} else if be.Uint32(p) != 0x64582025 {
-				return errLayout
-			}
-			r.Codec = "DTS-HD"
-			return nil
-		}
-		offset += int64(size)
-	}
-	return errLayout
+	_, e := dtsChunks(f, r, b)
+	return e
 }
 
 func readSPDIF(_ *os.File, r *Record, b []byte) error {

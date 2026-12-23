@@ -40,7 +40,7 @@ func TestQuickLyricsKeepAllValues(t *testing.T) {
 		t.Fatal(e)
 	}
 	tt.Advance(time.Second)
-	if e := tt.Focus("内嵌歌词"); e != nil {
+	if e := tt.Focus("歌词文本"); e != nil {
 		t.Fatal(e)
 	}
 	tt.Key(ui.Cmd, ui.KeyA)

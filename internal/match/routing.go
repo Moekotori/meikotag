@@ -54,7 +54,7 @@ func (v Routes) permits(src, scope string, opt Options) bool {
 	return false
 }
 func sameRecording(a, b Candidate) bool {
-	return sameCredits(a.Query, b.Query) &&
+	return a.Edition().Conflict(b.Edition(), false) == "" && sameCredits(a.Query, b.Query) &&
 		a.Millis > 0 && b.Millis > 0 && a.Millis-b.Millis <= 2500 && b.Millis-a.Millis <= 2500 &&
 		(a.ISRC == "" || b.ISRC == "" || canonical(a.ISRC) == canonical(b.ISRC)) &&
 		(a.Album == "" || b.Album == "" || canonical(a.Album) == canonical(b.Album)) && !variant(a.Title, b.Title)

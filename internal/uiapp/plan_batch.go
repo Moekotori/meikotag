@@ -1,7 +1,6 @@
 package uiapp
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -46,50 +45,15 @@ func previewTagBytes(tags media.Tags) int {
 	return n
 }
 
-// The full record, including any embedded cover, lives only until this
-// track's proposal is built. The retained row normally has no image data.
-func (a *App) readPlanFile(ctx context.Context, o planOptions, id int64, row *planFile) (media.Summary, media.Record, error) {
-	row.before = o.pending[id]
-	row.original.ID = id
-	if row.before.onDisk {
-		d, e := a.readDraft(ctx, id)
-		if e != nil {
-			return media.Summary{}, media.Record{}, e
-		}
-		row.before = d
+func (a *App) readPlanFile(ctx context.Context, o planOptions, id int64, row *planFile) (media.Record, error) {
+	if err := row.loadDraft(ctx, a.db, o, id); err != nil {
+		return media.Record{}, err
 	}
 	t, err := a.db.Track(id)
 	if err != nil {
-		return t, media.Record{}, err
+		return media.Record{}, err
 	}
-	row.original.Summary = t
-	if o.folders != nil {
-		if err := a.db.CheckCompletion(ctx, t, o.folders); err != nil {
-			return t, media.Record{}, err
-		}
-	}
-	r, err := media.Read(t.Path)
-	if err != nil {
-		return t, media.Record{}, err
-	}
-	r.ID = id
-	if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && (row.before.stamp != r.Stamp || row.before.revision != "" && row.before.revision != r.Revision) {
-		return t, media.Record{}, media.ErrChanged
-	}
-	if o.mode != renameMode && o.folders == nil {
-		if err := a.db.CheckEcho(ctx, id, t.Path); err != nil {
-			return t, media.Record{}, err
-		}
-	}
-	row.original = r
-	if len(r.Cover) > 0 && (o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0 || o.batch != nil && (o.batch.drafts || o.batch.scope != "")) {
-		row.coverInfo = coverDescription(r.Cover, r.HasCover)
-	}
-	row.original.CompactArtwork()
-	if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
-		row.original.Cover = o.cover
-	}
-	return t, r, nil
+	return row.readOriginal(ctx, a.db, o, t)
 }
 
 func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan, error) {
@@ -97,14 +61,14 @@ func (a *App) makeBatchPlan(parent context.Context, p *reviewPlan) (*reviewPlan,
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var budget previewBudget
-	phase := "核对" + o.mode
+	phase := "核对" + modeLabel(o.mode)
 	if o.batch.networkMatch() {
 		phase = "联网匹配"
 	}
 	progress := a.trackProgress(ctx, phase, len(o.ids), false)
 	prepare := func(ctx context.Context, i int) (row planFile) {
 		defer progress(false)
-		_, r, err := a.readPlanFile(ctx, o, o.ids[i], &row)
+		r, err := a.readPlanFile(ctx, o, o.ids[i], &row)
 		if err != nil {
 			if ctx.Err() != nil {
 				return planFile{}

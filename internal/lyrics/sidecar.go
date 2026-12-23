@@ -121,38 +121,63 @@ func PreviewWordFile(path string, group []string) string {
 		return ""
 	}
 	var word, echo string
+	multipleEcho := false
 	for _, f := range group {
 		if f == path {
 			continue
 		}
-		switch {
-		case Companion(f) == Word:
+		name, _, _ := inputName(f)
+		switch Companion(f) {
+		case Word:
 			if word != "" {
 				return ""
 			}
 			word = f
-		case strings.HasSuffix(strings.ToLower(f), ".echo-lyrics.json") && Companion(f) == Main:
-			echo = f
+		case Main:
+			if strings.HasSuffix(strings.ToLower(name), ".echo-lyrics.json") {
+				multipleEcho = echo != ""
+				echo = f
+			}
 		}
 	}
 	if word != "" {
 		return word
 	}
+	if multipleEcho {
+		return ""
+	}
 	return echo
 }
 
-func pairedSuffix(suffix string) bool {
+// Keep the lookup priority separate from file-dialog order. Automatic
+// pairing only accepts specific JSON, XML and YAML names.
+var sidecarRank = func() map[string]int {
+	order := strings.Fields("lrc ttml vtt yrc qrc krc srt ass ssa trc lrcx snc txt echo-lyrics.json spl lys lyl lqe ksc awlrc elrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt lyrics.json lyrics.xml lyricsfile.yaml lyricsfile.yml lyrics lyric lyr tlrc rlrc ja.lrc zh.lrc en.lrc romaji.lrc trans.lrc sub lab")
+	ranks := make(map[string]int, len(order))
+	for i, suffix := range order {
+		ranks[suffix] = i + 1
+	}
+	return ranks
+}()
+
+func sidecarSuffix(suffix string) bool {
+	if sidecarRank[suffix] != 0 {
+		return true
+	}
 	marker, ext, ok := strings.Cut(suffix, ".")
 	return ok && (laneMarker(marker) != "" || languageMarker(marker)) &&
-		ext != "tlrc" && ext != "rlrc" && !strings.HasSuffix(ext, ".lrc") && slices.Contains(sidecarExtensions, ext)
+		ext != "tlrc" && ext != "rlrc" && !strings.HasSuffix(ext, ".lrc") && sidecarRank[ext] != 0
 }
 
 // SidecarBases lists possible stems or complete audio names without deciding
 // ownership. For example, "a.en.lrc" can belong to "a.flac" or "a.en.mp3".
 // The rename planner must detect that ambiguity before moving anything.
 func SidecarBases(name string) []string {
-	if plain, kind, ok := inputType(name); ok && kind != "" && kind != "miz" {
-		name = plain
+	// Renaming an attachment does not require being able to edit the
+	// container. Keep the full suffix on disk, and match the inner name.
+	name, ext, _ := inputName(name)
+	if !textExtension[ext] {
+		return nil
 	}
 	var bases []string
 	end := len(name)
@@ -163,7 +188,7 @@ func SidecarBases(name string) []string {
 			break
 		}
 		suffix := strings.ToLower(name[at+1:])
-		if slices.Contains(sidecarExtensions, suffix) || pairedSuffix(suffix) {
+		if sidecarSuffix(suffix) {
 			bases = append(bases, name[:at])
 		}
 		end = at
@@ -171,36 +196,46 @@ func SidecarBases(name string) []string {
 	return bases
 }
 
-// Reuse the single directory enumeration for both "song.lrc" and
-// "song.flac.lrc". Explicit paired lanes follow the primary candidates.
+// Prefer unqualified text, then the full audio name, then additional
+// lanes and compressed files. Classify each directory entry just once:
+// the ".it" in song.it.lrc can be a file extension or a language.
 func sidecarMatches(path string, found map[string]string) []string {
-	var paths, paired []string
-	for _, prefix := range []string{"", strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".") + "."} {
-		if prefix == "." {
-			continue
-		}
-		for _, ext := range sidecarExtensions {
-			if name := found[prefix+ext]; name != "" {
-				paths = append(paths, filepath.Join(filepath.Dir(path), name))
-			}
-		}
-		for suffix, name := range found {
-			rest, ok := strings.CutPrefix(suffix, prefix)
-			if !ok || slices.Contains(sidecarExtensions, rest) {
-				continue
-			}
-			// Compressed variants are uncommon. Check candidates already
-			// returned by the directory enumeration instead of probing disk.
-			if inner, kind := stripCompression(rest); kind != "" {
-				if !slices.Contains(sidecarExtensions, inner) && !pairedSuffix(inner) {
-					continue
-				}
-			} else if !pairedSuffix(rest) {
-				continue
-			}
-			paired = append(paired, filepath.Join(filepath.Dir(path), name))
-		}
+	if len(found) == 0 {
+		return nil
 	}
-	slices.Sort(paired)
-	return append(paths, paired...)
+	prefix := extension(path) + "."
+	type candidate struct {
+		name string
+		rank int
+	}
+	var matches []candidate
+	for suffix, name := range found {
+		rest, full := strings.CutPrefix(suffix, prefix)
+		rank := sidecarRank[rest]
+		if rank == 0 {
+			inner, _, _ := inputName(rest)
+			if !sidecarSuffix(inner) {
+				continue
+			}
+			rank = 2*len(sidecarRank) + 1
+		} else if full {
+			rank += len(sidecarRank)
+		}
+		matches = append(matches, candidate{name, rank})
+	}
+	if len(matches) == 0 {
+		return nil
+	}
+	slices.SortFunc(matches, func(a, b candidate) int {
+		if a.rank != b.rank {
+			return a.rank - b.rank
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	dir := filepath.Dir(path)
+	paths := make([]string, len(matches))
+	for i, m := range matches {
+		paths[i] = filepath.Join(dir, m.name)
+	}
+	return paths
 }

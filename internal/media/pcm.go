@@ -19,12 +19,16 @@ type PCMDecoder struct {
 	length, pos                 int64 // logical bytes across all spans
 	index                       int
 	buf                         []byte
+	fmtAt, fmtSize, declared    int64 // extended WAVE format and fact chunk
 }
 
-type pcmSpan struct{ file, start, end int64 }
+type pcmSpan struct {
+	file, start, end int64
+	plane            int64 // nonzero distance between channels in a planar block
+}
 
 func (d *PCMDecoder) add(file, n int64) {
-	d.spans = append(d.spans, pcmSpan{file, d.length, d.length + n})
+	d.spans = append(d.spans, pcmSpan{file: file, start: d.length, end: d.length + n})
 	d.length += n
 }
 
@@ -39,7 +43,12 @@ func OpenPCM(f *os.File) (*PCMDecoder, error) {
 	}
 	d := &PCMDecoder{f: f}
 	r := Record{Summary: Summary{Path: f.Name(), Format: fileFormat(f.Name()), Stamp: Stamp{Size: fi.Size()}}, Tags: Tags{}}
-	if StudioPCM(r.Format) {
+	if ExtraPCM(r.Format) {
+		if e := d.extraLayout(&r); e != nil {
+			return nil, e
+		}
+		d.bits, d.block = r.Bits, r.Bits*r.Channels/8
+	} else if StudioPCM(r.Format) {
 		head, e := readAt(f, 0, min(r.Size, 8192))
 		if e != nil {
 			return nil, e
@@ -156,13 +165,26 @@ func (d *PCMDecoder) Read(dst []float32) (int, error) {
 			d.buf = make([]byte, n)
 		}
 		data := d.buf[:n]
-		if _, e := d.f.ReadAt(data, s.file+(d.pos-s.start)); e != nil {
-			return done, e
-		}
 		count := n / d.block * d.channels
 		width := d.bits / 8
-		for i := range count {
-			dst[i] = d.sample(data[i*width:])
+		if s.plane != 0 {
+			size := n / d.channels
+			for ch := range d.channels {
+				at := s.file + int64(ch)*s.plane + (d.pos-s.start)/int64(d.channels)
+				if _, e := d.f.ReadAt(data[:size], at); e != nil {
+					return done, e
+				}
+				for i := range count / d.channels {
+					dst[i*d.channels+ch] = d.sample(data[i*width:])
+				}
+			}
+		} else {
+			if _, e := d.f.ReadAt(data, s.file+(d.pos-s.start)); e != nil {
+				return done, e
+			}
+			for i := range count {
+				dst[i] = d.sample(data[i*width:])
+			}
 		}
 		done += count
 		dst = dst[count:]

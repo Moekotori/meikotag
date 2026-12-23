@@ -35,6 +35,9 @@ func (a *App) dialogs() {
 		ui.Text(q.detail).Style(s.TextColor(body), s.FontSize(14), s.LineHeight(1.55))
 		ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
 			action("", "取消", button, func() { a.prompt.Set(nil) })
+			if q.chooseAlternative != nil {
+				action("", q.alternative, button, func() { a.prompt.Set(nil); q.chooseAlternative() })
+			}
 			action("", q.confirm, primary, func() { a.prompt.Set(nil); q.run() })
 		})
 	})
@@ -46,7 +49,6 @@ func (a *App) dialogs() {
 		ui.AlertButton{Label: "继续编辑"})
 }
 func (a *App) parallelPicker() {
-	ui.Text("并发").Style(caption)
 	v := ui.NewSignal(strconv.Itoa(a.parallel.Peek()))
 	options := make([]string, maxParallel)
 	for i := range options {

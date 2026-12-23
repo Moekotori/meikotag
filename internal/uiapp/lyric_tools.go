@@ -13,8 +13,10 @@ import (
 )
 
 type lyricImport struct {
-	lanes map[string]string
-	files []string
+	lanes     map[string]string
+	files     []string
+	ambiguous *lyrics.Document
+	key       string
 }
 
 var deskLanes = []string{lyrics.Main, lyrics.Trans, lyrics.Roman, lyrics.Kana, lyrics.Word}
@@ -78,6 +80,18 @@ func (d *lyricDesk) loadFiles(paths []string, key, charset string) {
 			}
 			if !d.main() && (len(p.lanes) > 1 || p.lanes[lyrics.Main] == "") {
 				d.a.c.Toast("当前轨道只接受一份原文")
+				return
+			}
+			if p.ambiguous != nil {
+				d.a.chooseLyricEncoding(*p.ambiguous, func(chosen lyrics.Document) {
+					if d.a.studio.Peek() != d {
+						return
+					}
+					p.lanes[p.key] = chosen.Text
+					p.files[0] = lyricName(p.key) + "   ·   " + filepath.Base(paths[0]) + "   ·   " + chosen.Encoding
+					p.ambiguous = nil
+					d.importing.Set(p)
+				})
 				return
 			}
 			d.importing.Set(p)

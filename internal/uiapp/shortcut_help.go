@@ -19,6 +19,9 @@ func (a *App) keyHints() []hintGroup {
 	for _, group := range a.workspaceKeys(d) {
 		h := hintGroup{title: group.name}
 		for _, k := range group.keys {
+			if a.quickKeyDisabled(k) {
+				continue
+			}
 			label := ui.ShortcutText(k.mods, k.key)
 			if n := len(h.rows); n > 0 && h.rows[n-1].name == k.name {
 				h.rows[n-1].keys += " / " + label
@@ -48,7 +51,7 @@ func (a *App) keyHints() []hintGroup {
 			{"从曲库移除（需确认）", "Delete"},
 		}}, hintGroup{"歌曲与批量窗口", []keyHint{
 			{"核对当前草稿", "Ctrl+D"},
-			{"在内嵌歌词中打轴", "Ctrl+T"},
+			{"在歌词中打轴", "Ctrl+T"},
 			{"筛选、应用布局、预览或暂存", "Ctrl+Enter"},
 		}})
 	} else {

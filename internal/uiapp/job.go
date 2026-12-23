@@ -35,9 +35,33 @@ type jobOptions struct {
 }
 
 func (j job) encodeOptions() string {
-	b, _ := json.Marshal(jobOptions{j.source, j.scope, j.threshold, j.drafts, j.emptyOnly, j.backup, j.values, j.options, j.output, j.exportArt, j.exportFormat != "", j.force, j.renames, j.exportFormat, j.skipInstrumental})
+	b, _ := json.Marshal(jobOptions{
+		Source: j.source, Scope: j.scope, Threshold: j.threshold,
+		Drafts: j.drafts, Empty: j.emptyOnly, Backup: j.backup, Force: j.force,
+		Values: j.values, Search: j.options, Output: j.output,
+		ExportArt: j.exportArt, ExportWords: j.exportFormat != "", ExportFormat: j.exportFormat,
+		Renames: j.renames, SkipInstrumental: j.skipInstrumental,
+	})
 	return string(b)
 }
+
+// Restore the approved choices, keeping a backup if either configuration
+// requires one. Older reports only stored the ExportWords switch.
+func (opt jobOptions) resume(previous library.BatchStats, retry, backup, hideEcho bool, parallel int) job {
+	if opt.ExportWords && opt.ExportFormat == "" {
+		opt.ExportFormat = "原文"
+	}
+	return job{
+		batchPanel: batchPanel{scope: opt.Scope, drafts: opt.Drafts},
+		source:     opt.Source, threshold: match.Threshold(opt.Threshold),
+		emptyOnly: opt.Empty, backup: opt.Backup || backup, force: opt.Force,
+		values: opt.Values, options: opt.Search, output: opt.Output,
+		exportArt: opt.ExportArt, exportFormat: opt.ExportFormat, renames: opt.Renames,
+		skipInstrumental: opt.SkipInstrumental, hideEcho: hideEcho, parallel: parallel,
+		previous: previous, retry: retry,
+	}
+}
+
 func (j job) profile() string {
 	if j.source != webSource || j.scope == "" {
 		return ""
@@ -72,9 +96,6 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 	if json.Unmarshal([]byte(r.Options), &opt) != nil {
 		a.c.Toast("此报告缺少批量选项，请重新选择曲目")
 		return
-	}
-	if opt.ExportWords && opt.ExportFormat == "" {
-		opt.ExportFormat = "原文"
 	}
 	opt.Threshold = match.Threshold(opt.Threshold)
 	if opt.Source == echoSource && a.hideEcho.Peek() {
@@ -123,7 +144,7 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 			return
 		}
 		a.report.Set(nil)
-		a.runJob(job{batchPanel: batchPanel{scope: opt.Scope, drafts: opt.Drafts}, source: opt.Source, threshold: opt.Threshold, emptyOnly: opt.Empty, backup: opt.Backup || a.backup.Peek(), values: opt.Values, options: opt.Search, force: opt.Force, output: opt.Output, exportArt: opt.ExportArt, exportFormat: opt.ExportFormat, skipInstrumental: opt.SkipInstrumental, hideEcho: a.hideEcho.Peek(), renames: opt.Renames, parallel: a.parallel.Peek(), previous: r.BatchStats, retry: retry})
+		a.runJob(opt.resume(r.BatchStats, retry, a.backup.Peek(), a.hideEcho.Peek(), a.parallel.Peek()))
 	})
 }
 

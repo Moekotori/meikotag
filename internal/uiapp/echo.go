@@ -281,7 +281,7 @@ func (a *App) echoDetail(e *editor) {
 					label = "使用游戏背景作封面"
 				}
 				action("image", label, button, func() {
-					a.ask(label+"？", d.CoverPath+"\n将载入当前草稿，可在封面页确认。保存后才会写入音频。", "载入", func() { a.readArt(e, d.CoverPath); a.tab.Set("cover") })
+					a.ask(label+"？", d.CoverPath+"\n将载入当前草稿，可在封面页确认。", "载入", func() { a.readArt(e, d.CoverPath); a.tab.Set("cover") })
 				}).Tooltip(d.CoverPath)
 			}
 			ui.Box().Style(rule)

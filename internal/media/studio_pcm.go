@@ -135,6 +135,11 @@ func inspectIRCAM(r *Record, b []byte) (a studioLayout, err error) {
 		return a, errLayout
 	}
 	a.start = 1024
+	if r.Tags != nil {
+		if note, _, ok := ircamNotes(b[16:1024], a.order); ok {
+			r.setDiscTag("COMMENT", fixedField(note))
+		}
+	}
 	r.Rate = int(math.Round(float64(math.Float32frombits(a.order.Uint32(b[4:])))))
 	r.Channels = int(a.order.Uint32(b[8:]))
 	switch t := a.order.Uint32(b[12:]); t {

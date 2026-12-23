@@ -3,12 +3,16 @@ package media
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"meikotag/internal/preview"
 )
 
 // Optional short interop check with real elementary streams. No actual
@@ -68,7 +72,7 @@ func TestExtraAudioInterop(t *testing.T) {
 			case "sbc":
 				lo = 135
 			}
-			if e != nil || r.Channels != tc.channels || r.Rate != tc.rate || r.Millis < lo || r.Millis > hi || !r.ExternalTags() {
+			if e != nil || r.Channels != tc.channels || r.Rate != tc.rate || r.Millis < lo || r.Millis > hi || !MayHaveCompanion(path) {
 				t.Fatalf("%v %+v %d %s", e, r.Summary, r.Channels, r.Codec)
 			}
 			if tc.mux == "au" || StudioPCM(r.Format) {
@@ -76,17 +80,36 @@ func TestExtraAudioInterop(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer f.Close()
 				d, err := OpenPCM(f)
 				if err != nil {
+					f.Close()
 					t.Fatal(err)
 				}
 				samples := make([]float32, 64)
-				if n, e := d.Read(samples); n <= 1 || e != nil || samples[2] == 0 {
+				n, e := d.Read(samples)
+				if err := d.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if n <= 1 || e != nil || samples[2] == 0 {
 					t.Fatal(n, e, samples[:4])
 				}
 			}
+			external, e := preview.Open(ctx, path, r.Millis)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = external.Prime(); e != nil {
+				external.Close()
+				t.Fatal("no preview", e)
+			}
+			var probe [256]float32
+			n, playErr := external.Read(probe[:])
+			external.Close()
+			if n < 2 || playErr != nil {
+				t.Fatal("preview", n, playErr)
+			}
 			before, _ := os.ReadFile(path)
+			checkEmbeddedFixture(t, r, before)
 			after, rec, e := Save(ctx, r, Patch{Tags: Tags{"TITLE": {"跨格式 🎶"}, "LYRICS": {"[00:01.00]春"}}}, true)
 			if e != nil || after.Title != "跨格式 🎶" || !after.HasLyrics {
 				t.Fatal(e, after.Summary)
@@ -99,5 +122,64 @@ func TestExtraAudioInterop(t *testing.T) {
 				t.Fatal("source changed")
 			}
 		})
+	}
+}
+
+// Local elementary streams from Dolby's AC-4 Online Delivery Kit.
+// Exercise normal program discovery instead of invoking a decoder here.
+func TestAC4Interop(t *testing.T) {
+	dir := os.Getenv("MEIKOTAG_AC4_SAMPLES")
+	if dir == "" {
+		t.Skip("requires LibreMPEG and local AC-4 samples")
+	}
+	for _, layout := range []string{"2ch_64kbps_", "514ch_192kbps_"} {
+		for _, fps := range []string{"25", "2997"} {
+			base := "Audio_ID_" + layout + fps + "fps_ac4.ac4"
+			t.Run(base, func(t *testing.T) {
+				r, err := Read(filepath.Join(dir, base))
+				expected := int64(32000)
+				if fps == "2997" {
+					expected = 32032
+				}
+				if err != nil || r.Rate != 48000 || r.Millis != expected || !r.ExternalTags() {
+					t.Fatal(err, r.Summary)
+				}
+				d, err := preview.Open(t.Context(), r.Path, r.Millis)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				if err = d.Prime(); err != nil {
+					t.Fatal(err)
+				}
+				read := func(n int) []float32 {
+					got := make([]float32, n)
+					for p := 0; p < n; {
+						k, e := d.Read(got[p:])
+						if e != nil || k < 1 {
+							t.Fatal(e, p)
+						}
+						p += k
+					}
+					return got
+				}
+				before := read(48000 * 2)
+				var peak float64
+				for _, v := range before {
+					peak = max(peak, math.Abs(float64(v)))
+				}
+				if !(peak > 1e-5 && peak < 8) {
+					t.Fatal("peak", peak)
+				}
+				if err = d.SetPosition(24000); err != nil {
+					t.Fatal(err)
+				}
+				at := read(4096)
+				t.Log("duration estimate", r.Millis, "peak", peak)
+				if !slices.Equal(before[48000:48000+len(at)], at) {
+					t.Fatal("seek mismatch")
+				}
+			})
+		}
 	}
 }

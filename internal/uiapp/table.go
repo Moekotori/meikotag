@@ -173,7 +173,7 @@ func (a *App) tableDialog(p *library.TablePreview, panel ui.Element) {
 	})
 	panel.Style(s.Width(796), s.MaxWidth(s.Percent(94)), s.Height(544), s.MaxHeight(s.Percent(89)), s.Padding(22), s.Gap(12), s.Radius(14), enter)
 	dialogTitle("table-2", "核对表格差异", dismiss)
-	ui.Text(fmt.Sprintf("已核对 %s 首，%s 首有变化，共 %s 个字段。确认后载入草稿，保存时再写入音乐文件。", count(p.Rows), count(p.Tracks), count(p.Fields))).Style(caption)
+	ui.Text(fmt.Sprintf("已核对 %s 首，%s 首有变化，共 %s 个字段。确认后载入草稿，仍需保存。", count(p.Rows), count(p.Tracks), count(p.Fields))).Style(caption)
 	seq := ui.NewSignal(1)
 	ui.DynamicOn(seq.Get, func(page int) {
 		ctx, cancel := context.WithCancel(a.ctx)

@@ -81,6 +81,7 @@ func TestChipContainers(t *testing.T) {
 				be.PutUint32(b[16:], 4)
 				copy(b[24:], "comp")
 				be.PutUint16(b[28:], 240)
+				be.PutUint16(b[62:], hcaCRC(b[:62]))
 			case "fsb":
 				copy(b, "FSB5")
 				le.PutUint32(b[4:], 1)

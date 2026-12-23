@@ -30,6 +30,7 @@ type layout struct {
 	v1                       []byte
 	idStart, idEnd, appendAt int64
 	parentSizeAt, parentLen  int64
+	dstIndexSize             int64
 	info                     []splice
 	aiffText                 []splice
 	wide, large              bool
@@ -182,7 +183,7 @@ func (l *layout) dff(h []byte) error {
 	if l.appendAt > l.r.Size || l.appendAt < 16 {
 		return errLayout
 	}
-	var sound int64
+	var sound, dstFrames int64
 	var walk func(int64, int64, bool) error
 	walk = func(off, limit int64, inProp bool) error {
 		for steps := 0; off+12 <= limit; steps++ {
@@ -239,6 +240,21 @@ func (l *layout) dff(h []byte) error {
 			case "DST ":
 				sound = n
 				l.r.Codec = "DST"
+				if n >= 18 {
+					t, e := readAt(l.src, pos, 18)
+					if e != nil {
+						return e
+					}
+					if string(t[:4]) == "FRTE" && be.Uint64(t[4:]) == 6 && be.Uint16(t[16:]) == 75 {
+						dstFrames = int64(be.Uint32(t[12:]))
+						l.r.Stream.Offset, l.r.Stream.Size = pos, n
+					}
+				}
+			case "DSTI":
+				if l.r.Stream.Index != 0 && l.preparing {
+					return errLayout
+				}
+				l.r.Stream.Index, l.dstIndexSize = pos, n
 			}
 			off = next
 		}
@@ -249,6 +265,13 @@ func (l *layout) dff(h []byte) error {
 	}
 	if sound == 0 {
 		return errLayout
+	}
+	if l.r.Codec == "DST" && dstFrames > 0 && dstFrames <= sound/12 && l.r.Rate > 0 && l.r.Rate%75 == 0 {
+		l.r.Millis = dstFrames * 1000 / 75
+		l.r.Stream.Samples = dstFrames * int64(l.r.Rate/75)
+		if l.dstIndexSize != dstFrames*12 {
+			l.r.Stream.Index = 0
+		}
 	}
 	if l.r.Codec == "DSD" && l.r.Rate > 0 && l.r.Channels > 0 {
 		l.r.Millis = sound * 8000 / int64(l.r.Rate) / int64(l.r.Channels)
@@ -295,7 +318,7 @@ func (l *layout) wave(h []byte) error {
 			}
 		}
 	}
-	var extended, data, byteRate, block int64
+	var extended, data, byteRate, block, fact int64
 	var gotData bool
 	infos := make(Tags)
 	var bwf []byte
@@ -365,10 +388,15 @@ func (l *layout) wave(h []byte) error {
 					return errLayout
 				}
 				l.pcm.codec, l.pcm.block, l.pcm.bits = codec, int(block), int(l.order.Uint16(b[14:]))
+				l.pcm.fmtAt, l.pcm.fmtSize = pos, n
 			}
 			switch codec {
 			case 1:
 				r.Codec = "PCM"
+			case 2:
+				r.Codec = "MS ADPCM"
+			case 17:
+				r.Codec = "IMA ADPCM"
 			case 3:
 				r.Codec = "IEEE Float"
 			case 6:
@@ -377,6 +405,17 @@ func (l *layout) wave(h []byte) error {
 				r.Codec = "µ-Law"
 			default:
 				r.Codec = fmt.Sprintf("WAVE 0x%04X", codec)
+			}
+		case "fact":
+			if n >= 4 {
+				b, e := readAt(l.src, pos, 4)
+				if e != nil {
+					return e
+				}
+				fact = int64(l.order.Uint32(b))
+				if l.pcm != nil {
+					l.pcm.declared = fact
+				}
 			}
 		case "data":
 			if l.pcm != nil && n > 0 {
@@ -428,6 +467,9 @@ func (l *layout) wave(h []byte) error {
 	if byteRate > 0 {
 		r.Millis = data * 1000 / byteRate
 		r.Kbps = int(byteRate * 8 / 1000)
+	}
+	if (r.Codec == "MS ADPCM" || r.Codec == "IMA ADPCM") && fact > 0 && fact < 0xffffffff {
+		r.Millis = sampleTime(fact, r.Rate)
 	}
 	for k, v := range infos {
 		if r.Tags.First(k) == "" {
@@ -547,7 +589,13 @@ func (l *layout) edits(p Patch) ([]splice, error) {
 		slices.SortFunc(parts, func(a, b splice) int { return int(a.start - b.start) })
 		return parts, nil
 	}
-	tag, err := l.tag.apply(p)
+	wire := p
+	var err error
+	wire.Tags, err = packedNumbers(l.r.Tags, p.Tags, false)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := l.tag.apply(wire)
 	if err != nil {
 		return nil, err
 	}
@@ -559,7 +607,7 @@ func (l *layout) edits(p Patch) ([]splice, error) {
 		l.idStart, l.idEnd = l.appendAt, l.appendAt
 	}
 	parts = l.spliceID3(parts, id, tag)
-	if l.v1 != nil {
+	if l.v1 != nil && p.id3Target == 0 {
 		if data := patchV1(l.v1, p.Tags); data != nil {
 			parts = append(parts, splice{l.r.Size - 128, l.r.Size, data})
 		}
@@ -591,6 +639,15 @@ func (l *layout) edits(p Patch) ([]splice, error) {
 		put64(12, l.r.Size+delta, le)
 		put64(20, l.idStart, le)
 	case l.kind == "FRM8":
+		if delta != 0 && l.dstIndexSize != 0 && l.r.Codec == "DST" && (l.r.Stream.Offset == 0 || l.idStart < l.r.Stream.Offset) {
+			index, e := l.shiftDSTIndex(delta)
+			if e != nil {
+				return nil, e
+			}
+			if index.data != nil {
+				parts = append(parts, index)
+			}
+		}
 		put64(4, newEnd-12, be)
 		if l.parentSizeAt != 0 {
 			put64(l.parentSizeAt, l.parentLen+delta, be)

@@ -28,9 +28,6 @@ const (
 	masterOffset = 510 * sector
 )
 
-func (r Record) ExternalTags() bool {
-	return r.Format == RawDSD || r.Format == SACD || extraFormats[r.Format] != nil
-}
 func TagPath(path string) string { return path + ".meikotag" }
 func MayHaveCompanion(path string) bool {
 	ext := extension(path)
@@ -149,7 +146,19 @@ func (r *Record) readMaster(f *os.File, toc []byte) error {
 			r.setDiscTag("TRACKTOTAL", strconv.Itoa(int(area[69])))
 		}
 		if area[65] < 60 && area[66] < 75 {
-			r.Millis = (int64(area[64])*60+int64(area[65]))*1000 + int64(area[66])*1000/75
+			frames := (int64(area[64])*60+int64(area[65]))*75 + int64(area[66])
+			r.Millis = frames * 1000 / 75
+			// Audio sector numbers are inclusive. Keep the exact 75 Hz
+			// timebase for seeking, without touching any audio during scan.
+			first, last := int64(be.Uint32(area[72:])), int64(be.Uint32(area[76:]))
+			mode := area[21] & 15
+			if area[20] == 4 && (mode == 0 || mode == 2 || mode == 3) && frames > 0 && first >= start/sector+int64(u16(area[10:])) && last >= first && last < r.Size/sector && (r.Channels == 2 || r.Channels == 5 || r.Channels == 6) {
+				r.Stream.Offset, r.Stream.Size = first*sector, (last-first+1)*sector
+				r.Stream.Samples, r.Stream.Block = frames*37632, 1
+				if mode == 0 {
+					r.Codec = "DST"
+				}
+			}
 		}
 		break
 	}

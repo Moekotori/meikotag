@@ -131,3 +131,19 @@ func TestOnlineDiffHonorsTotalsAndExistingArtwork(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestVersionBase(t *testing.T) {
+	for title, want := range map[string]string{
+		"We Live Forever": "We Live Forever", "Live and Learn": "Live and Learn", "I Live For You": "I Live For You",
+		"Deliver": "Deliver", "My Cover Story": "My Cover Story", "Only (Oliver)": "Only (Oliver)",
+		"Song - Live": "Song", "Song_Inst.": "Song", "Song（翻唱）": "Song", "Song【Acoustic】": "Song",
+		"Song (DJ Remix)": "Song", "Song (Live in Osaka)": "Song", "Song (feat. Oliver)": "Song (feat. Oliver)",
+		"Song - Live at Tokyo": "Song", "Song - 2024 Remaster": "Song", "Song (Karaoke Version)": "Song",
+		"Song (We Live Forever)": "Song (We Live Forever)", "Song (My Cover Story)": "Song (My Cover Story)",
+		"We Live in Hope": "We Live in Hope", "Song - Live and Learn": "Song - Live and Learn",
+	} {
+		if got := VersionBase(title); got != want {
+			t.Errorf("%q: %q, want %q", title, got, want)
+		}
+	}
+}

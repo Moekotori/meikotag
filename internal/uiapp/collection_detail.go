@@ -88,9 +88,9 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 						facts = append(facts, fmt.Sprintf("%d kbps", song.Kbps))
 					}
 					ui.Text(strings.Join(facts, "  ·  ")).Style(caption).Tooltip(strings.Join(facts, "  ·  "))
-					text := "无内嵌歌词"
+					text := "标签中无歌词"
 					if song.HasLyrics {
-						text = "有内嵌歌词"
+						text = "标签中有歌词"
 					}
 					if song.HasCover {
 						text += "  ·  有封面"

@@ -15,7 +15,8 @@ import (
 // and build tags, including the native list and its fallback.
 func TestModuleBoundaries(t *testing.T) {
 	allowed := map[string][]string{
-		"analysis":    nil,
+		"analysis":    {"decoderpath"},
+		"decoderpath": nil,
 		"artwork":     nil,
 		"audition":    {"media", "dsd", "preview"},
 		"boundedfile": nil,
@@ -28,8 +29,8 @@ func TestModuleBoundaries(t *testing.T) {
 		"playlist":    {"charset"},
 		"library":     {"echo", "media", "lyrics", "playlist"},
 		"update":      nil,
-		"uiapp":       {"artwork", "audition", "boundedfile", "charset", "echo", "library", "lyrics", "match", "media", "organize", "update"},
-		"preview":     nil,
+		"uiapp":       {"analysis", "artwork", "audition", "boundedfile", "charset", "echo", "library", "lyrics", "match", "media", "organize", "update"},
+		"preview":     {"decoderpath"},
 		"dsd":         nil,
 		"lazyregexp":  nil,
 	}

@@ -2,25 +2,26 @@ package uiapp
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"strconv"
+	"sync"
 	"time"
 )
 
 func (a *App) savePrefsSoon() {
-	if a.prefPending != nil {
-		a.prefPending()
+	if a.prefs.pending != nil {
+		a.prefs.pending()
 	}
-	a.prefPending = a.c.After(250*time.Millisecond, a.savePrefs)
+	a.prefs.pending = a.c.After(250*time.Millisecond, a.savePrefs)
 }
 
 func (a *App) savePrefs() {
 	v := a.appearance
-	if a.prefPending != nil {
-		a.prefPending()
-		a.prefPending = nil
+	if a.prefs.pending != nil {
+		a.prefs.pending()
+		a.prefs.pending = nil
 	}
-	seq := a.prefSeq.Add(1)
 	choices, _ := json.Marshal(a.choices)
 	settings := map[string]string{
 		"parallel":      strconv.Itoa(a.parallel.Peek()),
@@ -42,38 +43,88 @@ func (a *App) savePrefs() {
 		// Never retain credentials or silently reactivate an older host.
 		settings["updateMirror"] = ""
 	}
-	for key, recent := range map[string]recipe{"lastRules": a.work.lastRules, "lastFilter": a.work.lastFilter} {
-		if recent.Mode != "" {
-			if data, err := json.Marshal(recent); err == nil && len(data) <= 128<<10 {
-				settings[key] = string(data)
-			}
-		}
+	if v := a.work.lastRules.encoded; v != "" {
+		settings["lastRules"] = v
 	}
-	a.prefWrites.Add(1)
-	go func() {
-		defer a.prefWrites.Done()
-		a.prefLock.Lock()
-		defer a.prefLock.Unlock()
-		if seq != a.prefSeq.Load() {
+	if v := a.work.lastFilter.encoded; v != "" {
+		settings["lastFilter"] = v
+	}
+	saved := a.work.saving
+	a.prefs.submit(settings, a.db.SetPreferences, func(err error) {
+		if a.ctx.Err() != nil || err == nil && saved == nil {
 			return
 		}
-		// Compare with the last committed values, never with a skipped
-		// snapshot. A slider change need not rewrite all saved recipes.
-		for k, v := range settings {
-			if old, ok := a.prefSaved[k]; ok && old == v {
-				delete(settings, k)
+		a.c.Post(func() {
+			if err != nil {
+				if saved != nil && saved == a.work.saving {
+					a.notice(fmt.Errorf("预设「%s」保存失败，本次仍可使用 · %w", saved.Name, err))
+				} else {
+					a.notice(fmt.Errorf("偏好设置保存失败 · %w", err))
+				}
+				return
 			}
-		}
-		if err := a.db.SetPreferences(settings); err != nil {
-			if a.ctx.Err() == nil {
-				a.c.Post(func() { a.notice(err) })
+			if saved != nil && saved == a.work.saving {
+				a.work.saving = nil
+				a.c.Toast("已保存「" + saved.Name + "」")
 			}
+		})
+	})
+}
+
+// One worker per window, at most one queued snapshot. New snapshots contain
+// all active settings, including any preset still waiting for confirmation.
+type preferenceWriter struct {
+	pending   func() // UI timer
+	mu        sync.Mutex
+	next      *preferenceWrite
+	running   bool
+	writes    sync.WaitGroup
+	committed map[string]string // worker only
+}
+
+type preferenceWrite struct {
+	values map[string]string
+	done   func(error)
+}
+
+func (p *preferenceWriter) submit(values map[string]string, write func(map[string]string) error, done func(error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.next = &preferenceWrite{values: values, done: done}
+	if !p.running {
+		p.running = true
+		p.writes.Go(func() { p.drain(write) })
+	}
+}
+
+func (p *preferenceWriter) drain(write func(map[string]string) error) {
+	for {
+		p.mu.Lock()
+		current := p.next
+		if current == nil {
+			p.running = false
+			p.mu.Unlock()
 			return
 		}
-		if a.prefSaved == nil {
-			a.prefSaved = settings
-		} else {
-			maps.Copy(a.prefSaved, settings)
+		p.next = nil
+		p.mu.Unlock()
+		values := current.values
+		for key, value := range values {
+			if old, ok := p.committed[key]; ok && old == value {
+				delete(values, key)
+			}
 		}
-	}()
+		var err error
+		if len(values) > 0 {
+			err = write(values)
+			if err == nil {
+				if p.committed == nil {
+					p.committed = values
+				} else {
+					maps.Copy(p.committed, values)
+				}
+			}
+		}
+		current.done(err)
+	}
 }

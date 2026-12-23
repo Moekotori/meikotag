@@ -22,7 +22,7 @@ var (
 	syncTag      = lazyregexp.New(`(?i)<sync\b[^>]*\bstart\s*=\s*["']?(\d+)[^>]*>`)
 	sbvRow       = lazyregexp.New(`(?m)^(\d{1,3}:\d\d:\d\d\.\d{1,3}),(\d{1,3}:\d\d:\d\d\.\d{1,3})[ \t]*$`)
 	subText      = lazyregexp.New(`(?is)<(text|p)\b([^>]*)>(.*?)</(?:text|p)>`)
-	subAttr      = lazyregexp.New(`(?i)\b(start|dur|t|d)=["']([\d.]+)["']`)
+	subAttr      = lazyregexp.New(`(?:^|\s)([A-Za-z_:][\w:.-]*)\s*=\s*("[^"]*"|'[^']*')`)
 	subWord      = lazyregexp.New(`(?is)<s\b([^>]*)>(.*?)</s>`)
 	subHead      = lazyregexp.New(`(?is)<(?:text|p)\b[^>]*>`)
 	rawBreak     = lazyregexp.New(`(?i)<br\s*/?>`)
@@ -99,7 +99,7 @@ func timed(start, end int64, body string) echoLyric {
 	}
 	return l
 }
-func (l *echoLyric) syllable(start, end int64, body string) {
+func (l *echoLyric) addWord(start, end int64, body string) {
 	if body == "" {
 		return
 	}
@@ -108,7 +108,24 @@ func (l *echoLyric) syllable(start, end int64, body string) {
 		w.End = &end
 	}
 	l.Words = append(l.Words, w)
-	l.Text += body
+}
+
+// Join once per line. Appending to the full line at every timing mark
+// recopies all preceding text, especially on long caption events.
+func (l *echoLyric) wordText() string {
+	if len(l.Words) == 1 {
+		return l.Words[0].Text
+	}
+	size := 0
+	for _, w := range l.Words {
+		size += len(w.Text)
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for _, w := range l.Words {
+		b.WriteString(w.Text)
+	}
+	return b.String()
 }
 
 func structured(kind, text string) []echoLyric {
@@ -128,200 +145,15 @@ func structured(kind, text string) []echoLyric {
 			}
 		}
 	case "KSC":
-		for _, m := range kscRow.FindAllStringSubmatch(text, -1) {
-			start, end := parseClock(m[1]), parseClock(m[2])
-			if start < 0 || end <= start {
-				continue
-			}
-			l := timed(start, end, "")
-			parts := groupedChar.FindAllString(strings.ReplaceAll(m[3], "''", "'"), -1)
-			lengths := strings.Split(m[4], ",")
-			for i, p := range parts {
-				p = strings.TrimSuffix(strings.TrimPrefix(p, "["), "]")
-				if len(lengths) != len(parts) {
-					l.Text += p
-					continue
-				}
-				next := min(end, start+number(strings.TrimSpace(lengths[i])))
-				l.syllable(start, next, p)
-				start = next
-			}
-			lines = append(lines, l)
-		}
+		return kscLines(text)
 	case "LQE":
-		matches := quickSection.FindAllStringSubmatchIndex(text, -1)
-		for i, m := range matches {
-			end := len(text)
-			if i+1 < len(matches) {
-				end = matches[i+1][0]
-			}
-			section := strings.TrimSpace(text[m[1]:end])
-			switch strings.ToLower(text[m[2]:m[3]]) {
-			case "lyrics":
-				switch strings.ToLower(text[m[4]:m[5]]) {
-				case "lyricify syllable":
-					lines = structured("LYS", section)
-				case "lyricify lines":
-					lines = structured("LYL", section)
-				default:
-					lines = structured("SPL", section)
-				}
-			default:
-				roman := strings.EqualFold(text[m[2]:m[3]], "pronunciation")
-				indexed := make(map[int64]int, len(lines))
-				for j, l := range lines {
-					indexed[l.at()] = j
-				}
-				for _, v := range structured("SPL", section) {
-					if j, ok := indexed[v.at()]; ok {
-						if roman {
-							lines[j].Roman = v.Text
-						} else {
-							lines[j].Translation = v.Text
-						}
-					}
-				}
-			}
-		}
+		return quickExportLines(text)
 	case "LYS", "LYL", "MPL2", "SPL", "TRC":
-		var offset int64
-		if m := lineOffset.FindStringSubmatch(text); m != nil {
-			offset = number(m[1])
-		}
-		for _, row := range strings.Split(text, "\n") {
-			row = strings.TrimSpace(row)
-			if len(row) == 0 || len(row) > 65536 || row[0] != '[' {
-				continue
-			}
-			var l echoLyric
-			switch kind {
-			case "LYS":
-				prop := role.FindStringSubmatch(row)
-				if prop == nil {
-					continue
-				}
-				code := number(prop[1])
-				pos := len(prop[0])
-				for _, m := range word.FindAllStringSubmatchIndex(row, -1) {
-					start := number(row[m[2]:m[3]])
-					end := start + number(row[m[4]:m[5]])
-					if l.Time == nil {
-						l.Time = &start
-					}
-					l.End = &end
-					l.syllable(start, end, row[pos:m[0]])
-					pos = m[1]
-				}
-				if l.Time == nil || pos != len(row) {
-					continue
-				}
-				if code%3 != 0 {
-					l.Agent = fmt.Sprintf("v%d", code%3)
-				}
-				if code >= 6 && len(lines) > 0 {
-					owner := &lines[len(lines)-1]
-					owner.Background = append(owner.Background, l)
-					continue
-				}
-			case "LYL", "MPL2":
-				pat, scale := wordHead, int64(1)
-				if kind == "MPL2" {
-					pat, scale = shortPair, 100
-				}
-				m := pat.FindStringSubmatch(row)
-				if m == nil || !strings.HasPrefix(row, m[0]) {
-					continue
-				}
-				l = timed(number(m[1])*scale, number(m[2])*scale, strings.ReplaceAll(row[len(m[0]):], "|", "\n"))
-			case "SPL", "TRC":
-				m := LRCStamp.FindStringSubmatch(row)
-				if m == nil || !strings.HasPrefix(row, m[0]) {
-					continue
-				}
-				start := max(0, stamp(m)-offset)
-				l = timed(start, 0, "")
-				if kind == "TRC" {
-					data := row[len(m[0]):]
-					idx := durationTag.FindAllStringSubmatchIndex(data, -1)
-					for i, k := range idx {
-						to := len(data)
-						if i+1 < len(idx) {
-							to = idx[i+1][0]
-						}
-						end := start + number(data[k[2]:k[3]])
-						l.syllable(start, end, data[k[1]:to])
-						start = end
-						l.End = &end
-					}
-					if len(idx) == 0 {
-						l.Text = data
-					}
-				} else {
-					l.Words = wordsFromLRC(row, offset)
-					l.Text = LRCStamp.ReplaceAllString(row, "")
-					if len(l.Words) > 0 {
-						l.End = l.Words[len(l.Words)-1].End
-						if last := strings.LastIndexByte(row, '['); last > 0 {
-							if t := LRCStamp.FindStringSubmatch(row[last:]); t != nil && len(t[0]) == len(row)-last {
-								if end := stamp(t) - offset; end > start && (l.End == nil || end > *l.End) {
-									l.End = &end
-								}
-							}
-						}
-					}
-				}
-			}
-			if l.Text != "" {
-				lines = append(lines, l)
-			}
-		}
+		return bracketLines(kind, text)
 	case "SBV", "SUB", "SAMI":
-		pat := sbvRow
-		if kind == "SAMI" {
-			pat = syncTag
-		}
-		idx := pat.FindAllStringSubmatchIndex(text, -1)
-		for i, m := range idx {
-			to := len(text)
-			if i+1 < len(idx) {
-				to = idx[i+1][0]
-			}
-			body := cleanXML(text[m[1]:to])
-			if body == "" {
-				continue
-			}
-			start := number(text[m[2]:m[3]])
-			end := int64(0)
-			if kind == "SBV" || kind == "SUB" {
-				start = parseClock(text[m[2]:m[3]])
-				end = parseClock(text[m[4]:m[5]])
-				if kind == "SUB" {
-					body = subBreak.ReplaceAllString(body, "\n")
-				}
-			} else if i+1 < len(idx) {
-				end = number(text[idx[i+1][2]:idx[i+1][3]])
-			}
-			lines = append(lines, timed(start, end, body))
-		}
+		return captionLines(kind, text)
 	case "YTT":
-		for _, m := range subText.FindAllStringSubmatch(text, -1) {
-			start, dur := subTimes(m[2])
-			if start < 0 {
-				continue
-			}
-			l := timed(start, start+dur, "")
-			words := subWord.FindAllStringSubmatch(m[3], -1)
-			for _, w := range words {
-				offset, _ := subTimes(w[1])
-				l.syllable(start+max(0, offset), 0, html.UnescapeString(xmlTag.ReplaceAllString(w[2], "")))
-			}
-			if len(l.Words) == 0 {
-				l.Text = cleanXML(m[3])
-			}
-			if l.Text != "" {
-				lines = append(lines, l)
-			}
-		}
+		return yttLines(text)
 	case "BCC", "JSON3", "Lyrics JSON":
 		return jsonLines(kind, text)
 	case "Lyrics YAML":
@@ -330,21 +162,299 @@ func structured(kind, text string) []echoLyric {
 	return lines
 }
 
-func cleanXML(s string) string {
-	return strings.TrimSpace(html.UnescapeString(xmlTag.ReplaceAllString(rawBreak.ReplaceAllString(s, "\n"), "")))
+func kscLines(text string) []echoLyric {
+	var lines []echoLyric
+	for _, m := range kscRow.FindAllStringSubmatch(text, -1) {
+		start, end := parseClock(m[1]), parseClock(m[2])
+		if start < 0 || end <= start {
+			continue
+		}
+		l := timed(start, end, "")
+		parts := groupedChar.FindAllString(strings.ReplaceAll(m[3], "''", "'"), -1)
+		lengths := strings.Split(m[4], ",")
+		for i, p := range parts {
+			p = strings.TrimSuffix(strings.TrimPrefix(p, "["), "]")
+			parts[i] = p
+			if len(lengths) != len(parts) {
+				continue
+			}
+			next := min(end, start+number(strings.TrimSpace(lengths[i])))
+			l.addWord(start, next, p)
+			start = next
+		}
+		l.Text = strings.Join(parts, "")
+		lines = append(lines, l)
+	}
+
+	return lines
 }
+
+func quickExportLines(text string) []echoLyric {
+	var lines, translations, pronunciation []echoLyric
+	matches := quickSection.FindAllStringSubmatchIndex(text, -1)
+	for i, m := range matches {
+		end := len(text)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		section := strings.TrimSpace(text[m[1]:end])
+		switch strings.ToLower(text[m[2]:m[3]]) {
+		case "lyrics":
+			kind := "SPL"
+			switch strings.ToLower(strings.TrimSpace(text[m[4]:m[5]])) {
+			case "lyricify syllable":
+				kind = "LYS"
+			case "lyricify lines":
+				kind = "LYL"
+			}
+			lines = bracketLines(kind, section)
+		case "translation":
+			translations = append(translations, bracketLines("SPL", section)...)
+		case "pronunciation":
+			pronunciation = append(pronunciation, bracketLines("SPL", section)...)
+		}
+	}
+
+	// Section order is independent of the order of rows within each track.
+	for _, lane := range []struct {
+		key  string
+		rows []echoLyric
+	}{{Trans, translations}, {Roman, pronunciation}} {
+		if len(lane.rows) == 0 {
+			continue
+		}
+		at := indexEchoLines(lines)
+		for _, l := range lane.rows {
+			if i, ok := at.take(l.at()); ok {
+				if lane.key == Trans {
+					lines[i].Translation = l.Text
+				} else {
+					lines[i].Roman = l.Text
+				}
+			}
+		}
+	}
+	return lines
+}
+
+func bracketLines(kind, text string) []echoLyric {
+	var lines []echoLyric
+	var offset int64
+	if m := lineOffset.FindStringSubmatch(text); m != nil {
+		offset = number(m[1])
+	}
+	for row := range strings.SplitSeq(text, "\n") {
+		row = strings.TrimSpace(row)
+		if len(row) == 0 || len(row) > 65536 || row[0] != '[' {
+			continue
+		}
+		var l echoLyric
+		switch kind {
+		case "LYS":
+			prop := role.FindStringSubmatch(row)
+			if prop == nil {
+				continue
+			}
+			code := number(prop[1])
+			pos := len(prop[0])
+			for _, m := range word.FindAllStringSubmatchIndex(row, -1) {
+				start := number(row[m[2]:m[3]])
+				end := start + number(row[m[4]:m[5]])
+				if l.Time == nil {
+					l.Time = &start
+				}
+				l.End = &end
+				l.addWord(start, end, row[pos:m[0]])
+				pos = m[1]
+			}
+			if l.Time == nil || pos != len(row) {
+				continue
+			}
+			l.Text = l.wordText()
+			if code%3 != 0 {
+				l.Agent = fmt.Sprintf("v%d", code%3)
+			}
+			if code >= 6 && len(lines) > 0 {
+				owner := &lines[len(lines)-1]
+				owner.Background = append(owner.Background, l)
+				continue
+			}
+		case "LYL", "MPL2":
+			pat, scale := wordHead, int64(1)
+			if kind == "MPL2" {
+				pat, scale = shortPair, 100
+			}
+			m := pat.FindStringSubmatch(row)
+			if m == nil || !strings.HasPrefix(row, m[0]) {
+				continue
+			}
+			l = timed(number(m[1])*scale, number(m[2])*scale, strings.ReplaceAll(row[len(m[0]):], "|", "\n"))
+		case "SPL", "TRC":
+			m := LRCStamp.FindStringSubmatch(row)
+			if m == nil || !strings.HasPrefix(row, m[0]) {
+				continue
+			}
+			start := max(0, stamp(m)-offset)
+			if kind == "TRC" {
+				l = trcLine(start, row[len(m[0]):])
+			} else {
+				l = timed(start, 0, LRCStamp.ReplaceAllString(row, ""))
+				l.Words = wordsFromLRC(row, offset)
+				if len(l.Words) > 0 {
+					l.End = l.Words[len(l.Words)-1].End
+					if last := strings.LastIndexByte(row, '['); last > 0 {
+						if t := LRCStamp.FindStringSubmatch(row[last:]); t != nil && len(t[0]) == len(row)-last {
+							if end := stamp(t) - offset; end > start && (l.End == nil || end > *l.End) {
+								l.End = &end
+							}
+						}
+					}
+				}
+			}
+		}
+		if l.Text != "" {
+			lines = append(lines, l)
+		}
+	}
+
+	return lines
+}
+
+// A prefix without a duration belongs to the first visible segment.
+// Consecutive empty duration tags remain gaps in the timeline.
+func trcLine(start int64, data string) echoLyric {
+	l := timed(start, 0, "")
+	idx := durationTag.FindAllStringSubmatchIndex(data, -1)
+	if len(idx) == 0 {
+		l.Text = data
+		return l
+	}
+	prefix := data[:idx[0][0]]
+	for i, k := range idx {
+		to := len(data)
+		if i+1 < len(idx) {
+			to = idx[i+1][0]
+		}
+		end := start + number(data[k[2]:k[3]])
+		if body := data[k[1]:to]; body != "" {
+			l.addWord(start, end, prefix+body)
+			prefix = ""
+		}
+		start = end
+		l.End = &end
+	}
+	l.Text = prefix + l.wordText()
+	return l
+}
+
+func captionLines(kind, text string) []echoLyric {
+	var lines []echoLyric
+	pat := sbvRow
+	if kind == "SAMI" {
+		pat = syncTag
+	}
+	idx := pat.FindAllStringSubmatchIndex(text, -1)
+	for i, m := range idx {
+		to := len(text)
+		if i+1 < len(idx) {
+			to = idx[i+1][0]
+		}
+		body := cleanXML(text[m[1]:to])
+		if body == "" {
+			continue
+		}
+		start := number(text[m[2]:m[3]])
+		end := int64(0)
+		if kind == "SBV" || kind == "SUB" {
+			start = parseClock(text[m[2]:m[3]])
+			end = parseClock(text[m[4]:m[5]])
+			if kind == "SUB" {
+				body = subBreak.ReplaceAllString(body, "\n")
+			}
+		} else if i+1 < len(idx) {
+			end = number(text[idx[i+1][2]:idx[i+1][3]])
+		}
+		lines = append(lines, timed(start, end, body))
+	}
+
+	return lines
+}
+
+func yttLines(text string) []echoLyric {
+	var lines []echoLyric
+	for _, m := range subText.FindAllStringSubmatch(text, -1) {
+		start, dur := subTimes(m[2])
+		if start < 0 {
+			continue
+		}
+		l := timed(start, start+dur, "")
+		body := strings.TrimSpace(m[3])
+		spans := subWord.FindAllStringSubmatchIndex(body, -1)
+		// Keep the unwrapped text between spans, including spaces, breaks
+		// and punctuation, without introducing additional time marks.
+		for i, w := range spans {
+			from, to := w[0], len(body)
+			if i == 0 {
+				from = 0
+			}
+			if i+1 < len(spans) {
+				to = spans[i+1][0]
+			}
+			offset, _ := subTimes(body[w[2]:w[3]])
+			l.addWord(start+max(0, offset), 0, captionText(body[from:to]))
+		}
+		if len(spans) == 0 {
+			l.Text = cleanXML(body)
+		} else {
+			l.Text = l.wordText()
+		}
+		if l.Text != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+func captionText(s string) string {
+	if strings.Contains(s, "<") {
+		s = xmlTag.ReplaceAllString(rawBreak.ReplaceAllString(s, "\n"), "")
+	}
+	return html.UnescapeString(s)
+}
+
+func cleanXML(s string) string { return strings.TrimSpace(captionText(s)) }
+
+// Consume whole quoted attributes. In particular neither data-t="..." nor
+// timing-like text inside another attribute identifies a caption's clock.
+func subTimeValue(m []string) (string, string) {
+	key := strings.ToLower(m[1])
+	value := m[2][1 : len(m[2])-1]
+	switch key {
+	case "t", "d":
+		if _, err := strconv.ParseUint(value, 10, 63); err == nil {
+			return key, value
+		}
+	case "start", "dur":
+		if value != "" && strings.Trim(value, "0123456789.") == "" && strings.Count(value, ".") <= 1 && value != "." {
+			return key, value
+		}
+	}
+	return "", ""
+}
+
 func subTimes(attrs string) (int64, int64) {
 	start, duration := int64(-1), int64(0)
 	for _, m := range subAttr.FindAllStringSubmatch(attrs, -1) {
-		switch m[1] {
+		key, value := subTimeValue(m)
+		switch key {
 		case "t":
-			start = number(m[2])
+			start = number(value)
 		case "d":
-			duration = number(m[2])
+			duration = number(value)
 		case "start":
-			start = parseClock(m[2])
+			start = parseClock(value)
 		case "dur":
-			duration = parseClock(m[2])
+			duration = parseClock(value)
 		}
 	}
 	return start, duration
@@ -415,12 +525,12 @@ func shiftStructured(kind, text string, delta int64) (string, error) {
 	case "YTT":
 		return subHead.ReplaceAllStringFunc(text, func(head string) string {
 			return subAttr.ReplaceAllStringFunc(head, func(s string) string {
-				m := subAttr.FindStringSubmatch(s)
-				switch m[1] {
+				key, value := subTimeValue(subAttr.FindStringSubmatch(s))
+				switch key {
 				case "t":
-					return strings.Replace(s, m[2], ms(m[2]), 1)
+					return strings.Replace(s, value, ms(value), 1)
 				case "start":
-					return strings.Replace(s, m[2], secs(m[2]), 1)
+					return strings.Replace(s, value, secs(value), 1)
 				}
 				return s
 			})

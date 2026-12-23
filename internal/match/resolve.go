@@ -184,8 +184,11 @@ func (c *Client) resolveOptions(ctx context.Context, x Candidate, scope string, 
 // this one. The user can pick the exact fields from this patch.
 func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly bool) media.Patch {
 	p := media.Patch{Tags: media.Tags{}}
+	if emptyOnly && EditionOf(existing).Conflict(r.Candidate.Edition(), scope == OnlyLyrics) != "" {
+		return p
+	}
 	add := func(k string, v []string) {
-		if len(v) == 0 || strings.TrimSpace(v[0]) == "" || existing.ConflictingID(k) || emptyOnly && len(existing[k]) > 0 {
+		if len(v) == 0 || strings.TrimSpace(v[0]) == "" || existing.ConflictingValue(k) || emptyOnly && len(existing[k]) > 0 {
 			return
 		}
 		if k == "TRACKTOTAL" || k == "DISCTOTAL" {
@@ -241,7 +244,7 @@ func (r Resolved) Values(scope string, existing media.Tags, hasCover, emptyOnly 
 // ForTrack is shared by the preview, automatic fill and batch writes.
 func (r Resolved) ForTrack(scope string, local media.Record, emptyOnly bool) media.Patch {
 	p := r.Values(scope, local.Tags, local.HasCover, emptyOnly)
-	if p.ChangeCover && local.SameCover(p.Cover) {
+	if p.ChangeCover && (local.SameCover(p.Cover) || local.CoverDowngrade(p.Cover)) {
 		p.ChangeCover = false
 		p.Cover = nil
 	}

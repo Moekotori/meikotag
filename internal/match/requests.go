@@ -17,6 +17,10 @@ type hostLane struct {
 
 func requestInterval(host string) time.Duration {
 	switch host {
+	case "api.discogs.com":
+		return 2500 * time.Millisecond
+	case "api.acoustid.org":
+		return 400 * time.Millisecond
 	case "musicbrainz.org":
 		return 1100 * time.Millisecond
 	case "itunes.apple.com":

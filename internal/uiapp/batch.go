@@ -168,7 +168,7 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				info = "从关联的 ECHO 曲库读取标签和歌词，保留原曲库。多个来源、路径变动或尚有写入任务时跳过。"
 			} else if selected == fileSource {
 				options = nil
-				info = "内嵌与歌曲同名的歌词。.tlrc 载入翻译，.rlrc 载入罗马音。保留源文件，遇到同轨多份歌词时跳过。"
+				info = "导入与歌曲同名的歌词，.tlrc 用作翻译，.rlrc 用作罗马音。保留源文件，同一轨有多份歌词时跳过。"
 			}
 			if len(options) > 0 {
 				ui.Row().Style(s.Gap(7)).Children(func() {
@@ -211,7 +211,10 @@ func (a *App) batchDialog(p *batchPanel, panel ui.Element) {
 				ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
 					ui.Checkbox(skipDone, "跳过已补全").Tooltip("同一来源和范围，文件未更改时跳过。取消勾选可重新匹配。")
 					ui.Spacer()
-					ui.Show(optionsOpen.Get, a.parallelPicker)
+					ui.Show(optionsOpen.Get, func() {
+						ui.Text("同时匹配").Style(caption)
+						a.parallelPicker()
+					})
 				})
 			}
 		})
@@ -310,7 +313,7 @@ func (a *App) process(ctx context.Context, t media.Summary, j job) (string, bool
 		}
 		names, err := organize.ExportAs(ctx, j.output, r, j.exportFormat, j.exportArt)
 		if len(names) == 0 && err == nil {
-			return "没有可导出的内嵌内容", false, nil
+			return "没有可导出的歌词或封面", false, nil
 		}
 		return strings.Join(names, "、"), len(names) > 0, err
 	}
@@ -432,7 +435,7 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (propos
 	case j.drafts:
 		pending, ok := j.pending[r.ID]
 		if !ok || pending.onDisk {
-			pending, err = a.readDraft(ctx, r.ID)
+			pending, err = readDraft(ctx, a.db, r.ID)
 			if err != nil {
 				return proposal{}, err
 			}

@@ -5,10 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"meikotag/internal/decoderpath"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"time"
 )
 
@@ -18,24 +16,7 @@ type Result struct {
 }
 
 func Decoder() (string, error) {
-	name := "ffmpeg"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	exe, _ := os.Executable()
-	dir := filepath.Dir(exe)
-	candidates := []string{os.Getenv("ECHO_GPUI_FFMPEG"), filepath.Join(os.Getenv("ECHO_GPUI_SCAN_RUNTIME"), "tools", name), filepath.Join(dir, "echo-scan-runtime", "tools", name), filepath.Join(dir, name)}
-	for _, p := range candidates {
-		if filepath.IsAbs(p) {
-			if fi, e := os.Stat(p); e == nil && fi.Mode().IsRegular() {
-				return p, nil
-			}
-		}
-	}
-	if p := steamDecoder(); p != "" {
-		return p, nil
-	}
-	if p, e := exec.LookPath(name); e == nil && filepath.IsAbs(p) {
+	if p := decoderpath.FFmpeg(true); p != "" {
 		return p, nil
 	}
 	return "", errors.New("分析需要 FFmpeg，请将它放在 MeikoTag 同目录，或将 ECHO_GPUI_FFMPEG 指向 ECHO 的 ffmpeg.exe")

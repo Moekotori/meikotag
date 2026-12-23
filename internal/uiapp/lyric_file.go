@@ -34,34 +34,70 @@ func (a *App) openLyricFileAs(path, encoding string) {
 	}
 	go func() {
 		doc, err := lyrics.Open(path, encoding)
-		var b *lyrics.Sheet
-		var fallback bool
-		if err == nil {
-			b, err = lyrics.OpenSheet(media.Tags{lyrics.Main: {doc.Text}}, 0, lyrics.Main)
-			if err != nil {
-				fallback = true
-				b, err = lyrics.OpenSheet(nil, 0, lyrics.Main)
-			}
+		if err == nil && doc.Alternative == nil {
+			a.prepareLyricFile(path, doc)
+			return
 		}
 		a.c.Post(func() {
+			if a.studio.Peek() != nil || a.writing.Peek() {
+				return
+			}
 			if err != nil {
 				a.notice(err)
 				return
 			}
-			if a.studio.Peek() != nil || a.writing.Peek() {
-				return
-			}
-			a.player.reset()
-			d := newDesk(a, nil, b)
-			d.file = &lyricFile{path: path, raw: doc.Text, encoding: doc.Encoding, reference: ui.NewSignal[*editor](nil)}
-			d.reindex()
-			if fallback {
-				d.sourceOpen.Set(true)
-				a.c.Toast("未能解析时间轴，可编辑源文后另存")
-			}
-			a.activateDesk(d)
+			a.chooseLyricEncoding(doc, func(chosen lyrics.Document) {
+				go a.prepareLyricFile(path, chosen)
+			})
 		})
 	}()
+}
+
+// A short legacy file may be valid in two encodings. Both previews come
+// from the same read, so a later selection cannot import a changed file.
+func (a *App) chooseLyricEncoding(doc lyrics.Document, accept func(lyrics.Document)) {
+	alt := doc.Alternative
+	if alt == nil {
+		accept(doc)
+		return
+	}
+	if a.prompt.Peek() != nil {
+		a.c.Toast("请先处理当前提示，再打开歌词")
+		return
+	}
+	doc.Alternative = nil
+	left, right := compareText(doc.Text, alt.Text)
+	a.prompt.Set(&question{
+		title: "选择歌词编码", detail: doc.Encoding + "  ·  " + left + "\n\n" + alt.Encoding + "  ·  " + right,
+		confirm: doc.Encoding, run: func() { accept(doc) },
+		alternative: alt.Encoding, chooseAlternative: func() { accept(*alt) },
+	})
+}
+
+func (a *App) prepareLyricFile(path string, doc lyrics.Document) {
+	b, err := lyrics.OpenSheet(media.Tags{lyrics.Main: {doc.Text}}, 0, lyrics.Main)
+	fallback := err != nil
+	if fallback {
+		b, err = lyrics.OpenSheet(nil, 0, lyrics.Main)
+	}
+	a.c.Post(func() {
+		if a.studio.Peek() != nil || a.writing.Peek() {
+			return
+		}
+		if err != nil {
+			a.notice(err)
+			return
+		}
+		a.player.reset()
+		d := newDesk(a, nil, b)
+		d.file = &lyricFile{path: path, raw: doc.Text, encoding: doc.Encoding, reference: ui.NewSignal[*editor](nil)}
+		d.reindex()
+		if fallback {
+			d.sourceOpen.Set(true)
+			a.c.Toast("未能解析时间轴，可编辑源文后另存")
+		}
+		a.activateDesk(d)
+	})
 }
 func (d *lyricDesk) sourcePath() string {
 	if d.file != nil {

@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/library"
@@ -20,7 +18,7 @@ import (
 const (
 	pasteMode   = "粘贴曲目表"
 	albumMode   = "整专匹配"
-	folderMode  = "嵌入目录封面"
+	folderMode  = "导入目录封面"
 	extractMode = "从文件名提取"
 	renameMode  = "模板重命名"
 	numberMode  = "连续编号"
@@ -29,6 +27,11 @@ const (
 )
 
 type planOptions struct {
+	gain                  *gainRequest
+	gallery               media.PictureList
+	textOp                func(int, media.Record) (media.Patch, string, error)
+	returnTo              *organizer
+	edition               match.EditionIDs
 	transfer              *transferBatch
 	collection            *collectionView
 	folders               *media.RhythmFolders
@@ -122,10 +125,19 @@ func (p *reviewPlan) pairRow(i int) {
 	r.note = link.Reason
 	r.proposal = media.Patch{Tags: media.Tags{}}
 	r.omitted = nil
+	r.caution = ""
 	if link.Index >= 0 {
 		track := p.opt.tracks[link.Index]
 		resolved := match.Resolved{Candidate: match.Candidate{Tags: track.Tags}, Cover: p.opt.cover}
-		r.proposal = resolved.ForTrack(match.All, r.local(), p.opt.empty)
+		local := r.local()
+		if why := match.EditionOf(local.Tags).Conflict(match.EditionOf(track.Tags), false); why != "" && p.opt.mode == albumMode {
+			r.caution = why
+			r.note = why + "，请先核对已有标识"
+			r.selected = false
+			p.links[i].Trusted = false
+			return
+		}
+		r.proposal = resolved.ForTrack(match.All, local, p.opt.empty)
 	}
 	r.selected = link.Trusted && r.ready()
 }
@@ -172,7 +184,7 @@ func (a *App) preparePlan(o planOptions) {
 		if err == nil {
 			plan, err = a.makePlan(ctx, o)
 		}
-		if ctx.Err() != nil && (plan == nil || o.transfer != nil) {
+		if ctx.Err() != nil && (plan == nil || o.transfer != nil || o.gain != nil) {
 			err = ctx.Err()
 		}
 		a.c.Post(func() {
@@ -182,15 +194,14 @@ func (a *App) preparePlan(o planOptions) {
 			if err != nil {
 				if o.collection != nil && a.ctx.Err() == nil {
 					a.showCollection(o.collection)
+				} else if o.returnTo != nil && a.ctx.Err() == nil {
+					a.organizer.Set(o.returnTo)
 				} else if o.backTo != nil && a.ctx.Err() == nil {
 					a.work.dialog.Set(o.backTo)
 				} else if o.batch != nil && o.batch.form != nil && a.ctx.Err() == nil {
 					a.batch.Set(&o.batch.batchPanel)
 				}
 				if !errors.Is(err, context.Canceled) {
-					if o.mode == pasteMode || o.mode == renameMode {
-						a.organizer.Set(&organizer{mode: o.mode, ids: o.ids, text: o.text, empty: o.empty, playlistDir: o.playlistDir})
-					}
 					a.notice(err)
 				}
 				return
@@ -204,11 +215,9 @@ func (a *App) preparePlan(o planOptions) {
 	}()
 }
 
-// Do not retain the original artwork for every song. Keep its description
-// and load only proposed images, sharing one buffer per directory/album.
 func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) {
 	var err error
-	if o.transfer != nil || o.batch != nil && o.batch.completes() || o.mode == albumMode || o.mode == "专辑封面" || o.mode == folderMode {
+	if o.transfer != nil || o.batch != nil && o.batch.completes() || o.mode == albumMode || o.textOp != nil || o.gain != nil || o.mode == albumCoverMode || o.mode == folderMode {
 		o.folders = &media.RhythmFolders{}
 	}
 	if o.mode == pasteMode && len(o.tracks) == 0 {
@@ -230,236 +239,62 @@ func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) 
 	if o.batch != nil {
 		return a.makeBatchPlan(ctx, p)
 	}
-	ctx, closeDB := library.EchoSession(ctx)
-	defer closeDB()
-	var files []media.Record
-	if len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
-		files = make([]media.Record, len(o.ids))
+	return a.makeLocalPlan(ctx, p)
+}
+
+func (row *planFile) loadDraft(ctx context.Context, db *library.Store, o planOptions, id int64) error {
+	row.original.ID = id
+	row.before = o.pending[id]
+	if !row.before.onDisk {
+		return nil
 	}
-	var page map[int64]media.Summary
-	art := make(map[string]organize.Artwork)
-	artErrors := make(map[string]error)
-	var requests []library.RenameRequest
-	var renameRows []int
-	last := time.Time{}
-	budget := previewLimit
-	for i, id := range o.ids {
-		if o.transfer != nil && i > 0 && budget < 48<<20 {
-			p.rows = p.rows[:i]
-			break
-		}
-		if err = ctx.Err(); err != nil {
-			return nil, err
-		}
-		if time.Since(last) > 160*time.Millisecond {
-			last = time.Now()
-			message := fmt.Sprintf("核对 %s   ·   %d / %d", o.mode, i+1, len(o.ids))
-			a.c.Post(func() { a.status.Set(message) })
-		}
-		row := &p.rows[i]
-		row.before = o.pending[id]
-		if row.before.onDisk {
-			if row.before, err = a.readDraft(ctx, id); err != nil {
-				return nil, err
-			}
-			budget -= int(payloadSize(row.before.patch.Tags))
-			if row.before.patch.Pictures == nil {
-				budget -= len(row.before.patch.Cover)
-			}
-			for _, pic := range row.before.patch.Pictures {
-				budget -= len(pic.Data)
-			}
-			if budget < 0 {
-				return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
-			}
-		}
-		row.original.ID = id
-		if i%128 == 0 {
-			page, err = a.db.Page(ctx, o.ids[i:min(i+128, len(o.ids))])
-			if err != nil {
-				return nil, err
-			}
-		}
-		t, ok := page[id]
-		if !ok {
-			row.problem = "已移出曲库"
-			continue
-		}
-		row.original.Summary = t
-		if files != nil {
-			files[i].Summary = t
-		}
-		r, e := media.Read(t.Path)
-		if e != nil {
-			row.problem = e.Error()
-			continue
-		}
-		r.ID = id
-		if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && (row.before.stamp != r.Stamp || row.before.revision != "" && row.before.revision != r.Revision) {
-			row.problem = media.ErrChanged.Error()
-			continue
-		}
-		if o.folders != nil {
-			if err := a.db.CheckCompletion(ctx, t, o.folders); err != nil {
-				row.problem = err.Error()
-				continue
-			}
-		} else if o.mode != renameMode {
-			if err := a.db.CheckEcho(ctx, id, t.Path); err != nil {
-				row.problem = err.Error()
-				continue
-			}
-		}
-		for k, vs := range r.Tags {
-			budget -= len(k)
-			for _, v := range vs {
-				budget -= len(v)
-			}
-		}
-		if budget < 0 {
-			return nil, errors.New("本次预览内容超过 128 MiB，请分批处理")
-		}
-		row.original = r
-		if len(r.Cover) > 0 && (o.transfer != nil || o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0) {
-			row.coverInfo = coverDescription(r.Cover, r.HasCover)
-		}
-		row.original.CompactArtwork()
-		if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
-			row.original.Cover = o.cover
-		}
-		local := row.local()
-		if files != nil {
-			files[i] = local
-		}
-		if o.mode == saveMode {
-			local = r
-		}
-		switch o.mode {
-		case transferMode:
-			e = o.transfer.propose(ctx, i, row, o.folders)
-			budget -= o.transfer.retained(&row.proposal)
-		case actionsMode:
-			row.proposal, row.note, e = o.rules.Apply(local.Summary, local.Tags)
-			for k, vs := range row.proposal.Tags {
-				if len(vs) == 0 {
-					row.caution = clearWarning
-				}
-				budget -= len(k)
-				for _, v := range vs {
-					budget -= len(v)
-				}
-			}
-		case artworkMode:
-			if !row.before.patch.ChangeCover {
-				local.Cover = r.Cover
-			}
-			row.proposal, row.note, e = o.artwork.propose(ctx, local, &budget)
-		case renameMode:
-			if !row.before.patch.Empty() {
-				row.problem = "请先保存或撤销此曲草稿"
-				continue
-			}
-			var to string
-			to, e = o.pattern.Filename(r)
-			if e == nil {
-				requests = append(requests, library.RenameRequest{Track: t, To: to})
-				renameRows = append(renameRows, i)
-				row.note = filepath.Base(to)
-			}
-		case "专辑封面":
-			if !row.before.patch.ChangeCover {
-				local.Cover = r.Cover
-			}
-			row.proposal = (match.Resolved{Cover: o.cover}).ForTrack(match.OnlyCover, local, o.empty)
-		case folderMode:
-			if o.empty && local.HasCover {
-				row.note = "已有内嵌封面"
-				continue
-			}
-			dir := filepath.Dir(t.Path)
-			pic, ok := art[dir]
-			if !ok {
-				pic, e = organize.FolderCover(ctx, t.Path)
-				art[dir], artErrors[dir] = pic, e
-				budget -= len(pic.Data)
-			} else {
-				e = artErrors[dir]
-			}
-			if e == nil {
-				row.note = pic.Path
-				if bytes.Equal(pic.Data, r.Cover) {
-					row.original.Cover = pic.Data
-				}
-				if !row.before.patch.ChangeCover {
-					local.Cover = r.Cover
-				}
-				row.proposal = (match.Resolved{Cover: pic.Data}).ForTrack(match.OnlyCover, local, o.empty)
-			}
-		case extractMode:
-			var tags media.Tags
-			tags, e = o.pattern.Extract(r.Path)
-			if e == nil {
-				row.proposal = (match.Resolved{Candidate: match.Candidate{Tags: tags}}).ForTrack(match.OnlyTags, local, o.empty)
-			}
-		case pasteMode, albumMode, numberMode:
-			continue
-		default:
-			return nil, errors.New("缺少批量处理设置")
-		}
-		if budget < 0 {
-			return nil, errPreviewLimit
-		}
-		if e != nil {
-			row.problem = e.Error()
-		}
-		row.selected = row.ready() && row.caution == ""
+	d, err := readDraft(ctx, db, id)
+	if err != nil {
+		return err
 	}
-	if o.rules != nil {
-		for i, warning := range o.rules.CreditWarnings(files) {
-			row := &p.rows[i]
-			if warning != "" && len(row.proposal.Tags["ALBUMARTIST"]) > 0 {
-				row.caution = warning
-				row.selected = false
-			}
+	row.before = d
+	return nil
+}
+
+// Keep artwork in the returned record only until the proposal is built.
+// A row can retain the shared image when it matches the original bytes.
+func (row *planFile) readOriginal(ctx context.Context, db *library.Store, o planOptions, t media.Summary) (media.Record, error) {
+	row.original.Summary = t
+	if o.folders != nil {
+		if err := db.CheckCompletion(ctx, t, o.folders); err != nil {
+			return media.Record{}, err
 		}
 	}
-	if len(requests) > 0 {
-		a.c.Post(func() { a.status.Set("正在核对外置歌词和播放列表…") })
-		planned, err := a.db.PlanRenames(ctx, requests, o.playlistDir)
-		if err != nil {
-			return nil, err
-		}
-		for j, entry := range planned {
-			row := &p.rows[renameRows[j]]
-			row.rename = entry
-			if entry.Err != nil {
-				row.problem = entry.Err.Error()
-			}
-			row.selected = row.ready() && entry.Warning == ""
+	r, err := media.Read(t.Path)
+	if err != nil {
+		return media.Record{}, err
+	}
+	r.ID = t.ID
+	if t.Modified >= 0 && t.Stamp != r.Stamp || !row.before.patch.Empty() && (row.before.stamp != r.Stamp || row.before.revision != "" && row.before.revision != r.Revision) {
+		return media.Record{}, media.ErrChanged
+	}
+	if o.mode != renameMode && o.folders == nil {
+		if err := db.CheckEcho(ctx, t.ID, t.Path); err != nil {
+			return media.Record{}, err
 		}
 	}
-	if len(o.tracks) > 0 {
-		p.links = organize.Pair(files, o.tracks)
-		for i := range p.rows {
-			p.pairRow(i)
-		}
+	row.original = r
+	if len(r.Cover) > 0 && (o.transfer != nil || o.gallery != nil || o.mode == artworkMode || o.mode == folderMode || len(o.cover) > 0 || o.batch != nil && (o.batch.drafts || o.batch.scope != "")) {
+		row.coverInfo = coverDescription(r.Cover, r.HasCover)
 	}
-	if o.mode == numberMode {
-		tags := organize.Number(files, o.start, o.disc, o.byDisc, o.totals)
-		for i, r := range files {
-			row := &p.rows[i]
-			if row.problem != "" {
-				continue
-			}
-			row.proposal = (match.Resolved{Candidate: match.Candidate{Tags: tags[i]}}).ForTrack(match.OnlyTags, r, false)
-			row.selected = row.ready()
-		}
+	row.original.CompactArtwork()
+	if len(o.cover) > 0 && bytes.Equal(o.cover, r.Cover) {
+		row.original.Cover = o.cover
 	}
-	return p, nil
+	return r, nil
 }
 
 func (a *App) acceptPlan(p *reviewPlan) {
 	if a.plan.Peek() != p || !a.canWrite() {
+		return
+	}
+	if w := p.opt.returnTo; w != nil && w.grid != nil && (w.grid.order != a.querySeq || a.querying.Peek()) {
+		a.c.Toast("列表顺序已变化，请重新粘贴")
 		return
 	}
 	work := job{backup: a.backup.Peek(), pending: changeset{}}

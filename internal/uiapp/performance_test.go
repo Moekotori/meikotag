@@ -37,7 +37,7 @@ func TestSavedRowAndStaleReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.c.Post(func() { a.opening = &saved; a.load(id) })
+	a.c.Post(func() { a.loader.cached = &saved; a.load(id) })
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.current.Peek().record.Stamp == external.Stamp })
 	if a.current.Peek().record.Title != external.Title || first.data.Peek()[id].Title != external.Title || sameSortValue("title", saved.Summary, external.Summary) {
 		t.Fatal("stale record reused or reordered row suppressed")

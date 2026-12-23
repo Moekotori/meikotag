@@ -41,3 +41,16 @@ func TestUnmarkedUnicodeLyrics(t *testing.T) {
 		t.Fatal("binary accepted")
 	}
 }
+
+func TestShortLyricAlternatives(t *testing.T) {
+	// B8 A1 BF E4 is valid in both GB18030 and Big5.
+	raw := []byte("[00:01.00]\xb8\xa1\xbf\xe4")
+	doc, err := Decode(raw, "")
+	if err != nil || doc.Alternative == nil || doc.Encoding != "GB18030" || doc.Alternative.Encoding != "Big5" || doc.Alternative.Text != "[00:01.00]腹蹂" {
+		t.Fatal(err, doc)
+	}
+	forced, err := Decode(raw, "Big5")
+	if err != nil || forced.Alternative != nil || forced.Text != doc.Alternative.Text {
+		t.Fatal(err, forced)
+	}
+}

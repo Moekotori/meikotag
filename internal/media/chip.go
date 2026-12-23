@@ -24,10 +24,17 @@ func readChip(f *os.File, r *Record, b []byte) error {
 		if n := int64(le.Uint16(b[6:])); n == 0 || 16+int64(b[14])+n > r.Size {
 			return errLayout
 		}
-		if b[14] >= 16 {
+		r.noEmbedded = true
+		if b[14] >= 16 && len(b) >= 32 {
 			first, last := le.Uint16(b[24:]), le.Uint16(b[26:])
 			if last >= first {
 				r.setDiscTag("TRACKTOTAL", strconv.Itoa(int(last-first)+1))
+			}
+			if _, note, e := kssTitle(f, b, r.Size); e == nil {
+				r.noEmbedded = false
+				r.setDiscTag("TITLE", fixedField(note))
+			} else if e != errCompanion {
+				return e
 			}
 		}
 	case "GYM":

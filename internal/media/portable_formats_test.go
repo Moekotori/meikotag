@@ -81,7 +81,7 @@ func portableFixture(t *testing.T, ext string) []byte {
 		le.PutUint32(b, 2048)
 		b[264] = 2
 	case "ra":
-		copy(b, ".ra\xfd\x00\x03\x00\x10")
+		copy(b, ".ra\xfd\x00\x03\x00\x12")
 	case "tun":
 		copy(b, "ALP \x08\x00\x00\x00ADPCM\x00\x00\x01")
 	case "smaf":

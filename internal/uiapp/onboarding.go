@@ -72,13 +72,13 @@ func (a *App) firstEditHint(e *editor, review *ui.Signal[bool]) {
 				if !a.backup.Get() {
 					return "备份已关闭，请先核对再保存。"
 				}
-				return "确认后点右下角「保存标签」。"
+				return "修改已暂存，按 Ctrl+S 保存。"
 			case a.tab.Get() == "lyrics":
 				return "直接粘贴歌词，或点「导入」选择歌词文件。"
 			case a.tab.Get() == "cover":
 				return "点封面选图，也可以直接拖入图片。"
 			default:
-				return "点下方曲名就能改，其他项可以留空。"
+				return "只需填写想改的项目。"
 			}
 		}
 		ui.Row().Style(s.Height(36), s.Gap(6), s.NoShrink(true), s.Padding(0, 12, 0, 18), s.Background(mist), rowline).Children(func() {

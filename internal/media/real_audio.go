@@ -52,6 +52,11 @@ func readReal(f *os.File, r *Record, b []byte) error {
 		} else if n := int64(be.Uint32(b[18:])); n < 36 || n+16 >= r.Size {
 			return errLayout
 		}
+		if _, e := raText(f, r, b); e == errCompanion {
+			r.noEmbedded = true
+		} else if e != nil {
+			return e
+		}
 		return nil
 	}
 	if string(b[:4]) != ".RMF" {

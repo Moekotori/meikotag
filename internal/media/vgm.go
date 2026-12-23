@@ -20,6 +20,7 @@ func readVGM(f *os.File, r *Record, head []byte) error {
 	size := r.Size
 	b := head
 	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		r.vgz = true
 		end, err := headerAt(f, head, r.Size-4, 4)
 		if err != nil {
 			return errLayout

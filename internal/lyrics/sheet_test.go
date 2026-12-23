@@ -147,3 +147,17 @@ func TestSheetPreserveUnmatchedTracks(t *testing.T) {
 		}
 	}
 }
+
+func TestSheetAttachIsAtomic(t *testing.T) {
+	book, err := OpenSheet(nil, 3000, Main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book.Cues = nil
+	if err := book.Attach(Word, "[00:01.000]<00:01.000>甲\n[00:02.000]乙", false); err == nil || len(book.Cues) != 0 {
+		t.Fatalf("failed import left rows behind: %+v, err %v", book.Cues, err)
+	}
+	if err := book.Attach(Word, "[00:03.000]<00:03.000>重试", false); err != nil || len(book.Cues) != 1 || book.Cues[0].Text != "重试" {
+		t.Fatal(book.Cues, err)
+	}
+}

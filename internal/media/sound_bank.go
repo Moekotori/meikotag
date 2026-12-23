@@ -125,7 +125,14 @@ func readHCA(_ *os.File, r *Record, b []byte) error {
 	if off < 36 || off > len(b) || stride < 8 || int64(off)+blocks*stride > r.Size {
 		return errLayout
 	}
-	if _, c, ok := bytes.Cut(b[30:off], []byte("ciph")); ok && (len(c) < 2 || be.Uint16(c) != 0) {
+	_, note, e := hcaComment(b[:off])
+	r.noEmbedded = e == errCompanion
+	if e == errLayout {
+		return e
+	}
+	if e == nil {
+		r.setDiscTag("COMMENT", note)
+	} else if _, c, ok := bytes.Cut(b[30:off], []byte("ciph")); ok && (len(c) < 2 || be.Uint16(c) != 0) {
 		return errLayout
 	}
 	n := blocks*1024 - int64(be.Uint16(b[20:])) - int64(be.Uint16(b[22:]))

@@ -15,6 +15,14 @@ import (
 	"meikotag/internal/media"
 )
 
+func embeddedLabel(keys string) string {
+	list := strings.Fields(keys)
+	for i, k := range list {
+		list[i] = fieldName(k)
+	}
+	return strings.Join(list, "、")
+}
+
 func (a *App) inspector(shown *ui.Signal[*editor]) {
 	ui.Column().Style(s.NoShrink(true), s.Width(func() s.Length {
 		w := a.c.Size().Get().Width
@@ -155,7 +163,7 @@ func (a *App) trackHero(e *editor) {
 					m.Item("在文件夹中显示").Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(a.reveal)
 					m.Item("重新读取文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
 					m.Item("恢复上次保存前的文件").Disabled(e.receipt.Backup == "" || !e.patch.Empty()).OnClick(func() {
-						a.ask("恢复备份？", "将恢复上一次保存前的完整音频文件。", "恢复", func() { a.undo(r.ID, e.receipt) })
+						a.confirmRestore(r.ID, e.receipt)
 					})
 					m.Separator()
 					m.Item("查看技术信息").OnClick(func() { a.tab.Set("file") })
@@ -176,6 +184,15 @@ func (a *App) trackHero(e *editor) {
 	}
 	if r.ExternalTags() {
 		ui.Text("写入同名 .meikotag 独立标签，原文件保持不变").Style(caption, s.TextColor(blue), s.Padding(0, 20)).Tooltip(media.TagPath(r.Path))
+	} else if keys := r.EmbeddedFields(); keys != "" {
+		ui.Text(func() string {
+			e.fields.Get()
+			e.version.Get()
+			if e.record.UsesCompanion(e.patch) {
+				return "本次修改将一起保存到同名 .meikotag"
+			}
+			return "优先写入原文件，字段或空间不足时保存独立标签"
+		}).Style(caption, s.TextColor(blue), s.Padding(0, 20)).Tooltip("可写入文件的标签 · " + embeddedLabel(keys))
 	}
 	if e.stale {
 		ui.Row().Style(s.Gap(8), s.Padding(0, 20), s.NoShrink(true), s.Align(s.Center)).Children(func() {
@@ -183,9 +200,9 @@ func (a *App) trackHero(e *editor) {
 			action("", "核对草稿", gentle, func() { a.conflict.Set(e) }).Style(smallStyle)
 		})
 	}
-	if e.record.Tags.HasIDConflict() {
-		ui.Show(func() bool { e.fields.Get(); return e.allTags().HasIDConflict() }, func() {
-			action("circle-alert", "MusicBrainz 标识冲突 · 前往扩展页选择正确的 ID", ghost, func() {
+	if e.record.Tags.ConflictingMetadata() {
+		ui.Show(func() bool { e.fields.Get(); return e.allTags().ConflictingMetadata() }, func() {
+			action("circle-alert", "标签值冲突 · 前往扩展页选择保留值", ghost, func() {
 				a.mode.Set(advancedMode)
 				a.tab.Set("extra")
 			}).Style(smallStyle, s.TextColor(amber), s.Padding(0, 20))
@@ -430,12 +447,12 @@ func (a *App) moreFields(e *editor) {
 		action("plus", "自定义标签", ghost, func() { add.Set(true) }).Style(smallStyle, s.TextColor(blue))
 	})
 	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(6, 21, 22, 21)).Children(func() {
-		for _, key := range []string{"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID"} {
-			if !e.record.Tags.ConflictingID(key) {
+		for _, key := range []string{"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "COMPILATION", "RELEASECOUNTRY", "DISCOGS_RELEASE_ID", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT"} {
+			if !e.record.Tags.ConflictingValue(key) {
 				continue
 			}
-			ui.Show(func() bool { e.fields.Get(); return media.Tags{key: e.values(key)}.ConflictingID(key) }, func() {
-				action("circle-alert", fieldName(key)+" · 选择保留的标识", gentle, nil).Style(smallStyle, s.TextColor(amber)).Menu(func(m *ui.Menu) {
+			ui.Show(func() bool { e.fields.Get(); return media.Tags{key: e.values(key)}.ConflictingValue(key) }, func() {
+				action("circle-alert", fieldName(key)+" · 选择保留值", gentle, nil).Style(smallStyle, s.TextColor(amber)).Menu(func(m *ui.Menu) {
 					for _, id := range e.values(key) {
 						m.Item(id).OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{key: {id}}}) })
 					}
@@ -447,6 +464,11 @@ func (a *App) moreFields(e *editor) {
 			fields := slices.Clone(extraFields)
 			if q != "" {
 				fields = append(slices.Clone(mainFields), fields...)
+				for _, k := range classicalFields {
+					if !slices.Contains(fields, k) {
+						fields = append(fields, k)
+					}
+				}
 			}
 			custom := e.allTags()
 			for k := range e.patch.Tags {
@@ -455,7 +477,7 @@ func (a *App) moreFields(e *editor) {
 				}
 			}
 			for _, k := range slices.Sorted(maps.Keys(custom)) {
-				if !slices.Contains(mainFields, k) && !slices.Contains(extraFields, k) && !media.IsLyrics(k) {
+				if !slices.Contains(mainFields, k) && !slices.Contains(extraFields, k) && !(q != "" && slices.Contains(classicalFields, k)) && !media.IsLyrics(k) {
 					fields = append([]string{k}, fields...)
 				}
 			}
@@ -516,10 +538,10 @@ func (a *App) artEditor(e *editor) {
 			text := "拖入图片或选择本地封面"
 			if b != nil {
 				data := e.art()
-				text = "内嵌封面  ·  " + bytesLabel(int64(len(data)))
+				text = "主封面  ·  " + bytesLabel(int64(len(data)))
 				if e.externalArt() {
 					data = e.external.Data
-					text = "目录预览  ·  " + filepath.Base(e.external.Path) + "  ·  未内嵌"
+					text = "目录预览  ·  " + filepath.Base(e.external.Path) + "  ·  未导入"
 				}
 				ctx, cancel := context.WithCancel(a.ctx)
 				ui.OnCleanup(cancel)
@@ -542,7 +564,7 @@ func (a *App) artEditor(e *editor) {
 		ui.Row().Style(s.Gap(9)).Children(func() {
 			action("image", "选择图片", gentle, func() { a.pickCover(e) })
 			ui.Show(func() bool { e.cover.Get(); return e.externalArt() }, func() {
-				action("image", "嵌入目录封面", primary, func() { a.embedFolderCover(e) }).Tooltip(e.external.Path)
+				action("image", folderMode, primary, func() { a.embedFolderCover(e) }).Tooltip(e.external.Path)
 			}, func() {
 				action("download", "导出", button, func() { a.exportCover(e) }).Disabled(func() bool { return e.cover.Get() == nil })
 				busy := ui.NewSignal(false)

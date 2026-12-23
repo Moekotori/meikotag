@@ -80,6 +80,7 @@ func (a *App) setColumns(keys []string) {
 		a.desc.Set(false)
 	}
 	a.work.config.Columns = keys
+	a.work.encoded = ""
 	a.savePrefs()
 }
 
@@ -106,7 +107,7 @@ func (a *App) columnBar() {
 func (a *App) columnsDialog(req *sheetRequest, panel ui.Element) {
 	panel.Style(s.Width(604), s.MaxWidth(s.Percent(94)), s.Height(626), s.MaxHeight(s.Percent(90)), s.Padding(22), s.Gap(12), s.Radius(12), enter)
 	close := func() { a.work.dialog.Set(nil) }
-	dialogTitle("table-2", columnsMode, close)
+	dialogTitle("table-2", modeLabel(columnsMode), close)
 	name := ui.NewSignal("")
 	rev := ui.NewSignal(0)
 	var rows []*ui.Signal[string]

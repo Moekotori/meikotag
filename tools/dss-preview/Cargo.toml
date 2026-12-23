@@ -1,0 +1,13 @@
+[package]
+name = "meiko-dss"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dss-codec = { git = "https://github.com/hirparak/dss-codec", rev = "c38d3192239005b0570c5987cbde62e69dd7dbbe" }
+
+[profile.release]
+strip = true
+panic = "abort"
+overflow-checks = true

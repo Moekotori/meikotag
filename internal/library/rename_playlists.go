@@ -149,9 +149,15 @@ func (files listPaths) match(ctx context.Context, plans []RenamePlan, stage func
 			continue
 		}
 		rows[p.ID] = p
-		changes[pathKey(p.From)] = mapping{filepath.Base(p.To), p.ID}
+		target := func(from, to string) string {
+			if filepath.Dir(from) != filepath.Dir(to) {
+				return to
+			}
+			return filepath.Base(to)
+		}
+		changes[pathKey(p.From)] = mapping{target(p.From, p.To), p.ID}
 		for _, m := range p.Lyrics {
-			changes[pathKey(m.From)] = mapping{filepath.Base(m.To), p.ID}
+			changes[pathKey(m.From)] = mapping{target(m.From, m.To), p.ID}
 		}
 	}
 	if len(rows) == 0 {

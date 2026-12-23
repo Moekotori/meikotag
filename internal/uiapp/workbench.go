@@ -12,12 +12,46 @@ import (
 )
 
 const (
-	filtersMode     = "组合筛选"
-	actionsMode     = "批量规则"
-	columnsMode     = "自定义列"
-	artworkMode     = "批量封面"
+	filtersMode     = "filters"
+	actionsMode     = "rules"
+	columnsMode     = "columns"
+	artworkMode     = "artwork"
+	albumCoverMode  = "album-cover"
 	viewSettingsKey = "tagWorkbenchV1"
 )
+
+func modeLabel(mode string) string {
+	switch mode {
+	case filtersMode:
+		return "组合筛选"
+	case actionsMode:
+		return "批量规则"
+	case columnsMode:
+		return "自定义列"
+	case artworkMode:
+		return "批量封面"
+	case albumCoverMode:
+		return "专辑封面"
+	}
+	return mode
+}
+
+// v0.1.1 stored translated names. Keep this mapping independent of future UI copy.
+func (v *recipe) UnmarshalJSON(data []byte) error {
+	type wireRecipe recipe
+	if err := json.Unmarshal(data, (*wireRecipe)(v)); err != nil {
+		return err
+	}
+	switch v.Mode {
+	case "组合筛选":
+		v.Mode = filtersMode
+	case "批量规则":
+		v.Mode = actionsMode
+	case "自定义列":
+		v.Mode = columnsMode
+	}
+	return nil
+}
 
 type recipe struct {
 	Name, Mode string
@@ -31,17 +65,19 @@ type viewSettings struct {
 }
 
 type tagWorkbench struct {
-	config      viewSettings
-	dialog      *ui.Signal[*sheetRequest]
-	pictures    *ui.Signal[*editor]
-	dropArt     func([]string)
-	scope       *ui.Signal[*resultScope]
-	columns     *ui.Signal[*columnLayout]
-	part        *ui.Signal[int]
-	fields      *library.FieldReader
-	selectScope *resultScope
-	lastRules   recipe
-	lastFilter  recipe
+	config                viewSettings
+	encoded               string
+	encodedSkip           bool
+	saving                *recipe
+	dialog                *ui.Signal[*sheetRequest]
+	pictures              *ui.Signal[*editor]
+	dropArt               func([]string)
+	scope                 *ui.Signal[*resultScope]
+	columns               *ui.Signal[*columnLayout]
+	part                  *ui.Signal[int]
+	fields                *library.FieldReader
+	selectScope           *resultScope
+	lastRules, lastFilter recentRecipe
 }
 
 type resultScope struct {
@@ -111,7 +147,36 @@ func validRecipe(v recipe) bool {
 	}
 	return false
 }
-func (w *tagWorkbench) encode() string { b, _ := json.Marshal(w.config); return string(b) }
+
+type recentRecipe struct {
+	recipe
+	encoded string
+}
+
+func (r *recentRecipe) set(v recipe) {
+	r.recipe = v
+	r.encoded = ""
+	if data, err := json.Marshal(v); err == nil && len(data) <= 128<<10 {
+		r.encoded = string(data)
+	}
+}
+
+func (w *tagWorkbench) encode() string {
+	if w.encoded == "" || w.encodedSkip != w.config.SkipInstrumental {
+		b, _ := json.Marshal(w.config)
+		w.encoded = string(b)
+		w.encodedSkip = w.config.SkipInstrumental
+	}
+	return w.encoded
+}
+
+func (w *tagWorkbench) removeRecipe(v recipe) {
+	w.config.Saved = slices.DeleteFunc(w.config.Saved, func(x recipe) bool { return x.Mode == v.Mode && x.Name == v.Name })
+	w.encoded = ""
+	if w.saving != nil && w.saving.Mode == v.Mode && w.saving.Name == v.Name {
+		w.saving = nil
+	}
+}
 
 func (a *App) saveRecipe(v recipe) bool {
 	w := a.work
@@ -127,14 +192,18 @@ func (a *App) saveRecipe(v recipe) bool {
 	} else {
 		items[idx] = v
 	}
-	data, _ := json.Marshal(items)
-	if len(items) > 48 || len(data) > 980<<10 {
+	updated := w.config
+	updated.Saved = items
+	data, err := json.Marshal(updated)
+	if err != nil || len(items) > 48 || len(data) > 980<<10 {
 		a.c.Toast("预设空间不足，请移除不再需要的预设")
 		return false
 	}
-	w.config.Saved = items
+	w.config = updated
+	w.encoded = string(data)
+	w.encodedSkip = updated.SkipInstrumental
+	w.saving = &v
 	a.savePrefs()
-	a.c.Toast("已保存「" + v.Name + "」")
 	return true
 }
 
@@ -153,7 +222,7 @@ func (a *App) openSheet(mode string) {
 		}
 	case filtersMode:
 		if w.lastFilter.Mode == mode {
-			req.initial = w.lastFilter
+			req.initial = w.lastFilter.recipe
 		}
 		if s := w.scope.Peek(); s != nil && s.filter != nil {
 			req.base = s.base
@@ -171,7 +240,7 @@ func (a *App) openSheet(mode string) {
 			return
 		}
 		if w.lastRules.Mode == mode {
-			req.initial = w.lastRules
+			req.initial = w.lastRules.recipe
 		}
 		if mode == actionsMode && len(req.initial.Rules.Steps) == 0 {
 			req.initial.Rules.Steps = []organize.Action{{Field: "ALBUMARTIST", Op: "copyEmpty", From: "ARTIST"}}

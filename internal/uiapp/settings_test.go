@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -17,6 +18,9 @@ func TestSettingsNavigation(t *testing.T) {
 	clickControl(t, tt, "偏好设置")
 	if tt.HasText("添加文件夹") || !tt.HasText("保存与备份") {
 		t.Fatal("settings should replace the workspace", tt.Texts())
+	}
+	if !tt.HasExactText("同时匹配") || tt.HasExactText("并发") || strings.Count(strings.Join(tt.Texts(), " "), "v"+Version) != 1 {
+		t.Fatal("duplicate or missing settings labels", tt.Texts())
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
 	clickControl(t, tt, "主题与背景")

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"meikotag/internal/lazyregexp"
 	"meikotag/internal/match"
 	"meikotag/internal/media"
 )
@@ -33,8 +32,6 @@ func (s Song) Matches(r media.Record) bool {
 	return s.Recording == now.Recording && s.ISRC == now.ISRC && s.Release == now.Release && s.conflict == now.conflict && s.disc == now.disc && s.track == now.track
 }
 
-var editionSuffix = lazyregexp.New("(?i)(?:[ （(【\\[._–-]+|[（(【\\[][^()（）【】\\[\\]]{1,40}[ -])(?:live|concert|remix|mix|remaster(?:ed)?|instrumental|off[ -]?vocal|acoustic|tv size|demo|现场|現場|伴奏|重制|重製|混音)(?:[ ._-].*)?[版）)】\\]]*$")
-
 func Identify(s media.Summary, t media.Tags) Song {
 	q := match.FromTrack(media.Record{Summary: s, Tags: t})
 	v := Song{
@@ -44,8 +41,8 @@ func Identify(s media.Summary, t media.Tags) Song {
 		conflict: t.HasIDConflict() || len(t["ISRC"]) > 1,
 	}
 	v.base = v.title
-	if cut := editionSuffix.FindStringIndex(q.Title); cut != nil {
-		if base := compact(q.Title[:cut[0]]); base != "" {
+	if title := match.VersionBase(q.Title); title != q.Title {
+		if base := compact(title); base != "" {
 			v.base = base
 		}
 	}

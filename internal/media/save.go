@@ -25,6 +25,12 @@ type Receipt struct {
 	BeforeRevision, AfterRevision string
 }
 
+// SidecarBackup identifies the restore target from the receipt, even when
+// the container supports both native tags and a companion.
+func (r Receipt) SidecarBackup() bool {
+	return MayHaveCompanion(r.Path) && r.Backup == backupPath(TagPath(r.Path))
+}
+
 func backupPath(path string) string {
 	return filepath.Join(filepath.Dir(path), BackupFolder, filepath.Base(path)+".bak")
 }
@@ -173,21 +179,45 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if p.Empty() {
 		return old, Receipt{}, nil
 	}
+	if old.nativeMP3 || isChunked(old.Format) || isMP4(old.Format) {
+		var e error
+		p, e = normalizeNumberEdits(p)
+		if e == nil && isMP4(old.Format) {
+			p, e = normalizeMP4Numbers(old.Tags, p)
+		}
+		if e != nil {
+			return fail(e)
+		}
+	}
 	if err := p.Validate(); err != nil {
 		return fail(err)
+	}
+	if p.id3Target != 0 && (!old.nativeMP3 || !backup) {
+		return fail(errors.New("ID3 版本转换需保留原件备份"))
 	}
 	if p.Pictures != nil && !old.CanManagePictures() {
 		return fail(errors.New("此文件不支持多图写入"))
 	}
 	path := old.Path
-	external := old.ExternalTags()
+	external := old.UsesCompanion(p)
 	extra, supported := audioTypes[extension(path)]
-	if !supported || extra != nil && !external {
+	if !supported || extra != nil && !external && (old.Format != fileFormat(path) || old.discID == "") {
 		return fail(errLayout)
 	}
 	if mpegAudio(old.Format) && (old.Rate <= 0 || old.Channels <= 0) {
 		return fail(ErrInvalidAudio)
 	}
+	after, receipt, err := saveTo(ctx, old, p, backup, guard, external)
+	if errors.Is(err, errCompanion) && !external && extraFormats[old.Format] != nil {
+		// Reacquire the correct backup identity and recheck both files.
+		return saveTo(ctx, old, p, backup, guard, true)
+	}
+	return after, receipt, err
+}
+
+func saveTo(ctx context.Context, old Record, p Patch, backup bool, guard func() error, external bool) (Record, Receipt, error) {
+	fail := func(e error) (Record, Receipt, error) { return Record{}, Receipt{}, e }
+	path := old.Path
 	claim, err := writes.acquireFor(ctx, path, backup, external)
 	if err != nil {
 		return fail(err)
@@ -197,6 +227,9 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 		return saveSidecar(ctx, old, p, backup, guard)
 	}
 	fi := claim.file
+	if fi.Mode().IsRegular() && fi.Mode().Perm()&0200 == 0 && extraFormats[old.Format] != nil {
+		return fail(errCompanion)
+	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0200 == 0 {
 		return fail(errors.New("请选择可写的普通音频文件"))
 	}
@@ -217,12 +250,15 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	var parts []splice
 	native := isChunked(old.Format) || matroska(old.Format) || old.nativeMP3 || old.Format == "TAK" || old.Format == "CAF" || old.flac || old.oggFLAC
 	switch {
+	case extraFormats[old.Format] != nil:
+		native = true
+		parts, err = extraChanges(src, old, p)
 	case old.oggFLAC:
 		// Written as a packet stream below.
 	case old.flac:
 		parts, err = flacChanges(src, old, p)
 	case old.Format == "TAK":
-		parts, err = takChanges(src, old, p)
+		parts, err = apeChanges(src, old, p)
 	case old.Format == "CAF":
 		parts, err = cafChanges(src, old, p)
 	case matroska(old.Format):
@@ -250,7 +286,11 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	}
 	name := tmp.Name()
 	defer os.Remove(name)
-	if old.oggFLAC {
+	if (old.Format == "MMF" || old.Format == "SMAF") && len(parts) == 2 {
+		err = writeSMAF(ctx, tmp, src, parts)
+	} else if old.vgz {
+		err = writeVGZ(ctx, tmp, src, parts)
+	} else if old.oggFLAC {
 		err = writeOggFLAC(ctx, tmp, src, old, p)
 	} else {
 		err = copySections(ctx, tmp, src, old.Size, parts)
@@ -274,6 +314,12 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	after, err := Read(name)
 	if err != nil {
 		return fail(fmt.Errorf("回读失败 · %w", err))
+	}
+	if extraFormats[old.Format] != nil && (after.Format != old.Format || after.ExternalTags() || after.Codec != old.Codec || after.Bits != old.Bits || after.Millis != old.Millis) {
+		return fail(errLayout)
+	}
+	if p.id3Target != 0 && after.id3Version != p.id3Target {
+		return fail(errLayout)
 	}
 	if err = verify(old, after, p); err != nil {
 		return fail(err)
@@ -314,7 +360,9 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	}); err != nil {
 		return fail(err)
 	}
-	after.token = fileToken(path)
+	if after.discID == "" {
+		after.token = fileToken(path)
+	}
 	after.Path, after.ID, after.LibraryTitle = path, old.ID, old.LibraryTitle
 	return after, receipt, nil
 }
@@ -375,7 +423,7 @@ func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func
 		}
 		created = true
 	}
-	return renameVerified(ctx, name, r.Path, r.After, r.Before, os.Rename, guards...)
+	return renameVerified(ctx, name, r.Path, r.After, r.Before, renameMedia, guards...)
 }
 
 // A scanner may briefly open either file without FILE_SHARE_DELETE.
@@ -480,10 +528,11 @@ func makeBackup(ctx context.Context, path, dest string, size int64) error {
 
 func Restore(receipt Receipt) (Record, error) { return RestoreGuarded(receipt, nil) }
 func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
-	sidecar := MayHaveCompanion(receipt.Path) && receipt.Backup == backupPath(TagPath(receipt.Path))
+	sidecar := receipt.SidecarBackup()
 	// An old or malformed receipt must never replace a read-only source.
 	// A .dsd can also be a native DSF/DFF with an ordinary audio backup.
-	if !sidecar && (audioTypes[extension(receipt.Path)] != nil || pathIsISO(receipt.Path)) {
+	extra := audioTypes[extension(receipt.Path)] != nil
+	if !sidecar && (extra && embeddedEditors[fileFormat(receipt.Path)].changes == nil || pathIsISO(receipt.Path)) {
 		return Record{}, errors.New("此格式只能恢复独立标签备份")
 	}
 	if receipt.Backup == "" || !sidecar && receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
@@ -512,20 +561,22 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 				return err
 			}
 		}
+		var format string
 		for _, v := range []struct{ path, rev string }{{receipt.Path, receipt.AfterRevision}, {receipt.Backup, receipt.BeforeRevision}} {
 			// A .dsf may also contain a Dreamcast sound program. Check
 			// both files even if a legacy receipt has no revision.
-			if v.rev == "" && extension(receipt.Path) != "dsf" {
+			if v.rev == "" && !extra && extension(receipt.Path) != "dsf" {
 				continue
 			}
 			record, e := readAs(v.path, receipt.Path, true)
-			if e != nil || record.ExternalTags() || v.rev != "" && record.Revision != v.rev {
+			if e != nil || record.ExternalTags() || (extra || record.SoundProgram()) && v.rev == "" || format != "" && format != record.Format || v.rev != "" && record.Revision != v.rev {
 				return ErrChanged
 			}
+			format = record.Format
 		}
 		return nil
 	}
-	if err := renameVerified(context.Background(), receipt.Backup, receipt.Path, receipt.Before, receipt.After, os.Rename, validate); err != nil {
+	if err := renameVerified(context.Background(), receipt.Backup, receipt.Path, receipt.Before, receipt.After, renameMedia, validate); err != nil {
 		return Record{}, err
 	}
 	return Read(receipt.Path)

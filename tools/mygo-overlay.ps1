@@ -42,20 +42,35 @@ function Write-MyGoSource([string]$name, [string]$source) {
     [IO.File]::WriteAllText($path, $source, $utf8)
 }
 
+# Re-check every edit even after a deliberate update to an upstream hash.
+function Update-MyGoFragment([string]$source, [string]$file, [int]$expected, [string]$before, [string]$after) {
+    if (!$before -or $expected -lt 1) { throw "Invalid MyGo replacement for $file." }
+    $at = 0
+    $found = 0
+    while (($at = $source.IndexOf($before, $at, [StringComparison]::Ordinal)) -ge 0) {
+        $found++
+        $at += $before.Length
+    }
+    if ($found -ne $expected) {
+        throw "MyGo $file expected $expected occurrence(s) of '$before', found $found."
+    }
+    $source.Replace($before, $after)
+}
+
 # A consumed FLAC output slice points at the end of its allocation. Keep
 # the base on this decoder only, so each block can reuse the same storage.
 $path = 'audio/flac/flac.go'
 $source = Read-MyGoSource $path '7868455471E089468E6FE4E87710DDEA00600F3F101137527A448C383F267E1E'
-$source = $source.Replace('pend  []float32 // decoded, and not yet read: stereo', @'
+$source = Update-MyGoFragment $source $path 1 'pend  []float32' @'
 block []float32 // base of the most recent decoded stereo block
-	pend  []float32 // unread tail of block
-'@)
-$source = $source.Replace('d.pend = stereo(d.pend[:0], f, int(drop))', @'
+	pend  []float32
+'@
+$source = Update-MyGoFragment $source $path 1 'd.pend = stereo(d.pend[:0], f, int(drop))' @'
 if n := 2 * int(f.BlockSize); cap(d.block) < n {
 			d.block = make([]float32, 0, n)
 		}
 		d.pend = stereo(d.block[:0], f, int(drop))
-'@)
+'@
 Write-MyGoSource $path $source
 
 # GDI cannot present to a hidden HWND. Move ownership of the already
@@ -79,12 +94,12 @@ Write-MyGoSource $path $source
 
 $path = 'internal/windows/surface.go'
 $source = Read-MyGoSource $path 'AE77D7018A08B24A3FE2781D95C2BCF75D2AD2173CE3EBAB3E5BE7A28223A57D'
-$source = $source.Replace('type heldFrame struct {', "type heldFrame struct {`n`trelease func()")
-$source = $source.Replace("s.hiddenPix = nil`n`tdc,", "s.hiddenPix = nil`n`tif f.release != nil { defer f.release() }`n`tdc,")
-$source = $source.Replace("s.hiddenPix = nil`n`treturn platform.", "s.releaseHeldFrame()`n`treturn platform.")
-$source = $source.Replace("s.hiddenPix = nil`n`tdc := s.paintDC", "s.releaseHeldFrame()`n`tdc := s.paintDC")
-$source = $source.Replace("s.dm = nil`n`t`ts.freeComp()", "s.dm = nil`n`t`ts.releaseHeldFrame()`n`t`ts.freeComp()")
-$source = $source.Replace("f := s.hiddenPix`n`t`tif f == nil", "if s.hiddenPix != nil && s.hiddenPix.release != nil { s.releaseHeldFrame() }`n`t`tf := s.hiddenPix`n`t`tif f == nil")
+$source = Update-MyGoFragment $source $path 1 'type heldFrame struct {' "type heldFrame struct {`n`trelease func()"
+$source = Update-MyGoFragment $source $path 1 "s.hiddenPix = nil`n`tdc," "s.hiddenPix = nil`n`tif f.release != nil { defer f.release() }`n`tdc,"
+$source = Update-MyGoFragment $source $path 1 "s.hiddenPix = nil`n`treturn platform." "s.releaseHeldFrame()`n`treturn platform."
+$source = Update-MyGoFragment $source $path 1 "s.hiddenPix = nil`n`tdc := s.paintDC" "s.releaseHeldFrame()`n`tdc := s.paintDC"
+$source = Update-MyGoFragment $source $path 1 "s.dm = nil`n`t`ts.freeComp()" "s.dm = nil`n`t`ts.releaseHeldFrame()`n`t`ts.freeComp()"
+$source = Update-MyGoFragment $source $path 1 "f := s.hiddenPix`n`t`tif f == nil" "if s.hiddenPix != nil && s.hiddenPix.release != nil { s.releaseHeldFrame() }`n`t`tf := s.hiddenPix`n`t`tif f == nil"
 $source += @'
 
 func (s *surface) releaseHeldFrame() {
@@ -119,14 +134,14 @@ if held, ok := h.conn.Surface.(interface {
 		held.HoldRaster(frame.Pix, frame.Stride, frame.W, frame.H, h.soft.TakePixels())
 	} else if d, ok := h.conn.Surface.(platform.DamageSurface); ok {
 '@
-$source = $source.Replace($before,$after)
+$source = Update-MyGoFragment $source $path 1 $before $after
 
 # A static inspector can sit for hours without scrolling. Avoid bringing up
 # a D3D device and a driver compiler for it. Only sustained redraws that
 # take a significant part of a refresh interval need the asynchronous GPU
 # path. Explicit MYGO_GPU values win. Never cap the native display cadence.
-$source = $source.Replace('gpuWaiting, gpuAsked bool', "gpuWaiting, gpuAsked bool`n`tgpuDeferred, enteredEditor bool`n`tgpuLoad raster.FrameBudget")
-$source = $source.Replace('func (h *windowHost) setTextInput(t platform.TextInputState) { h.conn.Surface.SetTextInput(t) }',@'
+$source = Update-MyGoFragment $source $path 1 'gpuWaiting, gpuAsked bool' "gpuWaiting, gpuAsked bool`n`tgpuDeferred, enteredEditor bool`n`tgpuLoad raster.FrameBudget"
+$source = Update-MyGoFragment $source $path 1 'func (h *windowHost) setTextInput(t platform.TextInputState) { h.conn.Surface.SetTextInput(t) }' @'
 func (h *windowHost) setTextInput(t platform.TextInputState) {
 	// Windows already has the presented pixels. Release the redraw cache
 	// before the system first initializes its text service. The next frame
@@ -137,15 +152,15 @@ func (h *windowHost) setTextInput(t platform.TextInputState) {
 	}
 	h.conn.Surface.SetTextInput(t)
 }
-'@)
-$source = $source.Replace('prepareGPU(conn.Surface, nil)', @'
+'@
+$source = Update-MyGoFragment $source $path 1 'prepareGPU(conn.Surface, nil)' @'
 if win, ok := conn.Surface.(interface{ StageRaster() bool }); ok && win.StageRaster() && os.Getenv("MYGO_GPU") == "" {
 			h.gpuDeferred = true
 		} else {
 			prepareGPU(conn.Surface, nil)
 		}
-'@)
-$source = $source.Replace('func (h *windowHost) event(ev platform.SurfaceEvent) bool {', @'
+'@
+$source = Update-MyGoFragment $source $path 1 'func (h *windowHost) event(ev platform.SurfaceEvent) bool {' @'
 func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 	if h.gpuDeferred {
 		switch ev.Kind {
@@ -153,18 +168,17 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			h.gpuLoad.Input(time.Now())
 		}
 	}
-'@)
-$source = $source.Replace("h.refreshPresented()`n}`n`n// skipped", @'
-if h.gpuDeferred && h.gpuLoad.NeedGPU(h.lastPresent, time.Since(h.lastPresent), h.conn.Surface.RefreshRate()) {
+'@
+$source = Update-MyGoFragment $source $path 1 "h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)`n`t}`n`th.refreshPresented()" @'
+h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)
+	}
+	if h.gpuDeferred && h.gpuLoad.NeedGPU(h.lastPresent, time.Since(h.lastPresent), h.conn.Surface.RefreshRate()) {
 		h.gpuDeferred = false
 		prepareGPU(h.conn.Surface, nil)
 	}
 	h.refreshPresented()
-}
-
-// skipped
-'@)
-$source = $source.Replace('case h.waitGPU():','case h.gpuDeferred || h.waitGPU():')
+'@
+$source = Update-MyGoFragment $source $path 1 'case h.waitGPU():' 'case h.gpuDeferred || h.waitGPU():'
 Write-MyGoSource $path $source
 
 # The framework virtualizes rows but its standard data source requires
@@ -172,7 +186,7 @@ Write-MyGoSource $path $source
 # activation and accessibility labels outside the current viewport.
 $path = 'ui/list.go'
 $source = Read-MyGoSource $path 'BEDDFDC6F6CE5E9880A48A066E3E6E38952319B8D5733701F0A5713CAD881F78'
-$source = $source.Replace('fn(l.items[i])', 'fn(l.v.at(i))')
+$source = Update-MyGoFragment $source $path 3 'fn(l.items[i])' 'fn(l.v.at(i))'
 $source += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mygo/indexed_list.go.txt'))
 Write-MyGoSource $path $source
 
@@ -182,17 +196,19 @@ Write-MyGoSource $path $source
 $path = 'ui/virtual.go'
 $source = Read-MyGoSource $path '47663E688D9D4BEDCFF3873BAB970AC2C89110F0BBF951F0C706FD85A4A6F247'
 foreach ($type in 'type choice[K comparable] struct {','type virtual[T any, K comparable] struct {') {
-    $source = $source.Replace($type,"$type`n`tlookup func(K) int")
+    $source = Update-MyGoFragment $source $path 1 $type "$type`n`tlookup func(K) int"
 }
-$source = $source.Replace('return findKey(v.n,', @'
+$source = Update-MyGoFragment $source $path 1 'return findKey(v.n,' @'
 if all && v.lookup != nil {
 		index := v.lookup(k)
 		return index, index >= 0
 	}
 	return findKey(v.n,
-'@)
-$source = $source.Replace('// Look for it, near where it was first.',@'
-if ch.lookup != nil {
+'@
+$source = Update-MyGoFragment $source $path 1 "return ch.at, false`n`t}" @'
+return ch.at, false
+	}
+	if ch.lookup != nil {
 		i := ch.lookup(k)
 		ch.ok = i >= 0 && i < n
 		if ch.ok {
@@ -204,8 +220,7 @@ if ch.lookup != nil {
 		}
 		return ch.at, ch.ok
 	}
-	// Look for it, near where it was first.
-'@)
+'@
 Write-MyGoSource $path $source
 [IO.File]::Copy((Join-Path $PSScriptRoot 'mygo/wallpaper.go.txt'), (Join-Path $local 'ui/meiko_wallpaper.go'), $true)
 foreach ($test in 'windows/held_frame_test.go','raster/take_pixels_test.go','raster/frame_budget.go','raster/frame_budget_test.go') {

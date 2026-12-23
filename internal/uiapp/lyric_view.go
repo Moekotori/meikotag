@@ -80,7 +80,7 @@ func (d *lyricDesk) top() {
 			action("", "应用到草稿", primary, func() { d.apply(false) }).Tooltip("保存各行或各字的开始时间，SYLT 不记录结束时间  ·  Ctrl+Enter")
 			return
 		}
-		ui.Button("").Style(button, s.Gap(7)).Label("内嵌格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
+		ui.Button("").Style(button, s.Gap(7)).Label("歌词保存格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
 			ui.Text(func() string { d.tick.Get(); return d.a.formatName(d.book.Mode) }).Style(s.NoWrap(true))
 			icon("chevron-down", 14)
 		}).Menu(func(m *ui.Menu) {
@@ -88,7 +88,7 @@ func (d *lyricDesk) top() {
 				if kind == lyrics.EchoJSON && d.a.hideEcho.Peek() {
 					continue
 				}
-				hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "内嵌完整多轨，其他播放器可能显示 JSON", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
+				hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "多轨合为 JSON，其他播放器可能显示源码", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
 				m.Item(kind).Subtitle(hint).Radio(kind == d.book.Mode).OnClick(func() {
 					if kind == d.book.Mode {
 						return

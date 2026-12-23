@@ -16,6 +16,7 @@ import (
 )
 
 type Query struct {
+	IDs                        EditionIDs
 	Title, Artist, Album, ISRC string
 	Millis                     int64
 	FromName                   bool
@@ -29,12 +30,15 @@ type Candidate struct {
 	Lyrics, Translation, Romanization, WordLyrics string
 	Score                                         Evidence
 	deferred                                      *Query
+	ambiguousRelease, ambiguousPosition           bool
 }
 type Evidence struct {
 	Total, Title, Artist, Album, Duration int
 	DeltaMS                               int64
 	Warning, Version, Hint                string
 	otherRelease                          bool
+	releaseIssue                          string
+	explicitRelease, unverifiedRelease    bool
 	ExactISRC                             bool
 }
 
@@ -43,7 +47,7 @@ var separators = lazyregexp.New(`\s+[-–—]\s+`)
 var isrcPattern = lazyregexp.New(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
 
 func FromTrack(r media.Record) Query {
-	q := Query{Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
+	q := Query{IDs: EditionOf(r.Tags), Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
 	if q.Artist == "" && q.Title != "" && r.Path != "" {
 		// Only trust the other half of a filename if the tagged title
 		// independently identifies which half is the song.
@@ -100,62 +104,6 @@ func canonical(s string) string {
 	}
 	return b.String()
 }
-
-var instrumentalPattern = lazyregexp.New(`(?i)\b(instrumental|karaoke|off[\s-]*vocal|inst\.?)\b|伴奏|纯音乐|カラオケ`)
-
-func Instrumental(title string) bool {
-	return instrumentalPattern.MatchString(strings.ReplaceAll(title, "_", " "))
-}
-
-var variations = []*lazyregexp.Pattern{
-	lazyregexp.New(`(?i)\b(live|concert)\b|现场|現場|ライ[ヴブ]`),
-	lazyregexp.New(`(?i)\b(remix|rmx|mix)\b|混音|リミックス`),
-	instrumentalPattern,
-	lazyregexp.New(`(?i)\b(acoustic|unplugged)\b|不插电|不插電`),
-	lazyregexp.New(`(?i)\b(cover|tribute)\b|翻唱|カバー`),
-	lazyregexp.New(`(?i)\b(remaster(?:ed)?|re-recorded)\b|重制|重製`),
-	lazyregexp.New(`(?i)\b(sped[\s-]*up|nightcore|speed[\s-]*up)\b|加速`),
-	lazyregexp.New(`(?i)\bslowed\b|降速|慢速`),
-	lazyregexp.New(`(?i)\b(radio edit|short|tv size|edit)\b|剪辑|截取`),
-	lazyregexp.New(`(?i)\bextended\b|加长|加長`),
-	lazyregexp.New(`(?i)\bdemo\b|小样`),
-}
-
-var editionNames = []string{"现场版", "混音版", "伴奏", "不插电", "翻唱", "重制版", "加速版", "降速版", "剪辑版", "加长版", "小样"}
-
-func editionMask(text string) int {
-	if text == "" {
-		return 0
-	}
-	text = strings.ReplaceAll(text, "_", " ")
-	var mask int
-	for i, pattern := range variations {
-		if pattern.MatchString(text) {
-			mask |= 1 << i
-		}
-	}
-	return mask
-}
-
-func editionLabel(mask int) string {
-	if mask == 0 {
-		return ""
-	}
-	var labels []string
-	for i, name := range editionNames {
-		if mask&(1<<i) != 0 {
-			labels = append(labels, name)
-		}
-	}
-	return strings.Join(labels, " / ")
-}
-
-func variant(a, b string) bool {
-	return a != b && editionMask(a) != editionMask(b)
-}
-
-// VersionConflict is shared with the album matcher.
-func VersionConflict(a, b string) bool { return variant(a, b) }
 
 // Normalized edit distance, in one working row. Limit input from third-party
 // responses so a corrupt tag cannot cause quadratic work on megabytes of text.
@@ -329,7 +277,7 @@ func (s scorer) compare(c Query) Evidence {
 func Rank(q Query, list []Candidate) {
 	s := prepare(q)
 	for i := range list {
-		list[i].Score = s.compare(list[i].Query)
+		list[i].Score = s.assess(list[i])
 	}
 	sortScored(list)
 }
@@ -338,6 +286,12 @@ func sortScored(list []Candidate) {
 	slices.SortStableFunc(list, func(a, b Candidate) int {
 		if n := cmp.Compare(b.Score.Total, a.Score.Total); n != 0 {
 			return n
+		}
+		if a.Score.explicitRelease != b.Score.explicitRelease {
+			if a.Score.explicitRelease {
+				return -1
+			}
+			return 1
 		}
 		if a.Score.ExactISRC != b.Score.ExactISRC {
 			if a.Score.ExactISRC {

@@ -128,17 +128,25 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 				a.c.Toast("歌词文件为空")
 				return
 			}
-			fill := func() {
-				a.apply(e, media.Patch{Tags: media.Tags{key: media.KeepOtherLyrics(e.values(key), doc.Text)}})
-				e.lyricKey.Set(key)
-				a.tab.Set("lyrics")
-				a.c.Toast("已导入 " + doc.Encoding + " 歌词，保存后内嵌到文件")
-			}
-			if len(e.values(key)) > 0 {
-				a.ask("替换"+fieldName(key)+"？", filepath.Base(path)+" 将载入当前草稿，保存后写入音频。", "载入", fill)
-			} else {
-				fill()
-			}
+			a.chooseLyricEncoding(doc, func(doc lyrics.Document) {
+				if a.current.Peek() != e || a.writing.Peek() {
+					return
+				}
+				fill := func() {
+					if a.current.Peek() != e || a.writing.Peek() {
+						return
+					}
+					a.apply(e, media.Patch{Tags: media.Tags{key: media.KeepOtherLyrics(e.values(key), doc.Text)}})
+					e.lyricKey.Set(key)
+					a.tab.Set("lyrics")
+					a.c.Toast(doc.Encoding + " 歌词已加入草稿")
+				}
+				if len(e.values(key)) > 0 {
+					a.ask("替换"+fieldName(key)+"？", filepath.Base(path)+" 将载入当前草稿。", "载入", fill)
+				} else {
+					fill()
+				}
+			})
 		})
 	}()
 }
@@ -264,7 +272,7 @@ func (a *App) lyricEditor(e *editor) {
 							a.c.Toast("原文已经是当前的 ECHO 文档")
 							return
 						}
-						a.ask("将多轨合并到原文？", "ECHO 可从内嵌的 JSON 文档读取多轨。其他播放器可能直接显示 JSON。保留附加轨，保存后生效。", "合并到草稿", func() {
+						a.ask("将多轨合并到原文？", "合并后原文会变为多轨 JSON，附加轨仍保留。部分播放器可能直接显示 JSON。", "合并到草稿", func() {
 							tags := media.Tags{"LYRICS": {document}}
 							if old != "" && lyrics.Detect(old) != lyrics.EchoJSON && len(e.values("LYRICS:SOURCE")) == 0 {
 								tags["LYRICS:SOURCE"] = []string{old}
@@ -380,7 +388,7 @@ func (a *App) lyricEditor(e *editor) {
 			})
 			area = ui.TextArea(value).OnChange(func() { update(value.Peek()) }).
 				Placeholder("在这里输入、粘贴或拖入歌词文件…")
-			area.Label("内嵌歌词").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
+			area.Label("歌词文本").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
 			ui.Row().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
 				ui.Text(func() string {
 					return a.formatName(lyrics.Detect(value.Get())) + "  ·  " + strconv.Itoa(strings.Count(value.Get(), "\n")+1) + " 行"

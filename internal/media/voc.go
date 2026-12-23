@@ -9,6 +9,10 @@ import (
 // Creative Voice blocks can switch codecs or loop. For these layouts leave
 // duration unset instead of treating the entire recording as linear PCM.
 func readVOC(f *os.File, r *Record, head []byte) error {
+	return inspectVOC(f, r, head, nil)
+}
+
+func inspectVOC(f *os.File, r *Record, head []byte, d *PCMDecoder) error {
 	if len(head) < 26 || !bytes.HasPrefix(head, []byte("Creative Voice File\x1a")) || le.Uint16(head[24:]) != ^le.Uint16(head[22:])+0x1234 {
 		return errLayout
 	}
@@ -68,6 +72,21 @@ func readVOC(f *os.File, r *Record, head []byte) error {
 				r.Rate, r.Channels, r.Bits = rate, channels, bits
 			}
 			variable = variable || rate != r.Rate || bits != r.Bits || channels != r.Channels || compression != 0 && compression != 4 && compression != 6 && compression != 7
+			if d != nil {
+				codec := uint16(compression)
+				switch {
+				case compression == 0 && bits == 8, compression == 4 && bits == 16:
+					codec = 1
+				case (compression == 6 || compression == 7) && bits == 8:
+				default:
+					return errPCM
+				}
+				if gotAudio && d.codec != codec {
+					return errPCM
+				}
+				d.codec = codec
+				d.add(pos+n-length, length)
+			}
 			gotAudio = true
 			pcm += length
 		case 2:
@@ -75,6 +94,9 @@ func readVOC(f *os.File, r *Record, head []byte) error {
 				return errLayout
 			}
 			pcm += n
+			if d != nil && n != 0 {
+				d.add(pos, n)
+			}
 		case 3, 6, 7:
 			variable = true
 		case 4:
@@ -100,6 +122,9 @@ func readVOC(f *os.File, r *Record, head []byte) error {
 	}
 	if !gotAudio {
 		return errLayout
+	}
+	if d != nil && variable {
+		return errPCM
 	}
 	if !variable {
 		r.Millis = pcm * 8000 / int64(r.Rate*r.Bits*r.Channels)

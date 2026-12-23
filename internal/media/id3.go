@@ -26,6 +26,7 @@ func readAt(f io.ReaderAt, off, n int64) ([]byte, error) {
 }
 
 var id3Keys = map[string]string{
+	"TCMP": "COMPILATION", "MVNM": "MOVEMENT", "MVIN": "MOVEMENTNUMBER",
 	"TIT2": "TITLE", "TPE1": "ARTIST", "TALB": "ALBUM", "TPE2": "ALBUMARTIST", "TRCK": "TRACKNUMBER",
 	"TPOS": "DISCNUMBER", "TDRC": "DATE", "TYER": "DATE", "TCOM": "COMPOSER", "TCON": "GENRE",
 	"TEXT": "LYRICIST", "TBPM": "BPM", "TCOP": "COPYRIGHT", "TPUB": "LABEL", "TSRC": "ISRC",
@@ -108,11 +109,14 @@ type idFrame struct {
 	raw []byte
 }
 type idTag struct {
-	version      byte
-	frames       []idFrame
-	unsafe       bool
-	coverKind    byte
-	primaryFrame int // one-based, kept separate from user-defined TXXX keys
+	year, dayMonth, clock string
+	credits               []personCredit
+	badRoles              bool
+	version               byte
+	frames                []idFrame
+	unsafe                bool
+	coverKind             byte
+	primaryFrame          int // one-based, kept separate from user-defined TXXX keys
 }
 
 func parseID3(data []byte, r *Record, full bool) (idTag, error) {
@@ -171,6 +175,7 @@ func parseID3(data []byte, r *Record, full bool) (idTag, error) {
 	if len(bytes.Trim(body, "\x00")) != 0 {
 		t.unsafe = true
 	}
+	t.finishFields(r)
 	return t, nil
 }
 
@@ -181,6 +186,22 @@ func (t *idTag) decodeFrame(id string, b []byte, r *Record, full bool) string {
 	if len(b) > 0 {
 		enc := b[0]
 		switch {
+		case peopleFrame(id):
+			t.people(id, b, r)
+		case id == "TYER":
+			if t.year != "" {
+				r.Tags.addDistinct("DATE", t.year)
+			}
+			t.year = decodeText(enc, b[1:])
+		case id == "TDAT" || id == "TIME":
+			key = "DATE"
+			if id == "TDAT" {
+				t.dayMonth = decodeText(enc, b[1:])
+			} else {
+				t.clock = decodeText(enc, b[1:])
+			}
+		case id == "MVNM" || id == "MVIN" || id == "TCMP":
+			r.Tags.addDistinct(key, decodeText(enc, b[1:]))
 		case id == "USLT" || id == "COMM":
 			if len(b) >= 4 {
 				enc = frameOrder(enc, b[4:])
@@ -256,6 +277,12 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 	if t.unsafe {
 		return nil, errors.New("此 ID3 含压缩、扩展或无同步标记，已停止改写")
 	}
+	if p.id3Target != 0 {
+		if err := conversionAllowed(t); err != nil {
+			return nil, err
+		}
+		t.version = p.id3Target
+	}
 	if t.version == 0 {
 		t.version = 4
 	}
@@ -277,8 +304,19 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 	}
 	// A descriptor can occur once per language. Replace in place so the
 	// first (default) lyric and its language do not switch on a round trip.
+	roles, err := t.putPeople(p.Tags, t.version, enc, p.id3Target != 0, push)
+	if err != nil {
+		return nil, err
+	}
 	replaced := make(map[string]bool)
 	for i, f := range t.frames {
+		if p.id3Target != 0 && f.convertCustom(enc, push) {
+			replaced[f.key] = true
+			continue
+		}
+		if roles && peopleFrame(string(f.raw[:4])) {
+			continue
+		}
 		if p.Pictures != nil && string(f.raw[:4]) == "APIC" {
 			continue
 		}
@@ -297,6 +335,15 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 		}
 		vs, change := p.Tags[f.key]
 		if !change {
+			if p.id3Target != 0 {
+				switch id := string(f.raw[:4]); id {
+				case "PRIV", "POPM", "PCNT", "UFID":
+					push(id, f.raw[10:])
+					continue
+				default:
+					return nil, fmt.Errorf("不能无损转换 %s 帧", id)
+				}
+			}
 			out.add(f.raw)
 			continue
 		}
@@ -331,6 +378,12 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 		if replaced[key] || len(vs) == 0 {
 			continue
 		}
+		if role, _ := roleLabel(key); role != "" {
+			continue
+		}
+		if key == "DATE" && t.version == 3 && len(vs) == 1 && writeV23Date(vs[0], enc, push) {
+			continue
+		}
 		if key == "MUSICBRAINZ_TRACKID" {
 			if err := validateRecordingID(vs[0]); err != nil {
 				return nil, err
@@ -344,6 +397,9 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 				id = frame
 				break
 			}
+		}
+		if t.version == 3 && (id == "TDRL" || id == "TDOR" || id == "TMOO") {
+			id = "TXXX"
 		}
 		if key == "DATE" && t.version == 3 && len(vs[0]) == 4 {
 			id = "TYER"

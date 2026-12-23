@@ -1,6 +1,8 @@
 package library
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"meikotag/internal/lyrics"
 	"meikotag/internal/media"
 )
 
@@ -50,11 +53,11 @@ func TestLinkedRenameSelection(t *testing.T) {
 			dir := filepath.Join(root, "CD1")
 			a := renameTrack(t, s, dir, "a.wav", "甲.wav")
 			b := renameTrack(t, s, dir, "b.wav", "乙.wav")
-			suffixes := []string{".lrc", ".tlrc", ".rlrc", ".zh-Hans.lrc", ".WAV.word.ttml", ".echo-lyrics.json", ".lyricsfile.yml"}
+			suffixes := []string{".lrc", ".tlrc", ".rlrc", ".zh-Hans.lrc", ".WAV.word.ttml", ".echo-lyrics.json", ".lyricsfile.yml", ".trans.lrc.gz", ".WAV.srt.bz2", ".Word.YRC.ZIP"}
 			for _, suffix := range suffixes {
 				putRenameFile(t, filepath.Join(dir, "a"+suffix), "lyrics "+suffix)
 			}
-			for _, suffix := range []string{".json", ".config.yaml", ".cover.lrc", ".bak"} {
+			for _, suffix := range []string{".json", ".config.yaml", ".cover.lrc", ".bak", ".zip", ".json.gz", ".mid.zip", ".config.yml.bz2", ".lrc.gz.zip"} {
 				putRenameFile(t, filepath.Join(dir, "a"+suffix), "keep")
 			}
 			putRenameFile(t, filepath.Join(dir, "b.lrc"), "second")
@@ -90,7 +93,7 @@ func TestLinkedRenameSelection(t *testing.T) {
 					t.Fatal("original lyric still present")
 				}
 			}
-			for _, suffix := range []string{".json", ".config.yaml", ".cover.lrc", ".bak"} {
+			for _, suffix := range []string{".json", ".config.yaml", ".cover.lrc", ".bak", ".zip", ".json.gz", ".mid.zip", ".config.yml.bz2", ".lrc.gz.zip"} {
 				assertRenameFile(t, filepath.Join(dir, "a"+suffix), "keep")
 			}
 			assertRenameFile(t, filepath.Join(dir, second+".lrc"), "second")
@@ -221,6 +224,8 @@ func TestLinkedRenameRollback(t *testing.T) {
 	b := renameTrack(t, s, dir, "b.wav", "last.wav")
 	lyric := filepath.Join(dir, "a.lrc")
 	putRenameFile(t, lyric, "main")
+	zipped := filepath.Join(dir, "a.wav.zh.lrc.zip")
+	putRenameFile(t, zipped, "opaque bytes")
 	first := filepath.Join(dir, "first.m3u")
 	last := filepath.Join(root, "z", "last.m3u8")
 	putRenameFile(t, first, "a.wav\nb.wav")
@@ -246,9 +251,108 @@ func TestLinkedRenameRollback(t *testing.T) {
 		}
 	}
 	assertRenameFile(t, lyric, "main")
+	assertRenameFile(t, zipped, "opaque bytes")
+	if _, err := os.Lstat(filepath.Join(dir, "renamed.wav.zh.lrc.zip")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("compressed lyric left behind", err)
+	}
 	assertRenameFile(t, first, "a.wav\nb.wav")
 	assertRenameFile(t, last, "../audio/b.wav")
 	assertRenameFile(t, blocked, "reserved")
 	assertNoPlaylistTemps(t, dir)
 	assertNoPlaylistTemps(t, filepath.Dir(last))
+}
+
+func TestRenameCompressedConflict(t *testing.T) {
+	for _, kind := range []string{"occupied", "shared", "stale"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newStore(t)
+			dir := t.TempDir()
+			a := renameTrack(t, s, dir, "a.wav", "new.wav")
+			src := filepath.Join(dir, "a.fr.srt.gz")
+			dst := filepath.Join(dir, "new.fr.srt.gz")
+			putRenameFile(t, src, "saved")
+			if kind == "occupied" {
+				putRenameFile(t, dst, "existing")
+			}
+			if kind == "shared" {
+				putRenameFile(t, filepath.Join(dir, "a.fr.mp3"), "sibling")
+			}
+			plan, err := s.PlanRename(t.Context(), a.Track, a.To)
+			if kind == "stale" {
+				if err != nil || len(plan.Lyrics) != 1 {
+					t.Fatal("missing lyric in plan", err)
+				}
+				putRenameFile(t, src, "new contents")
+				if s.Rename(t.Context(), plan) == nil {
+					t.Fatal("accepted a modified companion")
+				}
+				assertRenameFile(t, src, "new contents")
+			} else {
+				if err == nil {
+					t.Fatal("accepted conflicting companion")
+				}
+				assertRenameFile(t, src, "saved")
+				if kind == "occupied" {
+					assertRenameFile(t, dst, "existing")
+				}
+			}
+			assertRenameFile(t, a.Track.Path, "audio a.wav")
+		})
+	}
+}
+
+func TestLinkedCompressedContent(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(t)
+	song := renameTrack(t, s, dir, "song.wav", "new.wav")
+	const line = "[00:02.00]归途"
+	var buf bytes.Buffer
+	g := gzip.NewWriter(&buf)
+	if _, err := g.Write([]byte(line)); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	putRenameFile(t, filepath.Join(dir, "song.WAV.Trans.LRC.GZ"), buf.String())
+	p, err := s.PlanRename(t.Context(), song.Track, song.To)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Rename(t.Context(), p); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "new.WAV.Trans.LRC.GZ")
+	names := lyrics.FindSidecars(t.Context(), song.To)
+	if len(names) != 1 || names[0] != want || lyrics.Companion(want) != lyrics.Trans {
+		t.Fatal(names)
+	}
+	assertRenameFile(t, want, buf.String())
+	doc, err := lyrics.Open(want, "")
+	if err != nil || doc.Text != line {
+		t.Fatal(doc, err)
+	}
+}
+
+func TestLanguageLikeAudioSuffix(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "song.it"), filepath.Join(dir, "new.it")
+	putRenameFile(t, src, "track")
+	putRenameFile(t, src+".lrc", "lyric")
+	for _, shared := range []bool{false, true} {
+		if shared {
+			putRenameFile(t, filepath.Join(dir, "song.wav"), "second")
+		}
+		plans := []RenamePlan{{From: src, To: dst}}
+		if err := findLyrics(t.Context(), dir, plans, []int{0}, listPaths{}); err != nil {
+			t.Fatal(err)
+		}
+		p := plans[0]
+		if shared && p.Err == nil {
+			t.Fatal("accepted two owners")
+		}
+		if !shared && (p.Err != nil || len(p.Lyrics) != 1 || p.Lyrics[0].To != dst+".lrc") {
+			t.Fatal(p.Err, p.Lyrics)
+		}
+	}
 }

@@ -126,23 +126,6 @@ func (s *Store) planRow(ctx context.Context, t Target, row echo.TableRow) (Table
 	}
 	return TableChange{ID: t.Track.ID, Stamp: r.Stamp, Revision: r.Revision, Patch: p}, before, nil
 }
-func (s *Store) StageTable(ctx context.Context, targets []Target, rows []echo.TableRow) ([]TableChange, error) {
-	matches, err := MatchTable(rows, targets)
-	if err != nil {
-		return nil, err
-	}
-	var changes []TableChange
-	for i, t := range matches {
-		c, _, e := s.planRow(ctx, t, rows[i])
-		if e != nil {
-			return nil, e
-		}
-		if !c.Patch.Empty() {
-			changes = append(changes, c)
-		}
-	}
-	return changes, nil
-}
 
 func (s *Store) exportRow(ctx context.Context, t Target, p TableChange, source *string) (echo.TableRow, error) {
 	item := echo.TableRow{Filename: filepath.Base(t.Track.Path)}
@@ -179,19 +162,4 @@ func (s *Store) exportRow(ctx context.Context, t Target, p TableChange, source *
 		}
 	}
 	return item, nil
-}
-func (s *Store) ExportTable(ctx context.Context, tg []Target, drafts map[int64]TableChange, withLyrics bool) ([]byte, error) {
-	var data []echo.TableRow
-	var source string
-	for _, t := range tg {
-		row, err := s.exportRow(ctx, t, drafts[t.Track.ID], &source)
-		if err != nil {
-			return nil, err
-		}
-		data = append(data, row)
-	}
-	if _, err := MatchTable(data, tg); err != nil {
-		return nil, err
-	}
-	return echo.EncodeTable(data, withLyrics)
 }

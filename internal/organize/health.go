@@ -15,14 +15,19 @@ import (
 )
 
 type Health struct {
-	byAlbum map[string]*healthAlbum
-	albums  []*healthAlbum
-	issues  []Finding
+	// The caller owns image decoding and the scan's memory and I/O budget.
+	// Invoke only for distinct bytes encountered during a deep inspection.
+	CompareCovers func(first int, other []byte) (similar, known bool)
+	byAlbum       map[string]*healthAlbum
+	albums        []*healthAlbum
+	issues        []Finding
 }
 type healthAlbum struct {
 	members                      []int
 	album, credit, release, date string
-	cover                        [32]byte
+	cover, lastCover             [32]byte
+	coverIndex                   int
+	nearArt, uncompared          bool
 	fields, art, invalid         bool
 	total, highest               int
 	discs                        map[int]*healthDisc
@@ -63,6 +68,9 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 			flag("疑似乱码", "含替换字符，请核对原文和编码")
 			break
 		}
+	}
+	if t.ConflictingValue("COMPILATION") || t.ConflictingValue("RELEASECOUNTRY") {
+		flag("发行信息冲突", "合辑标志或发行地存在多个不同值，请在扩展页核对")
 	}
 	if !r.HasCover {
 		flag("缺封面", "未发现内嵌主封面")
@@ -106,6 +114,12 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 		}
 	}
 	if r.Album == "" {
+		if t.ConflictingValue("DISCNUMBER") || t.ConflictingValue("DISCTOTAL") {
+			flag("碟号异常", "碟号或总碟数冲突")
+		}
+		if t.ConflictingValue("TRACKNUMBER") || t.ConflictingValue("TRACKTOTAL") {
+			flag("轨号异常", "轨号或总轨数冲突")
+		}
 		return
 	}
 	if h.byAlbum == nil {
@@ -132,10 +146,23 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 	}
 	if deep && len(r.Cover) > 0 {
 		sum := sha256.Sum256(r.Cover)
-		if a.cover != [32]byte{} && a.cover != sum {
-			a.art = true
+		if a.cover == [32]byte{} {
+			a.cover, a.coverIndex = sum, i
+		} else if a.cover != sum && sum != a.lastCover && !a.art {
+			similar, known := false, false
+			if h.CompareCovers != nil {
+				similar, known = h.CompareCovers(a.coverIndex, r.Cover)
+			}
+			switch {
+			case !known:
+				a.uncompared = true
+			case similar:
+				a.nearArt = true
+			default:
+				a.art = true
+			}
+			a.lastCover = sum
 		}
-		a.cover = sum
 	}
 	disc := t.First("DISCNUMBER")
 	if disc == "" {
@@ -145,6 +172,7 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 		disc = "1"
 	}
 	dn, dt, ok := trackPair(disc, t.First("DISCTOTAL"))
+	ok = ok && !t.ConflictingValue("DISCNUMBER") && !t.ConflictingValue("DISCTOTAL")
 	if !ok || dt > 0 && a.total > 0 && dt != a.total {
 		a.invalid = true
 	}
@@ -159,6 +187,7 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 		a.discs[dn] = d
 	}
 	n, total, ok := trackPair(t.First("TRACKNUMBER"), t.First("TRACKTOTAL"))
+	ok = ok && !t.ConflictingValue("TRACKNUMBER") && !t.ConflictingValue("TRACKTOTAL")
 	if !ok || total > 0 && d.total > 0 && total != d.total {
 		d.invalid = true
 	}
@@ -183,8 +212,13 @@ func (h *Health) Results(ctx context.Context) ([]Finding, error) {
 		if a.fields {
 			flag("可能拆专", "专辑名、专辑艺术家、日期或发行 ID 不一致")
 		}
-		if a.art {
-			flag("封面不统一", "同专辑存在不同的主封面内容")
+		switch {
+		case a.art:
+			flag("封面不统一", "同专辑的主封面构图或配色不同，请核对设计")
+		case a.uncompared:
+			flag("封面不统一", "主封面文件内容有差异，无法核对构图")
+		case a.nearArt:
+			flag("封面近似", "构图和配色相近，尺寸或压缩方式可能不同")
 		}
 		if a.invalid || a.total != 0 && a.highest > a.total {
 			flag("碟号异常", "碟号或总碟数冲突")

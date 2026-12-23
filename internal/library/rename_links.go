@@ -151,6 +151,40 @@ type pairing struct {
 	path               string
 }
 
+// A recording can match the same lyric by both file name and stem. For
+// "song.it.lrc" prefer "song.it" to the language-tag interpretation, but
+// still check all possible owners before accepting the link.
+func lyricSuffix(audio, name, base string, bases []string) string {
+	file := filepath.Base(audio)
+	if strings.EqualFold(base, file) {
+		return name[len(stemOf(base)):]
+	}
+	for _, b := range bases {
+		if strings.EqualFold(b, file) {
+			return ""
+		}
+	}
+	return name[len(base):]
+}
+
+func (p pairing) soleOwner(audio string, owners map[string]int) bool {
+	file := filepath.Base(audio)
+	stem := stemOf(file)
+	found := false
+	for _, base := range p.oldBases {
+		count := owners[strings.ToLower(base)]
+		if strings.EqualFold(base, file) || strings.EqualFold(base, stem) {
+			if count != 1 {
+				return false
+			}
+			found = true
+		} else if count != 0 {
+			return false
+		}
+	}
+	return found
+}
+
 // Recognize both "song.en.lrc" and "song.FLAC.en.lrc" without changing
 // the spelling of any suffix. A same-stem sibling can also own a lyric;
 // moving it would silently detach it from that other recording.
@@ -170,9 +204,6 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 		if playlist.Supported(name) && e.Type().IsRegular() {
 			return lists.add(filepath.Join(dir, name))
 		}
-		if !lyrics.Writable(name) {
-			return nil
-		}
 		bases := lyrics.SidecarBases(name)
 		for _, base := range bases {
 			k := strings.ToLower(base)
@@ -184,9 +215,9 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 					plans[i].Err = fmt.Errorf("外置歌词不是普通文件 · %s", name)
 					continue
 				}
-				suffix := name[len(base):]
-				if strings.EqualFold(base, filepath.Base(plans[i].From)) {
-					suffix = filepath.Ext(base) + suffix
+				suffix := lyricSuffix(plans[i].From, name, base, bases)
+				if suffix == "" {
+					continue
 				}
 				dest := stemOf(filepath.Base(plans[i].To)) + suffix
 				if len(utf16.Encode([]rune(dest))) > 255 || !filepath.IsLocal(dest) || filepath.Base(dest) != dest {
@@ -231,11 +262,7 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 		if p.Err != nil {
 			continue
 		}
-		n := 0
-		for _, base := range pair.oldBases {
-			n += owners[strings.ToLower(base)]
-		}
-		if n != 1 {
+		if !pair.soleOwner(p.From, owners) {
 			p.Err = fmt.Errorf("多首音频共用同一份歌词 · %s", filepath.Base(pair.path))
 			continue
 		}

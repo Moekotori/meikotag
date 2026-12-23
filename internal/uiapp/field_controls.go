@@ -2,7 +2,6 @@ package uiapp
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -29,9 +28,9 @@ func displayField(key string) string {
 	case "@BITS":
 		return "位深"
 	case "@LYRICS":
-		return "内嵌歌词"
+		return "标签中的歌词"
 	case "@COVER":
-		return "内嵌封面"
+		return "标签中的封面"
 	}
 	return fieldName(key)
 }
@@ -126,6 +125,12 @@ func fieldMenu(key *ui.Signal[string], readOnly bool, custom *ui.Signal[bool], m
 			items(sub, strings.Fields("@FILE @FOLDER @FORMAT @TIME @SIZE @KBPS @RATE @BITS @LYRICS @COVER"))
 		})
 	}
+	m.Submenu("响度和峰值", func(sub *ui.Menu) {
+		items(sub, strings.Fields("REPLAYGAIN_TRACK_GAIN REPLAYGAIN_TRACK_PEAK REPLAYGAIN_ALBUM_GAIN REPLAYGAIN_ALBUM_PEAK R128_TRACK_GAIN R128_ALBUM_GAIN"))
+	})
+	m.Submenu("作品、乐章和参与者", func(sub *ui.Menu) {
+		items(sub, classicalFields)
+	})
 	m.Item("自定义标签名…").OnClick(func() { key.Set(""); custom.Set(true) })
 }
 func fieldControl(key *ui.Signal[string], readOnly bool, labelText string, style s.Attr) {
@@ -185,7 +190,7 @@ func (a *App) recipeBar(mode string, name *ui.Signal[string], current func() rec
 				for _, v := range own {
 					sub.Item(v.Name).OnClick(func() {
 						a.ask("移除预设？", "只移除「"+v.Name+"」，保留当前内容。", "移除", func() {
-							a.work.config.Saved = slices.DeleteFunc(a.work.config.Saved, func(x recipe) bool { return x.Mode == mode && x.Name == v.Name })
+							a.work.removeRecipe(v)
 							a.savePrefs()
 						})
 					})
@@ -248,7 +253,7 @@ func builtins(mode string) []recipe {
 	switch mode {
 	case filtersMode:
 		add("缺少专辑艺术家", nil, []organize.Condition{{Field: "ALBUMARTIST", Op: "empty"}, {Field: "ARTIST", Op: "set"}})
-		add("有封面但缺内嵌歌词", nil, []organize.Condition{{Field: "@COVER", Op: "set"}, {Field: "@LYRICS", Op: "empty"}})
+		add("有封面但缺歌词", nil, []organize.Condition{{Field: "@COVER", Op: "set"}, {Field: "@LYRICS", Op: "empty"}})
 		add("高采样率 FLAC", nil, []organize.Condition{{Field: "@FORMAT", Op: "is", Value: "FLAC"}, {Field: "@RATE", Op: "gt", Value: "48000"}})
 		add("专辑中缺少音轨号", nil, []organize.Condition{{Field: "ALBUM", Op: "set"}, {Field: "TRACKNUMBER", Op: "empty"}})
 		add("疑似乱码", nil, []organize.Condition{{Field: "TITLE", Op: "regex", Value: "[�ÃÂ]|[À-ÿ]{3,}"}})

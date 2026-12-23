@@ -10,8 +10,9 @@ import (
 // Format keeps the BOM outside the decoder so that a playlist can be
 // round-tripped including its original byte order and absence of a BOM.
 type Format struct {
-	Name string
-	BOM  int
+	Name        string
+	BOM         int
+	Alternative string // Close runner-up for short auto-detected inputs only.
 }
 
 var (
@@ -41,21 +42,21 @@ func mark(b []byte) Format {
 	case bytes.HasPrefix(b, []byte("\x0e\xfe\xff")) && Codec("SCSU") != nil:
 		return Format{Name: "SCSU"}
 	case bytes.HasPrefix(b, []byte("\x00\x00\xff\xfe")):
-		return Format{"UTF-32 2143", 4}
+		return Format{Name: "UTF-32 2143", BOM: 4}
 	case bytes.HasPrefix(b, []byte("\xfe\xff\x00\x00")):
-		return Format{"UTF-32 3412", 4}
+		return Format{Name: "UTF-32 3412", BOM: 4}
 	case bytes.HasPrefix(b, []byte("+/v8-")):
-		return Format{"UTF-7", 5}
+		return Format{Name: "UTF-7", BOM: 5}
 	case bytes.HasPrefix(b, []byte("\xff\xfe\x00\x00")):
-		return Format{"UTF-32 LE", 4}
+		return Format{Name: "UTF-32 LE", BOM: 4}
 	case bytes.HasPrefix(b, []byte("\x00\x00\xfe\xff")):
-		return Format{"UTF-32 BE", 4}
+		return Format{Name: "UTF-32 BE", BOM: 4}
 	case bytes.HasPrefix(b, []byte("\xef\xbb\xbf")):
-		return Format{"UTF-8", 3}
+		return Format{Name: "UTF-8", BOM: 3}
 	case bytes.HasPrefix(b, []byte("\xff\xfe")):
-		return Format{"UTF-16 LE", 2}
+		return Format{Name: "UTF-16 LE", BOM: 2}
 	case bytes.HasPrefix(b, []byte("\xfe\xff")):
-		return Format{"UTF-16 BE", 2}
+		return Format{Name: "UTF-16 BE", BOM: 2}
 	}
 	return Format{}
 }
@@ -186,7 +187,7 @@ func Detect(b []byte, hint string) (Format, error) {
 	if bytes.IndexByte(b, 0xed) >= 0 && looksLikeCESU(b) {
 		return Format{Name: "CESU-8"}, nil
 	}
-	return Format{Name: guessLegacy(b)}, nil
+	return guessLegacy(b), nil
 }
 
 func ascii(b []byte) bool {

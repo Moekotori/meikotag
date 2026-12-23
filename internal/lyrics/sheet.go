@@ -360,6 +360,19 @@ func OpenSheet(tags map[string][]string, duration int64, key string) (*Sheet, er
 	return s, nil
 }
 
+// Several singers may enter at the same instant. Each companion track
+// consumes matching rows in source order, independently of the other tracks.
+type cuePositions map[int64][]int
+
+func (at cuePositions) take(start int64) (int, bool) {
+	rows := at[start]
+	if len(rows) == 0 {
+		return 0, false
+	}
+	at[start] = rows[1:]
+	return rows[0], true
+}
+
 // Attach changes a whole lane only if all of its non-empty rows can be
 // mapped without collisions. Never silently discard an unmatched verse.
 func (s *Sheet) Attach(key, raw string, byIndex bool) error {
@@ -373,15 +386,16 @@ func (s *Sheet) Attach(key, raw string, byIndex bool) error {
 	if key == Main {
 		return errors.New("请用打开歌词替换原文")
 	}
-	if len(s.Cues) == 0 {
-		for _, l := range rows {
-			s.Cues = append(s.Cues, Cue{Start: l.Start, End: l.End})
+	cues := slices.Clone(s.Cues)
+	if len(cues) == 0 {
+		cues = make([]Cue, len(rows))
+		for i, l := range rows {
+			cues[i] = Cue{Start: l.Start, End: l.End}
 		}
 	}
-	cues := slices.Clone(s.Cues)
-	at := map[int64][]int{}
+	at := cuePositions{}
 	for i, c := range cues {
-		if c.Start >= 0 {
+		if !byIndex && c.Start >= 0 {
 			at[c.Start] = append(at[c.Start], i)
 		}
 		if key == Word {
@@ -396,12 +410,11 @@ func (s *Sheet) Attach(key, raw string, byIndex bool) error {
 		}
 		idx := i
 		if !byIndex && l.Start >= 0 {
-			ids := at[l.Start]
-			if len(ids) == 0 {
+			var ok bool
+			idx, ok = at.take(l.Start)
+			if !ok {
 				return fmt.Errorf("第 %d 行的 %s 找不到对应原文", i+1, Time(l.Start))
 			}
-			idx = ids[0]
-			at[l.Start] = ids[1:]
 		}
 		if idx >= len(cues) {
 			return errors.New("轨道行数超过原文")
@@ -425,9 +438,12 @@ func (s *Sheet) Attach(key, raw string, byIndex bool) error {
 			if cues[idx].Start < 0 {
 				cues[idx].Start = l.Start
 			}
-			for j := range l.Words {
-				if j < len(s.Cues[idx].Words) && s.Cues[idx].Words[j].Text == l.Words[j].Text {
-					l.Words[j].source = s.Cues[idx].Words[j].source
+			if idx < len(s.Cues) {
+				old := s.Cues[idx].Words
+				for j := range min(len(l.Words), len(old)) {
+					if old[j].Text == l.Words[j].Text {
+						l.Words[j].source = old[j].source
+					}
 				}
 			}
 			cues[idx].Words = l.Words
@@ -442,6 +458,9 @@ func (s *Sheet) Attach(key, raw string, byIndex bool) error {
 		}
 	}
 	s.Cues = cues
+	if s.headers == nil {
+		s.headers = make(map[string][]string)
+	}
 	s.headers[key] = header
 	delete(s.blocked, key)
 	s.updateNotes()

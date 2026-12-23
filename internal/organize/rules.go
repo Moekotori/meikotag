@@ -96,15 +96,6 @@ func (r Rules) Compile() (*Program, error) {
 	return p, nil
 }
 
-func (p *Program) Deletes() bool {
-	for _, cmd := range p.code {
-		if cmd.Op == "clear" {
-			return true
-		}
-	}
-	return false
-}
-
 // Conditions see the input snapshot. Each instruction sees all preceding
 // changes, including explicit removals. Only the final differences survive.
 func (p *Program) Apply(t media.Summary, input media.Tags) (media.Patch, string, error) {
@@ -121,7 +112,7 @@ func (p *Program) Apply(t media.Summary, input media.Tags) (media.Patch, string,
 	for i, cmd := range p.code {
 		key := cmd.Field
 		before := current(key)
-		if input.ConflictingID(key) || (cmd.Op == "copy" || cmd.Op == "copyEmpty") && input.ConflictingID(cmd.From) {
+		if input.ConflictingValue(key) || (cmd.Op == "copy" || cmd.Op == "copyEmpty") && input.ConflictingValue(cmd.From) {
 			return media.Patch{}, "", errors.New("MusicBrainz 标识有冲突，请在扩展页先选择保留的 ID")
 		}
 		var values []string
