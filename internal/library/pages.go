@@ -33,7 +33,7 @@ func (s *Store) pageRows(ctx context.Context, columns string, ids []int64) (*sql
 // A recheck only needs the on-disk identity, even for tracks with long
 // metadata. Release the read connection before waiting on file workers.
 func (s *Store) recheckPage(ctx context.Context, ids []int64) (map[int64]candidate, error) {
-	rows, err := s.pageRows(ctx, "id,path,size,modified", ids)
+	rows, err := s.pageRows(ctx, "id,path,size,modified,format='DSF'", ids)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (s *Store) recheckPage(ctx context.Context, ids []int64) (map[int64]candida
 	page := make(map[int64]candidate, len(ids))
 	item := candidate{listed: true}
 	for rows.Next() {
-		if err := rows.Scan(&item.id, &item.path, &item.stamp.Size, &item.stamp.Modified); err != nil {
+		if err := rows.Scan(&item.id, &item.path, &item.stamp.Size, &item.stamp.Modified, &item.nativeDSF); err != nil {
 			return nil, err
 		}
 		page[item.id] = item

@@ -14,9 +14,24 @@ func TestCatalogAndAliases(t *testing.T) {
 			t.Fatal(name)
 		}
 		seen[name] = true
-		raw, e := Codec(name).NewEncoder().String("Track 01")
+		want := "Track 01"
+		if name == "TDS 565" {
+			// Turkmen ISO-IR-230 assigns the ASCII c position to ç.
+			want = "Türkmen 01"
+			if _, e := Codec(name).NewEncoder().String("Track 01"); e == nil {
+				t.Fatal(name, "accepted unsupported Latin c")
+			}
+		}
+		if name == "IBM 803" || name == "IBM 4899" {
+			// Hebrew EBCDIC replaces lowercase Latin letters with Hebrew.
+			want = "TRACK 01 שיר"
+			if _, e := Codec(name).NewEncoder().String("Track 01"); e == nil {
+				t.Fatal(name, "accepted unsupported lowercase")
+			}
+		}
+		raw, e := Codec(name).NewEncoder().String(want)
 		b, f, err := Decode([]byte(raw), name, 100)
-		if e != nil || err != nil || string(b) != "Track 01" || f.Name != name {
+		if e != nil || err != nil || string(b) != want || f.Name != name {
 			t.Fatal(name, e, err, f, string(b))
 		}
 	}

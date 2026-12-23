@@ -122,6 +122,10 @@ func sideVersion(path, side string) (Record, error) {
 	}
 	defer f.Close()
 	r.Format = fileFormat(path)
+	if r.Format == "DSF" {
+		// The sidecar path accepts only the PSF variant, never native DSD.
+		r.Format = dreamcast
+	}
 	r.Tags = Tags{}
 	r.identify(f)
 	if reader := extraFormats[r.Format]; reader != nil {
@@ -181,7 +185,7 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if after.Stamp != old.Stamp {
 		return fail(ErrChanged)
 	}
-	if old.Format == RawDSD {
+	if old.Format == RawDSD || old.Format == RawPCM {
 		// These fields describe the raw stream and are deliberately editable.
 		prev.Rate, prev.Channels, prev.Millis = after.Rate, after.Channels, after.Millis
 	}

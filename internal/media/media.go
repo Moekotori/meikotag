@@ -257,7 +257,7 @@ func Read(path string) (Record, error) { return read(path, true) }
 // points for tags, properties and pictures. Skip tag parsing for thumbnails.
 func ReadCover(path string) ([]byte, error) {
 	format := fileFormat(path)
-	if MayHaveCompanion(path) {
+	if format != "DSF" && MayHaveCompanion(path) {
 		r, err := Read(path)
 		return r.Cover, err
 	}

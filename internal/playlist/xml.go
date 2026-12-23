@@ -44,13 +44,25 @@ func (r *rewrite) xml(ctx context.Context, ext string) error {
 					return errors.New("含自定义 XML 基址，无法确定歌单路径")
 				}
 			}
-			if ext == ".asx" && tag == "base" {
-				return errors.New("含自定义 ASX 基址，无法确定歌单路径")
+			smil := ext == ".smil" || ext == ".sml"
+			if (ext == ".asx" || smil) && tag == "base" {
+				return errors.New("含自定义歌单基址，无法确定歌单路径")
+			}
+			if smil && tag == "meta" {
+				for _, a := range t.Attr {
+					if strings.EqualFold(a.Name.Local, "name") && strings.EqualFold(a.Value, "base") {
+						return errors.New("含自定义 SMIL 基址，无法确定歌单路径")
+					}
+				}
 			}
 			key := ""
 			switch {
 			case (ext == ".wpl" || ext == ".zpl") && tag == "media":
 				key = "src"
+			case smil && (tag == "audio" || tag == "media" || tag == "ref" || tag == "video"):
+				key = "src"
+			case ext == ".b4s" && tag == "entry":
+				key = "playstring"
 			case ext == ".asx" && (tag == "ref" || tag == "entryref"):
 				key = "href"
 			default:

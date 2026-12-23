@@ -18,7 +18,8 @@ import (
 const MaxBytes = 4 << 20
 
 var textExtensions = strings.Fields("lrc txt ttml elrc yrc qrc krc srt vtt ass ssa trc lrcx snc spl lys lyl lqe ksc awlrc eslrc lrc8 lrcutf8 lrc1 lrc2 lrcv2 lrcn ttml2 itt dfxp webvtt sbv smi sami mpl2 bcc json3 srv1 srv2 srv3 ytt json xml yaml yml lyrics lyric lyr tlrc rlrc sub lab")
-var Extensions = append(slices.Clone(textExtensions), "mid", "midi", "kar", "rmi")
+var midiExtensions = strings.Fields("mid midi kar rmi rmid smf")
+var Extensions = inputExtensions()
 
 func Writable(path string) bool {
 	return slices.Contains(textExtensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
@@ -26,7 +27,8 @@ func Writable(path string) bool {
 
 func TextExtensions() []string { return slices.Clone(textExtensions) }
 func Supported(path string) bool {
-	return slices.Contains(Extensions, strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."))
+	_, _, ok := inputType(path)
+	return ok
 }
 
 // Multi-part extensions are deliberately exact. Avoid importing a same-name
@@ -64,7 +66,17 @@ func Open(path, charset string) (Document, error) {
 	if e != nil {
 		return Document{}, e
 	}
-	if Supported(path) && !Writable(path) {
+	name, compression, supported := inputType(path)
+	if compression != "" {
+		if !supported {
+			return Document{}, errCompressed
+		}
+		data, e = unpackLyrics(data, compression, name)
+		if e != nil {
+			return Document{}, e
+		}
+	}
+	if supported && !Writable(name) {
 		return importMIDI(data, charset)
 	}
 	return Decode(data, charset)

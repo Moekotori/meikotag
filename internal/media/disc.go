@@ -34,7 +34,7 @@ func (r Record) ExternalTags() bool {
 func TagPath(path string) string { return path + ".meikotag" }
 func MayHaveCompanion(path string) bool {
 	ext := extension(path)
-	return ext == "dsd" || ext == "iso" || extraReaders[ext] != nil
+	return ext == "dsd" || ext == "dsf" || ext == "iso" || audioTypes[ext] != nil
 }
 
 // Only accept an actual SACD master table. A directory full of unrelated

@@ -20,7 +20,8 @@ type Lookup func(string) (leaf string, id int64)
 const MaxBytes = 16 << 20
 
 func Extensions() []string {
-	return []string{"m3u", "m3u8", "pls", "xspf", "wpl", "zpl", "asx", "cue"}
+	return []string{"m3u", "m3u8", "pls", "xspf", "wpl", "zpl", "asx", "cue",
+		"ram", "wax", "wvx", "wmx", "smil", "sml", "b4s", "jspf"}
 }
 
 func Supported(path string) bool {
@@ -61,9 +62,20 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 	switch ext {
 	case ".cue":
 		err = r.cue(ctx)
-	case ".m3u", ".m3u8", ".pls":
-		err = r.lines(ctx, ext == ".pls")
-	case ".xspf", ".wpl", ".zpl", ".asx":
+	case ".m3u", ".m3u8", ".ram":
+		err = r.lines(ctx, "")
+	case ".pls":
+		err = r.lines(ctx, "file")
+	case ".asx", ".wax", ".wvx", ".wmx":
+		first, _, _ := bytes.Cut(bytes.TrimSpace(data), []byte{'\n'})
+		if bytes.EqualFold(bytes.TrimSpace(first), []byte("[reference]")) {
+			err = r.lines(ctx, "ref")
+		} else {
+			err = r.xml(ctx, ".asx")
+		}
+	case ".jspf":
+		err = r.jspf(ctx)
+	case ".xspf", ".wpl", ".zpl", ".smil", ".sml", ".b4s":
 		err = r.xml(ctx, ext)
 	default:
 		err = errors.New("无法识别的歌单格式")
@@ -82,7 +94,7 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 	return result, r.counts, err
 }
 
-func (r *rewrite) lines(ctx context.Context, pls bool) error {
+func (r *rewrite) lines(ctx context.Context, prefix string) error {
 	for i := 0; i < len(r.data); {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -98,10 +110,10 @@ func (r *rewrite) lines(ctx context.Context, pls bool) error {
 		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		if pls {
+		if prefix != "" {
 			key, val, ok := bytes.Cut(line, []byte("="))
 			key = bytes.TrimSpace(key)
-			if !ok || len(key) < 5 || !bytes.EqualFold(key[:4], []byte("file")) || len(bytes.Trim(key[4:], "0123456789")) != 0 {
+			if !ok || len(key) <= len(prefix) || !bytes.EqualFold(key[:len(prefix)], []byte(prefix)) || len(bytes.Trim(key[len(prefix):], "0123456789")) != 0 {
 				continue
 			}
 			line = bytes.TrimSpace(val)

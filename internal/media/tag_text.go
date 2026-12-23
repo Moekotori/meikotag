@@ -18,7 +18,7 @@ func frameOrder(enc byte, b []byte) byte {
 }
 
 func fastText(b []byte) bool {
-	return utf8.Valid(b) && !bytes.Contains(b, []byte("\x1b$")) && !bytes.Contains(b, []byte("~{"))
+	return utf8.Valid(b) && !bytes.HasPrefix(b, []byte("+/v")) && bytes.IndexByte(b, 0x1b) < 0 && !bytes.Contains(b, []byte("~{"))
 }
 
 // ID3v2.4 uses embedded NULs between values. Detect each byte string
@@ -52,7 +52,8 @@ func id3Bytes(enc byte, b []byte) string {
 }
 
 func wideBOM(b []byte) bool {
-	return len(b) >= 2 && (be.Uint16(b) == 0xfffe || be.Uint16(b) == 0xfeff || len(b) >= 4 && be.Uint32(b) == 0xfeff)
+	return len(b) >= 2 && (be.Uint16(b) == 0xfffe || be.Uint16(b) == 0xfeff ||
+		len(b) >= 4 && (be.Uint32(b) == 0xfeff || be.Uint32(b) == 0xfffe))
 }
 
 // Fixed-width INFO, ID3v1 and AIFF fields may be zero padded. Complete
@@ -93,7 +94,11 @@ func oldText(b []byte, latinFallback bool) string {
 		if format.Name == "UTF-8" {
 			return string(value)
 		}
-		roundtrip, err := charset.Codec(format.Name).NewEncoder().Bytes(value)
+		text := value
+		if format.JoinedBOM(b) {
+			text = append([]byte("\xef\xbb\xbf"), value...)
+		}
+		roundtrip, err := charset.Codec(format.Name).NewEncoder().Bytes(text)
 		if err == nil && bytes.Equal(roundtrip, b[format.BOM:]) {
 			return string(value)
 		}
@@ -109,7 +114,7 @@ func oldText(b []byte, latinFallback bool) string {
 // UTF-8 contract. Keep normal UTF-8 values on the direct path. Native edits
 // copy unchanged entries verbatim and write changed fields in UTF-8.
 func commentText(b []byte) (string, error) {
-	if utf8.Valid(b) {
+	if utf8.Valid(b) && !bytes.HasPrefix(b, []byte("+/v")) && (len(b) == 0 || b[0] != 0x1b) {
 		return string(b), nil
 	}
 	s := oldText(b, false)

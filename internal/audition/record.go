@@ -13,8 +13,17 @@ import (
 // Keep the ordinary native path free of external processes. The optional
 // decoder is loaded only after a native open failed for selected local audio.
 func OpenRecord(ctx context.Context, r media.Record) (*audio.Player, error) {
+	if r.SoundProgram() {
+		return nil, errors.New("此格式仅支持编辑标签，打轴可选择参考音频")
+	}
 	var err error
 	switch r.Format {
+	case media.RawPCM:
+		d, e := media.OpenRawPCM(r)
+		if e != nil {
+			return nil, e
+		}
+		return audio.NewPlayer(d), nil
 	case media.SACD:
 		return nil, errors.New("整碟镜像仅支持编辑标签，打轴可选择参考音频")
 	case media.RawDSD, "DSF", "DFF":

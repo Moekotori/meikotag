@@ -18,6 +18,30 @@ func oldBytes(t *testing.T, name, s string) []byte {
 	return b
 }
 
+func TestUnusualTagBytes(t *testing.T) {
+	for _, name := range []string{"UTF-16 BE", "UTF-16 LE", "UTF-32 2143", "UTF-32 3412", "UTF-32 LE", "UTF-32 BE"} {
+		padded := append(oldBytes(t, name, "\ufeff夜空🌙A"), make([]byte, 7)...)
+		if got := fixedField(padded); got != "夜空🌙A" {
+			t.Fatal(name, got)
+		}
+		if got := id3Bytes(0, padded); got != "夜空🌙A" {
+			t.Fatal(name, got)
+		}
+	}
+	for _, name := range []string{"UTF-7", "SCSU", "BOCU-1"} {
+		if charset.Codec(name) == nil {
+			continue
+		}
+		raw := oldBytes(t, name, "\ufeff夜空🌙")
+		if got := id3Bytes(0, raw); got != "夜空🌙" {
+			t.Errorf("%s %q", name, got)
+		}
+		if got, e := commentText(raw); got != "夜空🌙" || e != nil {
+			t.Errorf("%s %q %v", name, got, e)
+		}
+	}
+}
+
 func TestLegacyMPEGMetadata(t *testing.T) {
 	for _, tc := range []struct{ name, title string }{
 		{"GBK", "你好世界"}, {"Big5", "繁體音樂"}, {"EUC-KR", "안녕하세요"}, {"Shift JIS", "君の名は"}, {"Windows-1251", "Привет мир"}, {"Latin-1", "Björk"},

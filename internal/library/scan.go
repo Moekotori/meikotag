@@ -26,11 +26,12 @@ type Progress struct {
 	ManualRhythm                                        bool
 }
 type candidate struct {
-	id     int64
-	path   string
-	stamp  media.Stamp
-	err    error
-	listed bool
+	id        int64
+	path      string
+	stamp     media.Stamp
+	err       error
+	listed    bool
+	nativeDSF bool // a cached DSD container never needs an external tag probe
 }
 type answer struct {
 	candidate
@@ -56,7 +57,8 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 			return ctx.Err()
 		}
 	}
-	if entry == nil {
+	explicit := entry == nil
+	if explicit {
 		fi, err := os.Lstat(path)
 		if err != nil {
 			return send(candidate{path: path, err: err})
@@ -70,7 +72,7 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 		return nil
 	}
 	if !entry.IsDir() {
-		if !media.Supported(path) || !media.DiscImage(path) {
+		if !media.ScanCandidate(path, explicit) || !media.DiscImage(path) {
 			return nil
 		}
 		fi, e := entry.Info()
@@ -270,7 +272,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 	var stat *sql.Stmt
 	if lookup {
 		var err error
-		stat, err = s.db.PrepareContext(ctx, "SELECT id,size,modified FROM tracks WHERE path=?")
+		stat, err = s.db.PrepareContext(ctx, "SELECT id,size,modified,format='DSF' FROM tracks WHERE path=?")
 		if err != nil {
 			return p, err
 		}
@@ -324,7 +326,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 					} else if item.stamp.Modified >= 0 {
 						current, e := media.FileStamp(item.path)
 						a.err = e
-						a.skipped = e == nil && current == item.stamp && !media.MayHaveCompanion(item.path)
+						a.skipped = e == nil && current == item.stamp && (item.nativeDSF || !media.MayHaveCompanion(item.path))
 					}
 					if a.err == nil && !a.skipped {
 						a.track, a.err = media.Probe(item.path)
@@ -333,9 +335,9 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 					a.track, a.err = media.Probe(item.path)
 				} else if a.err == nil {
 					var stamp media.Stamp
-					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified)
+					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified, &a.nativeDSF)
 					switch {
-					case err == nil && item.stamp == stamp && !media.MayHaveCompanion(item.path):
+					case err == nil && item.stamp == stamp && (a.nativeDSF || !media.MayHaveCompanion(item.path)):
 						a.skipped = true
 					case err != nil && !errors.Is(err, sql.ErrNoRows):
 						a.err = err

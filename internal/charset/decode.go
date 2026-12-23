@@ -20,8 +20,32 @@ var (
 	ErrTooLarge = errors.New("解码后的文字超过大小限制")
 )
 
+// JoinedBOM means that U+FEFF participates in the codec's initial state.
+// It must travel through the converter with the text on both read and write.
+func (f Format) JoinedBOM(raw []byte) bool {
+	switch f.Name {
+	case "UTF-7":
+		return f.BOM == 0 && shiftedSignature(raw)
+	case "BOCU-1":
+		return bytes.HasPrefix(raw, []byte("\xfb\xee\x28"))
+	case "SCSU":
+		return bytes.HasPrefix(raw, []byte("\x0e\xfe\xff"))
+	}
+	return false
+}
+
 func mark(b []byte) Format {
 	switch {
+	case bytes.HasPrefix(b, []byte("\xfb\xee\x28")) && Codec("BOCU-1") != nil:
+		return Format{Name: "BOCU-1"}
+	case bytes.HasPrefix(b, []byte("\x0e\xfe\xff")) && Codec("SCSU") != nil:
+		return Format{Name: "SCSU"}
+	case bytes.HasPrefix(b, []byte("\x00\x00\xff\xfe")):
+		return Format{"UTF-32 2143", 4}
+	case bytes.HasPrefix(b, []byte("\xfe\xff\x00\x00")):
+		return Format{"UTF-32 3412", 4}
+	case bytes.HasPrefix(b, []byte("+/v8-")):
+		return Format{"UTF-7", 5}
 	case bytes.HasPrefix(b, []byte("\xff\xfe\x00\x00")):
 		return Format{"UTF-32 LE", 4}
 	case bytes.HasPrefix(b, []byte("\x00\x00\xfe\xff")):
@@ -142,14 +166,25 @@ func Detect(b []byte, hint string) (Format, error) {
 			return Format{Name: name}, nil
 		}
 	}
-	if bytes.Contains(b, []byte("\x1b$B")) || bytes.Contains(b, []byte("\x1b$@")) {
-		return Format{Name: "ISO-2022-JP"}, nil
+	if shiftedSignature(b) && ascii(b) {
+		return Format{Name: "UTF-7"}, nil
+	}
+	if bytes.IndexByte(b, 0x1b) >= 0 {
+		if name := escapeEncoding(b); name != "" {
+			if Codec(name) == nil {
+				return Format{}, ErrUnknown
+			}
+			return Format{Name: name}, nil
+		}
 	}
 	if bytes.Contains(b, []byte("~{")) && bytes.Contains(b, []byte("~}")) && ascii(b) {
 		return Format{Name: "HZ-GB-2312"}, nil
 	}
 	if utf8.Valid(b) {
 		return Format{Name: "UTF-8"}, nil
+	}
+	if bytes.IndexByte(b, 0xed) >= 0 && looksLikeCESU(b) {
+		return Format{Name: "CESU-8"}, nil
 	}
 	return Format{Name: guessLegacy(b)}, nil
 }
@@ -173,9 +208,13 @@ func Decode(b []byte, hint string, limit int) ([]byte, Format, error) {
 	if err != nil {
 		return nil, f, err
 	}
+	joined := f.JoinedBOM(b)
 	b = b[f.BOM:]
 	if f.Name != "UTF-8" {
 		b, err = Codec(f.Name).NewDecoder().Bytes(b)
+		if joined {
+			b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+		}
 		if err != nil || bytes.Contains(b, []byte("\ufffd")) {
 			return nil, f, ErrInvalid
 		}

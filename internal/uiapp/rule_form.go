@@ -7,7 +7,6 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"meikotag/internal/charset"
 	"meikotag/internal/organize"
 )
 
@@ -215,10 +214,9 @@ func (f *ruleForm) step(i int, l formLine) {
 				icon("arrow-right", 13).Style(s.TextColor(muted))
 				input(l.to, "替换为", "替换为")
 			case "encoding":
-				sets := charset.Names()
-				ui.SelectNamed(l.from, sets, func(v string) string { return v }).Style(grow, s.Height(34)).Label("原显示编码")
+				encodingField(l.from, "原显示编码")
 				icon("arrow-right", 13).Style(s.TextColor(muted))
-				ui.SelectNamed(l.to, sets, func(v string) string { return v }).Style(grow, s.Height(34)).Label("正确编码")
+				encodingField(l.to, "正确编码")
 			case "fill", "set", "append":
 				input(l.from, "输入标签值，中文分号分隔多值", "内容")
 			case "join", "split":

@@ -70,12 +70,13 @@ func CompareContent(ctx context.Context, t Summary, buf []byte) (ContentID, erro
 
 func compareSpans(f *os.File, t Summary) ([]pcmSpan, string) {
 	var start int64
-	switch t.Format {
-	case "WAV", "AIFF", "CAF", "AU", "SND":
+	if StudioPCM(t.Format) || t.Format == "WAV" || t.Format == "AIFF" || t.Format == "CAF" || t.Format == "AU" || t.Format == "SND" {
 		if d, err := OpenPCM(f); err == nil {
 			return d.spans, fmt.Sprintf("PCM/%d/%d/%d/%d/%v/%t/", d.rate, d.bits, d.channels, d.codec, d.order, d.signed8)
 		}
 		return nil, ""
+	}
+	switch t.Format {
 	case "FLAC":
 		var h [4]byte
 		if _, e := f.ReadAt(h[:], 0); e != nil || string(h[:]) != "fLaC" {

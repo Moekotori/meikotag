@@ -71,7 +71,7 @@
 2. 点「开始分析」。按录音标识、标题、署名、专辑、版本和时长双向配对。点「预览可靠配对」批量核对，或在右侧预览一对。同名歧义、不同发行和文件名推断需人工判断，未配对不会按顺序补位。
 3. 选择常用标签、个人标签、主封面、内嵌歌词或同名歌词。「同名歌词」会嵌入旧音源旁的歌词，不移动原件。默认只填空，已有歌词原文时不混入另一份歌词。允许覆盖也会保护目标草稿中已改字段。录音标识、ReplayGain 等音源相关字段不会照搬。歌词时长差异超过 100 毫秒时需手动核对。
 4. 在预览中逐首、逐字段取舍。每批最多 256 首，大图较多时提前分页，可跳过当前批。暂存后点「完成」，用「未保存」检查，按 Ctrl+Shift+S 保存或 Ctrl+Z 撤销最近一批。
-5. 可单独点「迁移歌单」，选择 M3U、M3U8、PLS、XSPF、WPL、ZPL 或 ASX。按**全部可靠配对**更新引用旧歌曲的路径，与暂存字段无关。核对替换数量后在歌单原目录另存带「-新版」后缀的副本。原歌单、已有文件和 ECHO 数据库不变。
+5. 可单独点「迁移歌单」，选择 M3U、M3U8、PLS、XSPF、WPL、ZPL、ASX、CUE、RAM、WAX、WVX、WMX、SMIL、SML、B4S 和 JSPF。按**全部可靠配对**更新引用旧歌曲的路径，与暂存字段无关。核对替换数量后在歌单原目录另存带「-新版」后缀的副本。原歌单、已有文件和 ECHO 数据库不变。
 
 ## 筛选与批量规则
 
@@ -130,7 +130,7 @@
 
 - **外置歌词**　按现有同名歌词规则识别。例如 `01.flac` 改为 `夜航.flac`，`01.lrc`、`01.zh-Hans.lrc`、`01.flac.word.ttml` 会分别改为 `夜航.lrc`、`夜航.zh-Hans.lrc`、`夜航.flac.word.ttml`。只改文件名，保留歌词内容。多首音频共用一份歌词或目标名称已有同名歌词时，会标出冲突。
 - **歌单位置**　自动检查音频目录、上一级目录（盘符根目录除外）以及两处的 `Playlists`、`歌单`、`播放列表` 子目录。歌单集中放在别处时，可点「额外歌单目录」选择文件夹，包含其子目录。不会修改在线歌单或 ECHO 数据库。
-- **支持格式**　M3U、M3U8、PLS、XSPF、WPL、ZPL、ASX 和 CUE。按歌单所在目录解析相对路径，也支持绝对路径和本地 `file:` 地址。只更新指向本次音频或歌词的路径，保留标题、注释、网络地址、原有换行、字节序标记和可无损往返的编码。CUE 只改 `FILE` 中的本地文件名，保留 `TRACK` 和 `INDEX`，不跨扩展名迁移。原编码无法表示新路径时会停止改写这份歌单。单份歌单上限 16 MiB。遇到无法核对的歌单会显示提示，默认不勾选。
+- **支持格式**　M3U、M3U8、PLS、XSPF、WPL、ZPL、ASX、CUE、RAM、WAX、WVX、WMX、SMIL、SML、B4S 和 JSPF。按歌单所在目录解析相对路径，也支持绝对路径和本地 `file:` 地址。只更新指向本次音频或歌词的路径，保留标题、注释、网络地址、原有换行、字节序标记和可无损往返的编码。JSPF 只更新曲目中的本地 `location`。CUE 只改 `FILE` 中的本地文件名，保留 `TRACK` 和 `INDEX`，不跨扩展名迁移。原编码无法表示新路径时会停止改写这份歌单。单份歌单上限 16 MiB。遇到无法核对的歌单会显示提示，默认不勾选。
 - **备份和回退**　「确认重命名」会将每份改动过的歌单原件保存在该歌单目录的 `.meikotag-backups` 中。预览后如果文件已变动，请重新预览。整批执行中遇到失败或取消时，程序尝试按相反顺序恢复已移动的文件。若文件被其他程序占用导致回退失败，请查看批量处理报告中的路径。
 
 ## 主题与背景
@@ -233,17 +233,23 @@
 
 `.sub` 可按内容区分 SubViewer 与 MicroDVD。MicroDVD 优先使用文件头帧率，缺失时按 23.976 帧/秒读取，导出统一为 30 帧/秒。TTML 能识别帧、时钟刻度、演唱者、段落和按行关联的翻译、音译。若一行有多个译本，优先使用行内翻译，其次是文件头的中文翻译。JSON 还可读取 `lyrics.lines`、`syncedLyrics` 或含 `lrc`、`yrc`、`tlyric`、`romalrc` 的歌词数据。
 
-**MIDI、KAR 与 RMI**　在「单独编辑歌词文件」或「导入」中选择 `.mid`、`.midi`、`.kar` 或 `.rmi`。只读提取 0、1 型文件的歌词事件或卡拉 OK 文字轨，跟随变速点换算逐字时间。多轨时优先选歌词事件最多的歌词轨，并按轨判断文字编码。提取的内容作为 ECHO JSON 打开，另存不改动乐曲，也不合成 MIDI 伴奏。
+**MIDI、KAR 与 RMI**　在「单独编辑歌词文件」或「导入」中选择 `.mid`、`.midi`、`.kar`、`.rmi`、`.rmid`、`.smf` 或 gzip 压缩的 `.miz`。只读提取 0、1 型文件的歌词事件或卡拉 OK 文字轨，跟随变速点换算逐字时间。多轨时优先选歌词事件最多的歌词轨，并按轨判断文字编码。提取的内容作为 ECHO JSON 打开，另存不改动乐曲，也不合成 MIDI 伴奏。
+
+**压缩歌词**　支持在歌词或 MIDI 扩展名后加 `.gz`、`.bz2` 或 `.zip`，例如 `歌名.trans.lrc.gz`、`歌名.srt.bz2` 和 `歌名.lrc.zip`。ZIP 内只能有一份扩展名匹配的文件。压缩前后各限 4 MiB，在内存中读取，编辑后另存歌词。
 
 **文字编码**　先用「打开歌词」自动识别。遇到乱码，从「使用指南 → 按编码打开歌词」选定编码再打开。工作台的「导入 → 按编码导入原文」和歌曲歌词页的「按编码导入」也能指定编码。无标记的短歌名、纯汉字和混合编码文件可能有多种读法，保存前请核对预览。
 
 - 优先识别 UTF-8、带字节序标记的 UTF-16 / UTF-32、具有明显特征的无标记宽字符，以及 XML、SAMI 和 M3U 的编码声明。对其他文件，尝试常见中日韩、俄语和西欧编码。自动判断只覆盖部分编码。
-- 可手选 52 种编码，包括 UTF-8、UTF-16 / UTF-32 大小端、GB18030、GBK（含 GB2312）、Big5、Shift JIS（CP932）、EUC-JP、EUC-KR（CP949）、ISO-2022-JP、HZ-GB-2312、Windows-1250 至 1258、Windows-874、ASCII、Latin-1、其他 ISO 8859 编码、KOI8-R / U、Mac Roman、Mac Cyrillic 和多种 DOS 代码页。
+- 内置 95 种编码，按语系和用途分组。除 UTF-8、UTF-16 / 32、GBK、Big5、Shift JIS、EUC-JP、EUC-KR、Windows-1250 至 1258 等，还可手选 [UTF-7](https://www.rfc-editor.org/rfc/rfc2152)、IMAP UTF-7、[CESU-8](https://www.unicode.org/reports/tr26/)、Java Modified UTF-8、UCS-4 的 2143 / 3412 字节序、ISO-2022-CN（GB 2312）、ISO-2022-KR、HZ、TIS-620、VISCII、TCVN、KOI8-T、ARMSCII-8、EBCDIC 和多种 DOS、Mac 代码页。
+- 旧中文字库在少量字符上的映射[随 GB 18030 版本变化](https://www.unicode.org/L2/L2022/22274r-disruptive-changes.pdf)。原来能读的文件可继续选 GB18030，遇到个别字或私用区字符显示不对，可分别尝试 GB18030-2000、2005、2022。
+- Windows 还会列出本机可用的[系统代码页](https://learn.microsoft.com/en-us/windows/win32/intl/code-page-identifiers)和 [ICU](https://learn.microsoft.com/en-us/windows/win32/intl/international-components-for-unicode--icu-) 编码，例如 Johab、EUC-TW、HKSCS、ISCII、ISO-2022-JP-2、SCSU、BOCU-1 和 GSM 03.38。测试机合计可手选 249 种，具体以本机菜单为准。
 - 文本歌词另存为 UTF-8，XML 和 SAMI 头中的编码声明会一并更新。导入旧文件时建议先另存副本。
 
 **歌词限制**　单份歌词上限 4 MiB，逐行编辑上限 20,000 行，ECHO 文档导出上限 2,000 行、每行 160 个词。部分格式改写时会在 `LYRICS:SOURCE` 保留原文。格式转换可能丢失排版、样式、和声或不支持的附加轨。加密版 KRC、QRC 需先取得明文歌词。
 
 ## 文件兼容与恢复
+
+音频入口共识别 236 个扩展名，含同一格式的不同后缀。下表列出能读取的文件和标签保存方式。识别容器后还要核对具体布局，部分变体、加密内容或损坏文件可能无法打开。试听能力见表后。
 
 | 类型 | 实现与范围 |
 | --- | --- |
@@ -256,13 +262,22 @@
 | SACD ISO | 按 [SACD 目录字段](https://github.com/hank/sacd-ripper/blob/master/libs/libsacd/scarletbook.h) 识别整碟，读取整碟信息。支持独立标签、歌词和封面。暂不分轨、播放镜像或按单曲自动匹配 |
 | FLAC（.flac、.fla）、Ogg FLAC、TAK | 原生处理 Vorbis Comment、图片块、Ogg 分页及 TAK 的 APEv2 |
 | AU、SND、VOC、AMR、AWB、AC3、EAC3、EC3、DTS、ADX | 读取常用音频参数，部分长文件的时长为估算值。支持单声道 AMR / AMR-WB、独立 E-AC-3 流、16 位 DTS 核心流及普通 ADX。使用独立标签 |
-| MOD、XM、IT、S3M、MTM | 读取支持的模块文件头、曲名和可用的初始速度。使用独立标签 |
-| NSF、NSFE、GBS、SPC、SID、VGM、VGZ | 读取文件内可用的曲名、作者等信息，包括受支持的 [GD3](https://vgmrips.net/wiki/GD3_Specification) 字段。每个文件对应一条记录，不拆分子曲。使用独立标签 |
+| MOD、XM、IT、S3M、MTM、MPTM、NST、WOW、669、STM、STX、FAR、PTM、AMF、ULT、GDM、IMF、ICE、MTN、DIGI、MDL、DTM、DBM、OKT、EMOD、PSM、MED、MMD0–3 | 读取支持的[模块文件头](https://github.com/libxmp/libxmp/tree/master/src/loaders)、曲名和可用的初始速度。使用独立标签 |
+| NSF、NSFE、GBS、SPC、SID、VGM、VGZ、AY、HES、KSS、GYM、SAP | 读取文件内可用的曲名、作者等信息，包括受支持的 [GD3](https://vgmrips.net/wiki/GD3_Specification) 字段。每个文件对应一条记录，不拆分子曲。使用独立标签 |
+| SOX、IRCAM、SF、SNDF、AVR、PVF、SDX、NIST、SPH、SPHERE、RSO、WVE | 读取受支持的采样格式和时长。可内置试听支持的 PCM、浮点或压扩音频。使用独立标签 |
+| RAW、PCM、LPCM、ULAW、G711A、G711U 及下列 24 种采样格式后缀 | 首次手动选文件，按实际参数试听。使用独立标签 |
+| GSM、iLBC、LC3、SBC、mSBC、QOA、LOAS、LATM、MLP、THD、TrueHD、AC4、DTSHD、DTSMA、DTSHR、SPDIF | 读取支持的帧头和可用参数，部分时长为估算值。使用独立标签 |
+| OFR、OFS、LA、RKA、RK、BONK、SHN、VQF、ACM、8SVX、16SV、IFF、C2、DSS、DS2、AEA | 识别老式压缩音频、语音和录音机文件，IFF 限支持的声音类型。使用独立标签 |
+| VAG、XVAG、KVAG、AUD、AST、ALP、TUN、APM、MSF、RSD、AT3、AT3P、AT9、ATRAC、ATRAC3、QCP、XMA、XMA2、XWMA、OMA、AA3、OMG、MMF、SMAF、RA、RM | 读取支持的游戏音频、便携设备录音和流媒体音频头。使用独立标签 |
+| BFSTM、BCSTM、BRSTM、BFWAV、BCWAV、BRWAV、FWAV、CWAV、RWAV、BWAV、HCA、FSB | 读取支持的[游戏音频和音库](https://github.com/vgmstream/vgmstream/tree/master/src/meta)。多条声音合为一个文件记录。使用独立标签 |
+| [PSF](https://pronom.nationalarchives.gov.uk/fmt/959)、PSF1、PSF2、SSF、Dreamcast DSF、USF、GSF、SNSF、2SF、[NCSF](https://www.cyberbotx.com/NCSF/)、QSF 和对应的 mini 版本 | 读取文件自身的标签，不加载引用的库、不执行音乐程序、不试听。按文件头区分 Dreamcast DSF 和原生 DSD 文件。使用独立标签 |
 | 其他 | M4A、ALAC、M4B、MP4、M4R、MP4A、WMA / ASF、Vorbis（含 .vorbis）、Opus、Speex、APE、WavPack、Musepack、TTA 等按容器使用 TagLib 与专用适配 |
 
 旧版 MP3 标签、WAV 的 INFO、AIFF 文字及部分非标准 FLAC / TAK 注释会尝试按原字节解码。已有 ID3v1 尾标签时，改动值完整写入 ID3v2。只有能无损放入旧字段的值才会同步到尾标签，过长、无法表示或已删除的对应旧值会清空，未编辑的字段保留。
 
-内置试听覆盖 MP3、FLAC、AIFF、Vorbis、Ogg FLAC、常见单声道或立体声 Opus、ALAC 和部分 AAC。WAV 系列、CAF 和 AU / SND 可试听常见 PCM、A-law 和 μ-law。MKA、WebM、WEBA 支持的试听编码包括 Opus、FLAC 和 AAC-LC。Windows 的 AAC 解码依赖系统媒体组件。内置解码器不依赖 FFmpeg。要在 APE、TAK、游戏音乐等内置解码器无法打开的文件上打轴，可将受信任的 `ffmpeg.exe` 放在程序目录或系统 PATH。仅在试听需要时按需启动，支持范围取决于该版本的解码能力。也可在独立歌词工作台选择参考音频。
+**裸 PCM 试听**　第一次按 `Ctrl+O` 直接选择文件，在「文件」页设置采样格式、采样率和交错声道数。支持 S8 / U8，有符号和无符号 16、24、32、64 位整数，32、64 位浮点数，以及 ALAW / MULAW。多字节样本可选小端 LE 或大端 BE，例如 `.s24le`、`.f32be`。这类后缀能提示采样格式。保存后参数随独立标签保留。扫描目录时跳过没有独立标签的无头文件，避免将相机 RAW 当作录音。
+
+内置试听覆盖 MP3、FLAC、AIFF、Vorbis、Ogg FLAC、常见单声道或立体声 Opus、ALAC 和部分 AAC。WAV 系列、CAF 和 AU / SND 可试听常见 PCM、A-law 和 μ-law。MKA、WebM、WEBA 支持的试听编码包括 Opus、FLAC 和 AAC-LC。Windows 的 AAC 解码依赖系统媒体组件。内置解码器不依赖 FFmpeg。要在 APE、TAK、游戏音乐等内置解码器无法打开的文件上打轴，可将受信任的 [`ffmpeg.exe`](https://github.com/FFmpeg/FFmpeg/tree/master/libavformat) 放在程序目录或系统 PATH。仅在试听需要时按需启动，支持范围取决于该版本的解码能力。也可在独立歌词工作台选择参考音频。
 
 裸 DSD、SACD 镜像和表中标明「使用独立标签」的格式将编辑结果写到音频旁边的 `原文件名.meikotag`，原始音频保持不变。其他播放器可能不会显示这些修改。用其他程序移文件时请同时移动独立标签。MeikoTag 模板重命名会一起移动独立标签和已登记的备份。
 

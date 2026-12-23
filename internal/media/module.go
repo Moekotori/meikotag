@@ -16,11 +16,14 @@ func readModule(f *os.File, r *Record, b []byte) error {
 	tempo := 0
 	u16 := func(offset int) int { return int(le.Uint16(b[offset:])) }
 	switch r.Format {
-	case "MOD":
+	case "MOD", "NST", "WOW":
 		if len(b) < 1084 || b[950] == 0 || b[950] > 128 {
 			return errLayout
 		}
 		channels := modChannels(string(b[1080:1084]))
+		if r.Format == "WOW" && string(b[1080:1084]) == "M.K." {
+			channels = 8
+		}
 		if channels == 0 {
 			return errLayout
 		}
@@ -61,7 +64,7 @@ func readModule(f *os.File, r *Record, b []byte) error {
 			return errLayout
 		}
 		title, tempo = b[:28], int(b[50])
-	case "IT":
+	case "IT", "MPTM":
 		if len(b) < 192 || string(b[:4]) != "IMPM" || u16(32) < 1 || int64(192+u16(32)+4*(u16(34)+u16(36)+u16(38))) > r.Size {
 			return errLayout
 		}
@@ -97,6 +100,11 @@ func readModule(f *os.File, r *Record, b []byte) error {
 }
 
 func fixedField(b []byte) string {
+	if wideBOM(b) {
+		if value, ok := fixedUnicode(b); ok {
+			return strings.TrimSpace(value)
+		}
+	}
 	text, _, _ := bytes.Cut(b, []byte{0})
 	return strings.TrimSpace(legacy(text))
 }

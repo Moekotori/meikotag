@@ -39,7 +39,18 @@ func OpenPCM(f *os.File) (*PCMDecoder, error) {
 	}
 	d := &PCMDecoder{f: f}
 	r := Record{Summary: Summary{Path: f.Name(), Format: fileFormat(f.Name()), Stamp: Stamp{Size: fi.Size()}}, Tags: Tags{}}
-	if r.Format == "AU" || r.Format == "SND" {
+	if StudioPCM(r.Format) {
+		head, e := readAt(f, 0, min(r.Size, 8192))
+		if e != nil {
+			return nil, e
+		}
+		info, e := studioAudio(&r, head)
+		if e != nil {
+			return nil, e
+		}
+		d.add(info.start, info.size)
+		d.codec, d.order, d.signed8, d.bits, d.block = info.codec, info.order, !info.unsigned, r.Bits, r.Bits*r.Channels/8
+	} else if r.Format == "AU" || r.Format == "SND" {
 		head, e := readAt(f, 0, 24)
 		if e != nil {
 			return nil, e
@@ -94,7 +105,7 @@ func OpenPCM(f *os.File) (*PCMDecoder, error) {
 		return nil, errPCM
 	}
 	switch d.codec {
-	case 1:
+	case 1, unsignedPCM:
 		if d.bits > 32 {
 			return nil, errPCM
 		}
@@ -165,6 +176,21 @@ func (d *PCMDecoder) Read(dst []float32) (int, error) {
 
 func (d *PCMDecoder) sample(b []byte) float32 {
 	switch d.codec {
+	case unsignedPCM:
+		switch d.bits {
+		case 16:
+			return (float32(d.order.Uint16(b)) - 32768) / 32768
+		case 24:
+			lo, hi := b[0], b[2]
+			if d.order == be {
+				lo, hi = hi, lo
+			}
+			return float32(int(lo)|int(b[1])<<8|int(hi)<<16)/(1<<23) - 1
+		case 64:
+			return float32(d.order.Uint64(b))/(1<<63) - 1
+		default:
+			return float32(d.order.Uint32(b))/(1<<31) - 1
+		}
 	case 3:
 		var v float64
 		if d.bits == 32 {
@@ -193,6 +219,8 @@ func (d *PCMDecoder) sample(b []byte) float32 {
 			hi, lo = lo, hi
 		}
 		return float32(int32(int8(hi))<<16|int32(mid)<<8|int32(lo)) / (1 << 23)
+	case 64:
+		return float32(int64(d.order.Uint64(b))) / (1 << 63)
 	default:
 		return float32(int32(d.order.Uint32(b))) / (1 << 31)
 	}

@@ -10,13 +10,17 @@ import (
 )
 
 type charset struct {
-	bom   []byte
-	codec encoding.Encoding
+	bom    []byte
+	codec  encoding.Encoding
+	joined bool
 }
 
 func (c charset) encode(text []byte) ([]byte, error) {
 	var err error
 	if c.codec != nil {
+		if c.joined {
+			text = append([]byte("\xef\xbb\xbf"), text...)
+		}
 		text, err = c.codec.NewEncoder().Bytes(text)
 		if err != nil {
 			return nil, errors.New("新文件名无法用歌单原编码表示")
@@ -35,6 +39,7 @@ func decode(raw []byte) ([]byte, charset, error) {
 		return nil, c, errors.New("无法无损识别歌单编码")
 	}
 	c.bom = raw[:format.BOM]
+	c.joined = format.JoinedBOM(raw)
 	if format.Name != "UTF-8" {
 		c.codec = textcodec.Codec(format.Name)
 		roundtrip, err := c.encode(data)
@@ -54,6 +59,9 @@ func (c charset) encodeChecked(text []byte) ([]byte, error) {
 	out, err := c.encode(text)
 	if err == nil && c.codec != nil {
 		again, e := c.codec.NewDecoder().Bytes(out[len(c.bom):])
+		if c.joined {
+			again = bytes.TrimPrefix(again, []byte("\xef\xbb\xbf"))
+		}
 		if e != nil || !bytes.Equal(again, text) {
 			return nil, errors.New("新文件名无法用歌单原编码无损表示")
 		}

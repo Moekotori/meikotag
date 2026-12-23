@@ -33,6 +33,25 @@ func TestExtraAudioInterop(t *testing.T) {
 		{"ec3", "eac3", "eac3", 48000, 2},
 		{"dts", "dca", "dts", 48000, 2},
 		{"adx", "adpcm_adx", "adx", 44100, 2},
+		{"sox", "pcm_s32le", "sox", 8000, 1},
+		{"ircam", "pcm_s16le", "ircam", 8000, 1},
+		{"rso", "pcm_u8", "rso", 8000, 1},
+		{"sbc", "sbc", "sbc", 44100, 1},
+		{"lc3", "liblc3", "lc3", 48000, 1},
+		{"ilbc", "libilbc", "ilbc", 8000, 1},
+		{"latm", "aac", "latm", 44100, 1},
+		{"gsm", "libgsm", "gsm", 8000, 1},
+		{"truehd", "truehd", "truehd", 48000, 2},
+		{"mlp", "mlp", "mlp", 48000, 2},
+		{"mmf", "adpcm_yamaha", "mmf", 8000, 1},
+		{"kvag", "adpcm_ima_ssi", "kvag", 22050, 1},
+		{"alp", "adpcm_ima_alp", "alp", 22050, 1},
+		{"apm", "adpcm_ima_apm", "apm", 22050, 1},
+		{"ast", "pcm_s16be_planar", "ast", 32000, 2},
+		{"rm", "real_144", "rm", 8000, 1},
+		{"spdif", "ac3", "spdif", 48000, 2},
+		{"aud", "adpcm_ima_ws", "wsaud", 22050, 1},
+		{"c2", "libcodec2", "codec2", 8000, 1},
 	} {
 		t.Run(tc.ext, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "录音."+tc.ext)
@@ -42,10 +61,17 @@ func TestExtraAudioInterop(t *testing.T) {
 				t.Fatalf("%v %s", e, output)
 			}
 			r, e := Read(path)
-			if e != nil || r.Channels != tc.channels || r.Rate != tc.rate || r.Millis < 130 || r.Millis > 205 || !r.ExternalTags() {
+			lo, hi := int64(130), int64(205)
+			switch tc.ext {
+			case "mmf":
+				hi = 300 // padded Yamaha ADPCM blocks
+			case "sbc":
+				lo = 135
+			}
+			if e != nil || r.Channels != tc.channels || r.Rate != tc.rate || r.Millis < lo || r.Millis > hi || !r.ExternalTags() {
 				t.Fatalf("%v %+v %d %s", e, r.Summary, r.Channels, r.Codec)
 			}
-			if tc.mux == "au" {
+			if tc.mux == "au" || StudioPCM(r.Format) {
 				f, err := os.Open(path)
 				if err != nil {
 					t.Fatal(err)

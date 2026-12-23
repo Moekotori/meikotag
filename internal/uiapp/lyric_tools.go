@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"meikotag/internal/charset"
 	"meikotag/internal/lyrics"
 )
 
@@ -20,16 +19,6 @@ type lyricImport struct {
 
 var deskLanes = []string{lyrics.Main, lyrics.Trans, lyrics.Roman, lyrics.Kana, lyrics.Word}
 var outputKind = []string{"LRC", "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT", "TXT"}
-
-func encodingMenu(m *ui.Menu, choose func(string)) {
-	for _, group := range charset.Groups() {
-		m.Submenu(group.Title, func(sub *ui.Menu) {
-			for _, name := range group.Names {
-				sub.Item(name).OnClick(func() { choose(name) })
-			}
-		})
-	}
-}
 
 func (d *lyricDesk) importMenu(m *ui.Menu) {
 	for _, k := range deskLanes {

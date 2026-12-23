@@ -142,7 +142,7 @@ func (p *playback) toggle() {
 	ctx, cancel := context.WithCancel(p.a.ctx)
 	p.cancelOpen = cancel
 	record := e.record
-	if record.Format == media.RawDSD {
+	if record.Format == media.RawDSD || record.Format == media.RawPCM {
 		record.Tags = e.allTags()
 	}
 	go func() {

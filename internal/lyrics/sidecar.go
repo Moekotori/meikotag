@@ -30,6 +30,9 @@ func Suffix(key, kind string) string {
 
 // Stem removes a single lyrics extension, including a multi-part extension.
 func Stem(path string) string {
+	if name, kind, ok := inputType(path); ok && kind != "" && kind != "miz" {
+		path = name
+	}
 	for _, suffix := range []string{".echo-lyrics.json", ".lyrics.json", ".lyricsfile.yml", ".lyricsfile.yaml", ".lyrics.xml", filepath.Ext(path)} {
 		if strings.HasSuffix(strings.ToLower(path), strings.ToLower(suffix)) {
 			return path[:len(path)-len(suffix)]
@@ -84,7 +87,8 @@ func companionMarker(path string) string {
 	return strings.TrimPrefix(filepath.Ext(Stem(strings.ToLower(filepath.Base(path)))), ".")
 }
 func Companion(path string) string {
-	switch strings.ToLower(filepath.Ext(path)) {
+	name, _, _ := inputType(path)
+	switch strings.ToLower(filepath.Ext(name)) {
 	case ".tlrc":
 		return Trans
 	case ".rlrc":
@@ -147,6 +151,9 @@ func pairedSuffix(suffix string) bool {
 // ownership. For example, "a.en.lrc" can belong to "a.flac" or "a.en.mp3".
 // The rename planner must detect that ambiguity before moving anything.
 func SidecarBases(name string) []string {
+	if plain, kind, ok := inputType(name); ok && kind != "" && kind != "miz" {
+		name = plain
+	}
 	var bases []string
 	end := len(name)
 	// At most a language/role and a two-part extension.
@@ -182,7 +189,13 @@ func sidecarMatches(path string, found map[string]string) []string {
 			if !ok || slices.Contains(sidecarExtensions, rest) {
 				continue
 			}
-			if !pairedSuffix(rest) {
+			// Compressed variants are uncommon. Check candidates already
+			// returned by the directory enumeration instead of probing disk.
+			if inner, kind := stripCompression(rest); kind != "" {
+				if !slices.Contains(sidecarExtensions, inner) && !pairedSuffix(inner) {
+					continue
+				}
+			} else if !pairedSuffix(rest) {
 				continue
 			}
 			paired = append(paired, filepath.Join(filepath.Dir(path), name))

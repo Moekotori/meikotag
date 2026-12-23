@@ -25,7 +25,9 @@ func Open(path, format string) (*audio.Player, error) {
 	case "MKA", "WEBM", "WEBA":
 		d, err = openMatroska(f)
 	default:
-		if media.IsPacketOgg(f) {
+		if media.StudioPCM(format) {
+			d, err = media.OpenPCM(f)
+		} else if media.IsPacketOgg(f) {
 			d, err = openOgg(f)
 		} else {
 			player, e := audio.OpenStream(f)

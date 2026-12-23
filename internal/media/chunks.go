@@ -53,6 +53,12 @@ func (l *layout) inspect() error {
 	switch l.kind {
 	case "FORM":
 		return l.aiff(h)
+	case "PSF\x12":
+		if l.r.Format != "DSF" || l.preparing || l.artOnly || l.pcm != nil {
+			return errLayout
+		}
+		l.r.Format = dreamcast
+		return l.r.readExtra(l.src, readPSF, l.full, TagPath(l.r.Path))
 	case "DSD ":
 		return l.dsf(h)
 	case "FRM8":

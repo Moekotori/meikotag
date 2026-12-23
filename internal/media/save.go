@@ -483,7 +483,7 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	sidecar := MayHaveCompanion(receipt.Path) && receipt.Backup == backupPath(TagPath(receipt.Path))
 	// An old or malformed receipt must never replace a read-only source.
 	// A .dsd can also be a native DSF/DFF with an ordinary audio backup.
-	if !sidecar && (extraReaders[extension(receipt.Path)] != nil || pathIsISO(receipt.Path)) {
+	if !sidecar && (audioTypes[extension(receipt.Path)] != nil || pathIsISO(receipt.Path)) {
 		return Record{}, errors.New("此格式只能恢复独立标签备份")
 	}
 	if receipt.Backup == "" || !sidecar && receipt.Backup != backupPath(receipt.Path) || strings.TrimSpace(receipt.Path) == "" {
@@ -513,11 +513,13 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 			}
 		}
 		for _, v := range []struct{ path, rev string }{{receipt.Path, receipt.AfterRevision}, {receipt.Backup, receipt.BeforeRevision}} {
-			if v.rev == "" {
+			// A .dsf may also contain a Dreamcast sound program. Check
+			// both files even if a legacy receipt has no revision.
+			if v.rev == "" && extension(receipt.Path) != "dsf" {
 				continue
 			}
 			record, e := readAs(v.path, receipt.Path, true)
-			if e != nil || record.Revision != v.rev {
+			if e != nil || record.ExternalTags() || v.rev != "" && record.Revision != v.rev {
 				return ErrChanged
 			}
 		}
