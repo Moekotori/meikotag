@@ -232,7 +232,8 @@ func (a *App) navCount(id string) int {
 	case "all":
 		return c.All
 	case "dirty":
-		return a.dirty.Len()
+		a.epoch.Get()
+		return a.dirty.Len() - len(a.hiddenDrafts)
 	case "lyrics":
 		return c.Lyrics
 	case "cover":

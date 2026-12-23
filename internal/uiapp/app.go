@@ -144,6 +144,8 @@ type App struct {
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
 	diskCounts, draftDelta                               library.Counts
+	draftIDs                                             []int64
+	hiddenDrafts                                         map[int64]bool
 	refreshOnLeave                                       int64
 	snapshots                                            *ui.Signal[bool]
 	filter, search, sort, tab                            *ui.Signal[string]
@@ -263,6 +265,13 @@ func (a *App) Attach(w *mygo.Window) {
 	w.OnClose(func(e *mygo.CloseEvent) {
 		if a.updates.phase.Peek() == installing {
 			e.PreventDefault()
+			if a.updates.background {
+				// Wait for cleanup or an in-progress swap before resuming the
+				// normal close path, including unsaved draft confirmation.
+				a.updates.closeAfter = true
+				a.updates.cancel()
+				return
+			}
 			a.c.Toast("正在安装更新，请稍候或在「关于」中取消")
 			return
 		}
@@ -412,10 +421,10 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 	if strings.HasPrefix(q.Sort, "field/") {
 		sortedSource = a.fieldSource()
 	}
-	var dirty []int64
-	if q.Filter == "dirty" {
-		dirty = a.dirty.PeekKeys()
+	if a.draftIDs == nil && len(a.drafts) != 0 {
+		a.draftIDs = a.dirty.PeekKeys()
 	}
+	dirty := a.draftIDs
 	views, restore := a.listDrafts(q)
 	a.querying.Set(true)
 	go func() {
@@ -507,6 +516,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			}
 			a.epoch.Update(inc)
 			a.snapshots.Set(result.HasSnapshots)
+			a.setHiddenDrafts(result.HiddenDrafts)
 			for id, view := range recovered {
 				if d := a.drafts[id]; d.onDisk && d.view == nil {
 					d.view, d.hasLyrics, d.lyricsKnown = view, view.Track.HasLyrics, true

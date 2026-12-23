@@ -5,7 +5,7 @@
 <p align="center">Windows x64 原生音乐标签与歌词编辑器</p>
 
 <p align="center">
-  <a href="https://github.com/Moekotori/meikotag/releases"><strong>下载便携版</strong></a>　·　
+  <a href="https://github.com/Moekotori/meikotag/releases/latest/download/MeikoTag-windows-x64.zip"><strong>下载便携版</strong></a>　·　
   <a href="GUIDE.md">使用手册</a>　·　
   <a href="GUIDE.md#文件兼容与恢复">支持格式</a>　·　
   <a href="#项目架构">项目架构</a>　·　
@@ -23,6 +23,8 @@
 3. 点「保存标签」。默认会保留上一版文件。
 
 默认打开「简单」模式。需要改音轨号、发行日期或自定义标签时，点窗口顶部的「进阶」。切换模式会保留当前选择和草稿。
+
+启动后默认检查 [GitHub 正式版](https://github.com/Moekotori/meikotag/releases)，在后台下载并校验更新，下次启动生效。旧版保留为 `MeikoTag.exe.previous`。在「偏好设置 → 常规」可以改为仅检查或关闭启动检查。
 
 | 想做什么 | 怎么操作 |
 | :--- | :--- |

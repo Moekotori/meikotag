@@ -43,6 +43,9 @@ func (r Release) Install(ctx context.Context, source Source, progress func(int))
 	if err != nil || !before.Mode().IsRegular() {
 		return errors.New("无法核对当前程序")
 	}
+	if version := fileVersion(path); version != "" && !newer("v"+r.Version, version) {
+		return errors.New("磁盘上的程序已更新，请重新启动")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	body, err := get(ctx, download)
@@ -101,6 +104,9 @@ func (r Release) install(ctx context.Context, path string, before os.FileInfo, b
 	}
 	if !appBinary(next.Name()) {
 		return errors.New("更新包中的程序与 MeikoTag 不符")
+	}
+	if r.Version != "" && fileVersion(next.Name()) != r.Version {
+		return errors.New("更新包内的程序版本与正式版标签不符，已保留当前版本")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -109,6 +109,16 @@ func TestPortableUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if version := os.Getenv("MEIKOTAG_UPDATE_VERSION"); version != "" {
+		r.Version = "99999.0.0"
+		if err := r.install(t.Context(), dst, before, io.NewSectionReader(f, 0, n), nil); err == nil || !strings.Contains(err.Error(), "版本") {
+			t.Fatal("mismatched version passed", err)
+		}
+		if old, err := os.ReadFile(dst); err != nil || string(old) != "previous" {
+			t.Fatal("mismatched version touched original", err)
+		}
+		r.Version = version
+	}
 	if err := r.install(t.Context(), dst, before, io.NewSectionReader(f, 0, n), nil); err != nil {
 		t.Fatal(err)
 	}

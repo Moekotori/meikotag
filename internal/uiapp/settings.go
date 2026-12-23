@@ -97,6 +97,7 @@ func (a *App) generalSettings() {
 		Tooltip("隐藏推荐和曲库联动，保留已导入的歌曲和写入冲突检查。任务结束后可切换。").
 		Disabled(func() bool { return a.scanning.Get() || a.writing.Get() })
 	ui.Checkbox(a.updates.auto, "启动时自动检查 GitHub 更新").OnChange(a.autoUpdateChanged)
+	a.autoInstallChoice()
 	a.downloadSource()
 	if supportsPinyin {
 		ui.Row().Style(s.Gap(10)).Children(func() {

@@ -35,6 +35,10 @@ func TestAboutEchoVisibility(t *testing.T) {
 	if !tt.HasText("Moekotori") || !tt.HasText("ECHO 音乐播放器") || !tt.HasText("检查更新") {
 		t.Fatal(tt.Texts())
 	}
+	if !a.updates.auto.Peek() || !a.updates.autoInstall.Peek() {
+		t.Fatal("fresh install must check and install stable updates")
+	}
+	click("自动下载并安装，下次启动生效")
 	a.c.Post(func() { a.updates.release.Set(&update.Release{Version: "0.2.0"}) })
 	tt.Frame()
 	if !tt.HasText("下载并安装") {
@@ -56,7 +60,7 @@ func TestAboutEchoVisibility(t *testing.T) {
 	a.prefWrites.Wait()
 	again := New(db, nil)
 	defer again.close()
-	if !again.hideEcho.Peek() || again.updates.auto.Peek() {
+	if !again.hideEcho.Peek() || again.updates.auto.Peek() || again.updates.autoInstall.Peek() {
 		t.Fatal("settings lost")
 	}
 	click("偏好设置")

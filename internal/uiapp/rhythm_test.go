@@ -104,10 +104,14 @@ func TestRhythmManualLyrics(t *testing.T) {
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && tt.HasText("重新隐藏") })
 	a.online = rhythmClient{}
 	a.startMatch(match.OnlyCover)
-	eventually(t, tt, func() bool { return tt.HasText("应用所选  ·  1 项") })
+	eventually(t, tt, func() bool { return tt.HasText("应用 歌词") })
+	if !tt.HasText("应用所选  ·  0 项") || a.dirty.PeekLen() != 0 {
+		t.Fatal("unscored lyrics must await confirmation")
+	}
 	if !tt.HasText("仅歌词") || tt.HasText("仅封面") || a.tab.Peek() != "lyrics" {
 		t.Fatal("unexpected scope", tt.Texts())
 	}
+	clickControl(t, tt, "应用 歌词")
 	if err := tt.Click("应用所选  ·  1 项"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +155,22 @@ func TestRhythmSwitchAway(t *testing.T) {
 	id := a.active.Peek()
 	a.importPaths([]string{game})
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.current.Peek().lyricsOnly && a.ids.Peek().Len() == 2 })
+	a.apply(a.current.Peek(), media.Patch{Tags: media.Tags{"LYRICS": {"[00:01.00]lyrics"}}})
+	if a.counts.Peek().Lyrics != 1 || a.dirty.PeekLen() != 1 {
+		t.Fatal("manual track should contribute to counts", a.counts.Peek())
+	}
 	a.active.Set(id)
 	eventually(t, tt, func() bool {
 		return a.ids.Peek().Len() == 1 && a.current.Peek() != nil && a.current.Peek().record.Path == regular && !a.current.Peek().lyricsOnly
 	})
+	if a.counts.Peek().Lyrics != 1 || len(a.hiddenDrafts) != 1 || a.dirty.PeekLen() != 1 {
+		t.Fatal("hidden draft changed visible counts or was discarded", a.counts.Peek())
+	}
+	a.importPaths([]string{game})
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.current.Peek().lyricsOnly && a.ids.Peek().Len() == 2 })
+	if a.counts.Peek().Lyrics != 1 || len(a.hiddenDrafts) != 0 || a.current.Peek().patch.Tags.First("LYRICS") == "" {
+		t.Fatal("manual track draft not restored", a.counts.Peek())
+	}
 }
 
 func TestRhythmCompletion(t *testing.T) {

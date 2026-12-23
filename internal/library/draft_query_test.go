@@ -7,6 +7,23 @@ import (
 	"meikotag/internal/media"
 )
 
+func TestDamagedDraftDoesNotBlockList(t *testing.T) {
+	s := newStore(t)
+	if err := s.Put([]media.Summary{{Path: "a.mp3", Title: "原曲名"}, {Path: "b.mp3"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO drafts VALUES(1,0,0,'','{',0,NULL),(2,0,0,'','{"TITLE":["新曲名"]}',0,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	views, err := s.DraftViews(t.Context(), []int64{1, 2})
+	if err != nil || len(views) != 2 || views[1].Track.Title != "原曲名" || views[2].Track.Title != "新曲名" {
+		t.Fatal(views, err)
+	}
+	if _, err := s.ReadDraft(t.Context(), 1); err == nil {
+		t.Fatal("damaged draft must still fail on open")
+	}
+}
+
 func TestDraftMembership(t *testing.T) {
 	s := newStore(t)
 	data := []media.Summary{

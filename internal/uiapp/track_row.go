@@ -273,7 +273,10 @@ func (a *App) song(t media.Summary, row ui.ListRow, hits map[string]ui.Element, 
 		}
 		ui.Text(duration).Style(label, timeCol, s.FontSize(13), s.TextColor(muted), s.When(row.Selected, s.TextColor(blue)), wash)
 	}).Label(func() string {
-		name := titleText() + " · " + artist()
+		name := titleText()
+		if who := artist(); who != "" {
+			name += " · " + who
+		}
 		if location != "" {
 			name += " · " + location
 		}

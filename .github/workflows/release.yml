@@ -32,8 +32,17 @@ jobs:
           .\build.ps1 -Test -Package
           $info = (Get-Item build/MeikoTag.exe).VersionInfo
           if ($info.FileVersion -ne $version -or $info.ProductVersion -ne $version) { throw 'Check resources/windows.rc' }
+          $env:MEIKOTAG_UPDATE_ZIP = (Resolve-Path build/MeikoTag-windows-x64.zip).Path
+          $env:MEIKOTAG_UPDATE_VERSION = $version
+          .\tools\with-build-env.ps1 {
+            go test '-modfile=build/_meiko/native.mod' -tags 'sqlite_fts5,meiko_native' -run '^TestPortableUpdate$' -count=1 ./internal/update
+            if ($LASTEXITCODE) { throw 'The packaged application failed the update check' }
+          }
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" build/MeikoTag-windows-x64.zip --verify-tag --generate-notes --title "MeikoTag $env:GITHUB_REF_NAME"
+          $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
+          $options = @('--generate-notes')
+          if (Test-Path -LiteralPath $notes -PathType Leaf) { $options = @('--notes-file', $notes) }
+          gh release create "$env:GITHUB_REF_NAME" build/MeikoTag-windows-x64.zip --verify-tag --title "MeikoTag $env:GITHUB_REF_NAME" @options

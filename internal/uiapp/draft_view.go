@@ -22,27 +22,56 @@ func (a *App) setCounts(base library.Counts) {
 	a.counts.Set(base)
 }
 
+func (a *App) adjustDraftCounts(before, after library.Counts) {
+	a.draftDelta.Missing += after.Missing - before.Missing
+	a.draftDelta.Lyrics += after.Lyrics - before.Lyrics
+	a.draftDelta.Cover += after.Cover - before.Cover
+}
+
+// A manually opened game track becomes hidden again on leaving it.
+// Keep the draft itself available for recovery and closing safeguards.
+func (a *App) setHiddenDrafts(next map[int64]bool) {
+	for id := range a.hiddenDrafts {
+		if v := a.drafts[id].view; !next[id] && v != nil {
+			a.adjustDraftCounts(library.Counts{}, v.Delta)
+		}
+	}
+	for id := range next {
+		d, ok := a.drafts[id]
+		if !ok {
+			delete(next, id)
+		} else if !a.hiddenDrafts[id] && d.view != nil {
+			a.adjustDraftCounts(d.view.Delta, library.Counts{})
+		}
+	}
+	a.hiddenDrafts = next
+}
+
 // Update totals in constant time per changed track. Do not touch SQLite
 // or invalidate the editor and the virtual list on each keystroke.
 func (a *App) replaceDraft(id int64, d draft) {
 	var before, after library.Counts
+	hidden := a.hiddenDrafts[id]
 	if previous := a.drafts[id].view; previous != nil {
 		before = previous.Delta
 	}
 	if !d.onDisk && d.patch.Empty() {
 		delete(a.drafts, id)
-		a.dirty.Delete(id)
+		if a.dirty.Set(id, false) {
+			a.draftIDs = nil
+			delete(a.hiddenDrafts, id)
+		}
 	} else {
 		a.drafts[id] = d
-		a.dirty.Add(id)
+		if a.dirty.Set(id, true) {
+			a.draftIDs = nil
+		}
 		if d.view != nil {
 			after = d.view.Delta
 		}
 	}
-	if before != after {
-		a.draftDelta.Missing += after.Missing - before.Missing
-		a.draftDelta.Lyrics += after.Lyrics - before.Lyrics
-		a.draftDelta.Cover += after.Cover - before.Cover
+	if !hidden && before != after {
+		a.adjustDraftCounts(before, after)
 		a.setCounts(a.diskCounts)
 	}
 }

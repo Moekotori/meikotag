@@ -2,12 +2,35 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 	"meikotag/internal/media"
 )
+
+// Use the same visibility snapshot as the sidebar totals, including
+// drafts the editor has not yet flushed to the journal.
+func hiddenDrafts(ctx context.Context, tx *sql.Tx, reveal int64, ids []int64) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT track_id FROM rhythm_hidden WHERE track_id<>? AND track_id IN "+draftIDSet(ids), reveal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hidden map[int64]bool
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if hidden == nil {
+			hidden = make(map[int64]bool)
+		}
+		hidden[id] = true
+	}
+	return hidden, rows.Err()
+}
 
 // Overlay only the IDs whose membership might change. Keep saved rows on
 // the existing FTS / partial indexes and never write drafts to those indexes.

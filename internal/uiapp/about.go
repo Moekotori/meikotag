@@ -80,6 +80,7 @@ func (a *App) aboutContent(dialog bool) {
 				}
 			})
 		})
+		a.autoInstallChoice()
 	})
 	ui.Show(a.echoVisible, func() {
 		ui.Column().Style(s.Background(soft), s.Radius(9), s.Padding(15), s.Gap(9)).Children(func() {

@@ -41,6 +41,7 @@ type Results struct {
 	IDs          Order
 	Counts       Counts
 	HasSnapshots bool
+	HiddenDrafts map[int64]bool
 }
 
 const schema = `
@@ -508,6 +509,12 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, vi
 	var hidden bool
 	if e = tx.QueryRowContext(ctx, statsQuery, q.RevealRhythm).Scan(&c.All, &c.Missing, &c.Lyrics, &c.Cover, &c.Lost, &out.HasSnapshots, &hidden); e != nil {
 		return out, e
+	}
+	if hidden && len(drafts) != 0 {
+		out.HiddenDrafts, err = hiddenDrafts(ctx, tx, q.RevealRhythm, drafts)
+		if err != nil {
+			return out, err
+		}
 	}
 	if c.All == 0 {
 		return out, nil

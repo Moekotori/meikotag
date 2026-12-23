@@ -20,13 +20,13 @@ const (
 )
 
 type updatePanel struct {
-	source, mirror      *ui.Signal[string]
-	open, auto          *ui.Signal[bool]
-	phase               *ui.Signal[updatePhase]
-	release             *ui.Signal[*update.Release]
-	message             *ui.Signal[string]
-	cancel              context.CancelFunc
-	checked, background bool
+	source, mirror                  *ui.Signal[string]
+	open, auto, autoInstall         *ui.Signal[bool]
+	phase                           *ui.Signal[updatePhase]
+	release                         *ui.Signal[*update.Release]
+	message                         *ui.Signal[string]
+	cancel                          context.CancelFunc
+	checked, background, closeAfter bool
 }
 
 func newUpdatePanel(pref func(string) string) *updatePanel {
@@ -37,8 +37,9 @@ func newUpdatePanel(pref func(string) string) *updatePanel {
 	return &updatePanel{
 		source: ui.NewSignal(id), mirror: ui.NewSignal(pref("updateMirror")),
 		open: ui.NewSignal(false), auto: ui.NewSignal(pref("autoUpdate") != "false"),
-		phase: ui.NewSignal(updateIdle), release: ui.NewSignal[*update.Release](nil),
-		message: ui.NewSignal("从 GitHub 获取正式版，确认后下载并安装。"),
+		autoInstall: ui.NewSignal(pref("autoInstall") != "false"),
+		phase:       ui.NewSignal(updateIdle), release: ui.NewSignal[*update.Release](nil),
+		message: ui.NewSignal("仅获取 GitHub 正式版，安装前会校验并备份程序。"),
 	}
 }
 
@@ -47,9 +48,30 @@ func (a *App) autoUpdateChanged() {
 	u := a.updates
 	if u.auto.Peek() {
 		a.checkUpdate(true)
-	} else if u.phase.Peek() == checking && u.background {
+	} else if u.background && (u.phase.Peek() == checking || u.phase.Peek() == installing) {
 		u.cancel()
 	}
+}
+
+func (a *App) autoInstallChanged() {
+	a.savePrefs()
+	u := a.updates
+	if !u.autoInstall.Peek() {
+		if u.background && u.phase.Peek() == installing {
+			u.cancel()
+		}
+		return
+	}
+	if u.auto.Peek() && u.release.Peek() != nil {
+		a.startUpdate(true)
+	}
+}
+
+func (a *App) autoInstallChoice() {
+	u := a.updates
+	ui.Checkbox(u.autoInstall, "自动下载并安装，下次启动生效").OnChange(a.autoInstallChanged).
+		Disabled(func() bool { return !u.auto.Get() }).
+		Tooltip("启动检查发现新版本后，在后台校验并替换程序。保留上一版，不会自动重启。")
 }
 
 func (a *App) checkUpdate(background bool) {
@@ -82,7 +104,9 @@ func (a *App) checkUpdate(background bool) {
 			default:
 				u.release.Set(r)
 				u.message.Set("发现新版本 v" + r.Version)
-				if background && !a.aboutVisible() {
+				if background && u.auto.Peek() && u.autoInstall.Peek() {
+					a.startUpdate(true)
+				} else if background && !a.aboutVisible() {
 					a.c.Toast("MeikoTag v" + r.Version + " 已发布，在「关于」中查看更新")
 				}
 			}
@@ -91,14 +115,22 @@ func (a *App) checkUpdate(background bool) {
 }
 
 func (a *App) installUpdate() {
+	a.startUpdate(false)
+}
+
+func (a *App) startUpdate(background bool) {
 	u := a.updates
 	r := u.release.Peek()
-	if r == nil || u.phase.Peek() != updateIdle {
+	if r == nil || u.phase.Peek() != updateIdle || background && (!u.auto.Peek() || !u.autoInstall.Peek()) {
 		return
 	}
 	source := update.Source{ID: u.source.Peek(), Prefix: u.mirror.Peek()}
+	if !source.Valid() {
+		u.message.Set("发现新版本，请先检查下载源的镜像前缀。")
+		return
+	}
 	ctx, cancel := context.WithCancel(a.ctx)
-	u.cancel = cancel
+	u.cancel, u.background = cancel, background
 	u.phase.Set(installing)
 	u.message.Set("正在下载 v" + r.Version + "…")
 	go func() {
@@ -116,13 +148,21 @@ func (a *App) installUpdate() {
 			if a.ctx.Err() != nil {
 				return
 			}
+			if u.closeAfter && a.win != nil {
+				u.closeAfter = false
+				defer a.win.Close()
+			}
 			if err != nil {
 				u.phase.Set(updateIdle)
 				if errors.Is(err, context.Canceled) {
 					u.message.Set("已取消更新")
 				} else {
 					u.message.Set("安装失败，可切换下载源重试或打开发布页。")
-					a.notice(err)
+					if background && !a.aboutVisible() {
+						a.c.Toast("自动更新未完成，可在「关于」中重试")
+					} else {
+						a.notice(err)
+					}
 				}
 				return
 			}

@@ -67,7 +67,10 @@ func (s *Store) DraftViews(ctx context.Context, ids []int64) (map[int64]*DraftVi
 		}
 		var tags media.Tags
 		if err := json.Unmarshal(raw, &tags); err != nil {
-			return nil, err
+			// Keep this row discoverable by its saved fields. ReadDraft
+			// still reports the damaged draft when opened or saved.
+			out[t.ID] = &DraftView{Track: t}
+			continue
 		}
 		lyrics := t.HasLyrics || tags.HasOriginal()
 		if t.HasLyrics && !tags.HasOriginal() {
