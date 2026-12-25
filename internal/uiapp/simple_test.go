@@ -177,11 +177,11 @@ func TestSimpleBatchOptions(t *testing.T) {
 func TestEditingModeRestored(t *testing.T) {
 	a, tt := newTestView(t)
 	eventually(t, tt, func() bool { return !a.loading.Peek() && tt.HasText("选择音乐文件") })
-	if !tt.Checked("简单") || !tt.HasText("可选一首或多首") {
+	if !tt.Checked("简单") || !tt.HasExactText("可一次选择多首") {
 		t.Fatal(tt.Texts())
 	}
 	clickControl(t, tt, "进阶")
-	if !tt.Checked("进阶") || !tt.HasText("Ctrl + O") {
+	if !tt.Checked("进阶") || !tt.HasExactText(keyText("Ctrl + O")) {
 		t.Fatal(tt.Texts())
 	}
 	a.shutdown()

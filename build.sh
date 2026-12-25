@@ -37,7 +37,7 @@ tags=sqlite_fts5,meiko_native
 if [[ ${1:-} == --test ]]; then
     [[ "$system" == "$host" && "$arch" == "$native" ]] || { echo "Run tests on the target system" >&2; exit 1; }
     go test "-modfile=$modfile" -tags "$tags" -timeout 20s \
-        -run '^Test(ModuleBoundaries|UnixPathIndex|UnixLyricCase|LinkedRenameSelection|Containers|FailedReplacePreservesUndo|StableRelease|DownloadSources|AboutEchoVisibility|WelcomeEchoDiscovery|EchoSelection|EchoStandaloneSaves|EchoGuardedRequest|EchoFailedRequest|EchoCompletion|EchoCompletionRejectsPartialSelection|ReviewUndoBPM|SteamRejectsCommunity|ShortcutCellSave|ShortcutListAndDialogs|FinderOpen|Desktop.*|Exclusive|StagedPathReplacedWithSameStamp|CoverExportStaged|CoverAndExport|MovedMissingAndReturn|UnmarkedUnicodeLyrics)$' \
+        -run '^Test(ModuleBoundaries|UnixPathIndex|UnixLyricCase|LinkedRenameSelection|Containers|FailedReplacePreservesUndo|StableRelease|DownloadSources|AboutEchoVisibility|EditingModeRestored|WelcomeEchoDiscovery|EchoSelection|EchoStandaloneSaves|EchoGuardedRequest|EchoFailedRequest|EchoCompletion|EchoCompletionRejectsPartialSelection|ReviewUndoBPM|SteamRejectsCommunity|ShortcutCellSave|ShortcutListAndDialogs|FinderOpen|Desktop.*|Exclusive|StagedPathReplacedWithSameStamp|CoverExportStaged|CoverAndExport|MovedMissingAndReturn|UnmarkedUnicodeLyrics)$' \
         . ./tools ./internal/echo ./internal/filemove ./internal/lyrics ./internal/organize ./internal/library ./internal/media ./internal/update ./internal/uiapp
 fi
 root="$stage/MeikoTag"
