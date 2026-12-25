@@ -122,7 +122,7 @@ func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
 			if hdr[9] != 0 {
 				return errLayout
 			}
-			if name[0] == 'T' || name == "COMM" || name == "UFID" || name == "IPLS" || name == "MVNM" || name == "MVIN" {
+			if name[0] == 'T' || name == "COMM" || name == "POPM" || name == "UFID" || name == "IPLS" || name == "MVNM" || name == "MVIN" {
 				b, err := w.view(pos, l)
 				if err != nil {
 					return err
@@ -177,7 +177,7 @@ func scanID3Window(w *window, off, n int64, r *Record, mode id3ScanMode) error {
 					}
 				} else {
 					key := id3Keys[name]
-					r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(b[0], b[1:]), "\x00")...)
+					r.Tags[key] = append(r.Tags[key], decodeValues(b[0], b[1:])...)
 				}
 			}
 		}
@@ -524,12 +524,17 @@ func comments(b []byte, r *Record, full bool) error {
 			if err != nil {
 				return err
 			}
-			if key := totalName(k); key == "TRACKTOTAL" || key == "DISCTOTAL" {
+			if key := commentName(k); key == "TRACKTOTAL" || key == "DISCTOTAL" || key == "ALBUMARTIST" {
 				r.Tags.addDistinct(key, text)
 			} else {
 				r.Tags[k] = append(r.Tags[k], text)
 			}
 		}
+	}
+	if full {
+		r.Tags.unpackNumbers()
+		r.performers = r.Tags["PERFORMER"]
+		r.Tags.unpackPerformers()
 	}
 	return nil
 }

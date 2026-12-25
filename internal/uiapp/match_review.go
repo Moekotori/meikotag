@@ -103,7 +103,7 @@ func (a *App) openManualMatch(m *manualMatch, skipInstrumental bool) {
 		var skip string
 		var cover *ui.Bitmap
 		if err == nil {
-			record, skip, err = (job{}).readTrack(a.ctx, t)
+			record, skip, err = a.readTrack(a.ctx, t, job{})
 			if err == nil && skip == "" && (m.scope == match.All || m.scope == match.OnlyCover || m.scope == match.TagsAndCover) {
 				cover = decodeFor(a.ctx, record.Cover, 112)
 			}
@@ -187,7 +187,7 @@ func (a *App) acceptManualMatch(p *matchPanel, values media.Patch) {
 		next := changeset{m.id: d}
 		a.publish(next, "")
 		a.refreshDrafts(next)
-		a.c.Toast("已暂存手选结果，保存后写入文件")
+		a.c.Toast("手选结果已存为草稿")
 	}
 	a.popMatch.Set(nil)
 }

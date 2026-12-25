@@ -102,6 +102,10 @@ func (p *playback) tick() {
 	}
 	ms := p.player.Position().Milliseconds()
 	on := p.player.Playing()
+	if p.stopAt > 0 && ms >= p.stopAt {
+		p.reset()
+		return
+	}
 	if !on {
 		if err := p.player.Err(); err != nil {
 			p.close()
@@ -132,7 +136,11 @@ func (p *playback) tick() {
 			width = p.slider.Bounds().W - 2*seekInset
 		}
 	}
-	if delay := v.delay(ms, p.length, width, p.preview); delay > 0 {
+	delay := v.delay(ms, p.length, width, p.preview)
+	if p.stopAt > ms && (delay == 0 || delay.Milliseconds() > p.stopAt-ms) {
+		delay = time.Duration(max(int64(1), p.stopAt-ms)) * time.Millisecond
+	}
+	if delay > 0 {
 		p.stop = p.a.c.After(delay, p.tick)
 	}
 }

@@ -24,7 +24,7 @@ func (r *planFile) approvedProfile() string {
 }
 func (a *App) previewFile(ctx context.Context, t media.Summary, j job) planFile {
 	row := planFile{original: media.Record{Summary: t}}
-	r, skip, err := j.readFile(ctx, t)
+	r, skip, err := a.readFile(ctx, t, j)
 	if err != nil {
 		row.problem = err.Error()
 		return row
@@ -37,6 +37,8 @@ func (a *App) previewFile(ctx context.Context, t media.Summary, j job) planFile 
 		row.problem = err.Error()
 		return row
 	}
+	ctx, release := j.limitArtwork(ctx)
+	defer release()
 	result, err := a.propose(ctx, r, j)
 	row.original = r
 	row.note = result.note

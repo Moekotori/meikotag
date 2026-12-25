@@ -66,7 +66,7 @@ func openWave(ctx context.Context, path string, source waveSource) (*WavePipe, e
 	case laAudio:
 		exe = decoderpath.LosslessAudio()
 		if exe == "" {
-			return nil, errors.New("请将 LA 的 la.exe 和 la-core.dll 放在 la 子目录")
+			return nil, errors.New("请将 LA 解码器和所需动态库放在 la 子目录")
 		}
 	case dictationAudio:
 		exe = decoderpath.Dictation()

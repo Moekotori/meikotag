@@ -316,5 +316,5 @@ func (s *Store) ImportPreview(ctx context.Context, p *TablePreview) ([]int64, er
 	if len(ids) != p.Tracks || len(ids) == 0 {
 		return nil, errors.New("预览已失效")
 	}
-	return ids, tx.Commit()
+	return ids, s.commitEdits(tx, ids)
 }

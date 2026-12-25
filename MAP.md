@@ -2,6 +2,8 @@
 
 本规范适用于所有功能、修复和重构。数据完整性是前提。优先缩短单曲保存延迟、提高批量写入吞吐量，同时保持界面响应和有界内存。修改模块职责、依赖、入口或写入流程时，须在同一次变更中更新本地图。
 
+音乐标签的七个入口、跨工具兼容性和专项验证见[音乐标签缺口复核](docs/tagging-implementation.md)。
+
 ## 模块边界
 
 [main.go](main.go) 负责启动、打开索引、装配窗口与释放资源。下表列出 `internal/` 下各包的职责和**允许直接导入的项目包**。禁止反向依赖、绕道其他包访问私有状态，或把 MyGo 组件传入业务层。
@@ -15,16 +17,17 @@
 | [preview](internal/preview/) | `stream.go`、`game.go`、`chip.go`、`console.go` 仅在试听本机文件时启动所需解码器，退出或取消时释放进程和临时数据。 | decoderpath |
 | [lazyregexp](internal/lazyregexp/) | 仅为静态表达式提供延迟编译，不接受用户输入的规则。 | 无 |
 | [charset](internal/charset/) | `decode.go` 限长解码并识别字节序、声明和旧编码。文件访问、业务格式和回写策略归调用方。 | lazyregexp |
-| [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调联动改名，`report.go` 记录任务结果。 | echo、media、lyrics、playlist |
+| [library](internal/library/) | `scan.go` 扫描，`store.go` 维护 SQLite 索引和恢复记录，`rename.go` 协调联动改名，`report.go` 记录任务结果。 | echo、media、lyrics、playlist、filemove |
 | [playlist](internal/playlist/) | `rewrite.go` 根据原文和路径映射更新歌单，`export.go` 编排相对路径 M3U8，不读写磁盘或数据库。 | charset |
 | [echo](internal/echo/) | `catalog.go`、`detail.go` 只读浏览，`table.go` 解析标签表。仅向 Steam 版原生曲库回传缺失的测量值。 | analysis、charset、lyrics、media |
-| [analysis](internal/analysis/) | `measure.go` 调度和取消 FFmpeg 原声道测量，`meter.go`、`album.go` 处理单曲和整专响度，`tempo.go` 估计 BPM，`fingerprint.go` 仅提取本地声学指纹。不访问曲库或播放器。 | decoderpath |
+| [analysis](internal/analysis/) | `measure.go` 调度和取消 FFmpeg 原声道测量，`meter.go`、`album.go` 处理单曲和整专响度，`tempo.go` 和 `key.go` 估计 BPM 与调性，`fingerprint.go`、`local_fingerprint.go`、`local_index.go` 提取和比对本地指纹，`split.go` 在临时目录解码分轨。不访问曲库或播放器。 | decoderpath |
 | [match](internal/match/) | `client.go` 请求数据，`search.go` 补搜和重试，`album.go` 查询专辑，`edition.go` 识别版本，`score.go` 评分，`resolve.go` 生成候选。 | media、lazyregexp |
 | [organize](internal/organize/) | `pair.go` 跨文件配对，`template.go` 处理模板与编号，`filter.go`、`rules.go` 处理筛选与规则，`files.go` 查找封面或导出副本。 | charset、lyrics、match、media、lazyregexp |
-| [media](internal/media/) | `media.go` 定义 `Summary`、`Record`、`Patch`。`save.go` 统一编排保存与恢复，`sidecar.go` 处理独立标签。 | boundedfile、charset、dsd |
-| [lyrics](internal/lyrics/) | `file.go`、`encoding.go` 读写歌词，`sidecar.go` 配对分轨，`sheet.go` 统一行与词，`timing.go` 处理偏移。 | boundedfile、charset、lazyregexp |
+| [media](internal/media/) | `media.go` 定义 `Summary`、`Record`、`Patch`。`save.go` 统一编排保存与恢复，`sidecar.go` 处理独立标签。 | boundedfile、charset、dsd、filemove |
+| [lyrics](internal/lyrics/) | `file.go`、`export.go`、`encoding.go` 读写歌词，`sidecar.go` 配对分轨，`sheet.go` 统一行与词，`timing.go` 处理偏移。 | boundedfile、charset、lazyregexp、filemove |
 | [boundedfile](internal/boundedfile/) | `read.go` 用同一文件句柄检查普通文件大小，按上限一次分配，读取时检测长度变化。内容校验归调用方。 | 无 |
 | [artwork](internal/artwork/) | `thumbnail.go` 缩放封面，`jpeg_windows.go` 提供 Windows JPEG 实现。`adjust.go` 控制裁切、方向及有界转码，`area.go` 逐行缩小大图。 | 无 |
+| [filemove](internal/filemove/) | 同卷排他改名和暂存文件身份复核。曲库移动、媒体备份、独立标签、封面、歌词和分轨共用，避免跨层依赖和先检查再覆盖的竞态。 | 无 |
 | [decoderpath](internal/decoderpath/) | `path.go`、`steam_windows.go`、`fpcalc.go` 定位本机解码器与指纹工具。选择可执行文件时不使用媒体路径或元数据。 | 无 |
 
 ### 文件与接口
@@ -42,7 +45,15 @@
 
 **单曲打开、目录扫描**
 
+- `main.go` 在启动前注册 Finder 打开事件。Linux 仅安装器生成的 `--desktop -- %F` 入口启用 MyGo 的同用户单实例锁。`desktop.go` 按发送端工作目录还原相对路径，常规命令行、自选索引和 ECHO 请求互不转发。
+- `uiapp/documents.go` 在界面线程合并文件请求，等待扫描、写入和弹窗结束。系统打开的歌词在独立工作台按顺序编辑，只有显式拖放才向当前歌曲导入。`uiapp/mac_menu.go` 根据当前工作区的快捷键构建原生菜单，沿用单元格提交和关闭保护。
+- `library/path_index.go` 在 macOS、Linux 使用精确路径键。目录范围使用二进制索引区间，避免 LIKE 混入大小写不同的目录。Windows 保留原有 NOCASE。旧库在独立连接的一次事务中按原编号重建路径唯一约束，重建索引和统计触发器，提交前核对外键。`availability.go` 仅在索引身份唯一且两个在盘路径指向同一普通文件时沿用原路径。
+- 扫描跳过 AppleDouble 辅助文件、索引和桌面回收站。外置歌词保留主名大小写，格式后缀仍兼容大小写变化。`organize/folder_cover.go` 在 Unix 以单页识别目录封面混合大小写，大目录按常用拼写直接探测，批量处理沿用每目录缓存。
+
+- `main.go` 在后台打开 SQLite，`uiapp.PrepareEditor` 通过 `library/preferences_snapshot.go` 一次读取偏好，取得草稿版本、恢复与修复提示。原生窗口并行创建，等待超过 180 ms 时由 `uiapp/startup.go` 显示状态。窗口线程挂载编辑器后按 128 首一页恢复草稿摘要，随后检查旧索引。
+
 - `uiapp/app.go` → `library/scan.go` 的 `OpenForEdit` → 单曲优先用 `media.Read`，其余交给 `Scan` 按需调用 `media.Probe` → 索引。
+- 一次传入多条路径时，`library/scan_order.go` 用有界窗口并发探测，按枚举顺序交给索引。单目录扫描沿用原并发路径。按添加顺序升序拖入多个音频时，若用户未另选歌曲，定位首个成功导入的文件。
 - 原生 FLAC、MPEG、分块音频等用同一文件句柄取得状态和解析数据，`media/window_pool.go` 最多保留 8 个 8 KiB 缓冲。只读视图仅在下次访问前有效，返回的封面独立持有。
 - `mp3.go` 完整打开时复用首尾边界校验音频并解析一次 ID3，`probe.go` 读取摘要或扩展字段时按偏移跳过图片正文。
 - `library/pages.go` 复查时只取编号、路径、大小和修改时间。`media/probe.go` 校验 MPEG 帧边界，打开、扫描和写前核对共用无效音频判定。
@@ -52,6 +63,7 @@
 - `uiapp/catalog.go` 处理搜索、多选和焦点 → `library/store.go`、`query_ids.go`、`membership.go` 在同一快照内分批读取命中编号 → `pages.go` 加载目标页 → `uiapp/cache.go`、`track_row.go` 只重建摘要变化的行。
 - `library/draft_view.go` 与 `draft_query.go` 合并已暂存的草稿和磁盘索引，`uiapp/draft_view.go` 补入内存改动并更新筛选数量。
 - 正在编辑的行暂留至切歌或重新筛选。`DisplayPage` 按标题索引检查跨页重名，列表补充文件位置。查询同时返回隐藏的音游草稿编号，侧栏排除对应增量。损坏的草稿只回退到索引显示，打开和写入仍报错。
+- `uiapp/cache.go` 在单曲改名时只核对已缓存页面里旧标题和新标题的同名关系。缩略图同时区分独立标签版本，索引重新关联与改名时同步更新该版本。
 
 **切歌与动效**
 
@@ -59,7 +71,7 @@
 - 提交结果前再次检查上下文和选中编号，同曲重选也丢弃过期结果。`workspace.go` 短暂保留旧布局时禁用旧控件，`motion.go` 负责过渡和减少动态效果。
 - `thumbnail_queue.go` 延迟加载可见行，移出视野就取消，同时最多读取两张列表封面。
 - 选中歌曲单独加载，歌词编辑、预览和精调通过 `lyrics.go` 按需查找同名文件。
-- 快捷页面和详细编辑器共用同名歌词菜单，成组载入可一次撤销。
+- 快捷页面和详细编辑器只为缺失的轨道显示同名歌词提示。单份直接载入，多份可整组或单独选择，按文件组识别轨道。详细编辑把载入状态纳入撤销历史，收起提示后仍可从菜单重新载入。
 
 **简单与进阶编辑**
 
@@ -69,21 +81,24 @@
 
 **新手引导与练习**
 
+- 空曲库时，`uiapp/start.go` 展示文件、文件夹、歌词和 ECHO 曲库入口，`start_art.go` 用内置矢量图标绘制可点击的唱片封套。
 - `uiapp/start.go`、`guide.go`、`onboarding.go` 提供练习入口。
 - `practice.go` 复用 `simple.go` 的识别与互换控件，示例只存在对话框内，不创建曲目或真实草稿，Ctrl+S 模拟保存。
 - 跳过引导或简单模式单曲保存并更新索引成功后隐藏提示，可从使用指南重开。
 
 **简单模式的歌词和批量入口**
 
-- `track_row.go` 和 `simple.go` 共用 `lyrics.go` 的歌曲歌词入口，缺少原文时从原文轨开始。
-- 批量编辑的 `common_fields.go` 自动展开已填内容和可补空的共同值，`batch.go` 在默认设置下折叠来源、匹配度和并发选项，沿用同一套预览与写入任务。
+- `track_row.go`、`catalog.go` 和 `simple.go` 共用 `lyrics.go` 的歌词入口。显式添加或编辑时按歌曲编号聚焦一次，缺少原文时从原文轨开始。正常切歌保留列表焦点。
+- `common_fields.go` 为全部批量字段保留输入，自动展开已填内容和可补空的共同值。`batch.go` 在无输入时禁用预览、直接写入和预览快捷键，批量补全单独按来源与范围处理。
 
 **键盘操作**
+
+- `uiapp/desktop_keys.go` 统一处理 Mac 修饰键、系统保留键及提示。实际绑定、菜单和 F1 共用平台选择。
 
 - `uiapp/workspace.go` 按曲库或歌词工作区挂载 `shortcuts.go` 的按键，`shortcut_help.go` 共用绑定生成 F1 搜索。
 - 列表、编辑页签和对话框按自身生命周期处理局部按键。`catalog.go` 处理键盘连选与移除确认，`cell.go` 在保存、切歌等命令前校验并暂存输入。
 - `quick_tags.go` 的六个按键只向与试听目标一致的单曲草稿追加去重值。空值停用按键，菜单、按键分发和 F1 共用判断。
-- 批量窗口的 Ctrl+Enter 只进入预览或暂存，最终写入与重命名保留原确认流程。
+- 批量窗口的 Ctrl+Enter 只预览或存为草稿。保存文件和重命名都要明确选择对应按钮。
 
 **表格编辑与撤销**
 
@@ -92,12 +107,14 @@
 
 **核对与还原草稿**
 
-- `uiapp/inspector.go` 的「已修改」打开 `review.go` → 核对歌曲与草稿版本 → 仅还原勾选项，更新草稿和「未保存」列表。写入仍由保存操作发起。
+- `uiapp/inspector.go` 的「N 项未保存」或 Ctrl+D 打开 `review.go`。逐行标记还原或撤销标记，取消时丢弃标记。确认时复核歌曲与编辑版本，再更新草稿，可同时用单曲保存流程写入其余修改。
+- `uiapp/draft_save.go` 按当前结果、全选例外和草稿取交集。Ctrl+S 保存当前歌曲，Ctrl+Shift+S 打开全部草稿确认。仅部分草稿被勾选时，可直接只保存所选。从差异预览可以返回原确认框。两个范围的编号在首次确认前冻结，提交时复核草稿版本和隐藏状态，排除已隐藏的音游草稿。
 - `uiapp/review_lyrics.go` 分页对照歌词原文与草稿。
 
 **草稿与表格**
 
 - `uiapp/recovery.go` 合并草稿写入，`library/drafts.go` 负责暂存，多图草稿用 `draft_galleries` 保留顺序和清空操作，`uiapp/conflict.go` 逐项选择冲突值。
+- `library/edit_versions.go` 记录草稿和歌词工作台版本，旧记录兼容读取。每个编辑窗口只更新或丢弃自己已核对的版本。保存后按版本删除，曲目移除提交后解除临时 ECHO 关联，清理该曲的撤销与重做记录。
 - `uiapp/table.go` 校验多份 ECHO 表格，`export_parts.go` 暂存导出分卷。
 
 ### 批量整理
@@ -118,22 +135,29 @@
 - `uiapp/plan.go` 按任务分派预览，`planFile.readOriginal` 校验文件版本、草稿和关联曲库。
 - `plan_local.go` 每次读 128 条摘要，按目录复用封面，整专配对、规则、编号和关联改名保留全选区核对。
 - `plan_batch.go` 用 `batch_workers.go` 有序收集结果，`plan_online.go` 处理联网预览。联网和本地预览各限 128 MiB，共用图片只计一次。
-- `plan_pages.go` 按行大小为独立批量编辑与补全分页，超限时保留已完成行，其余编号按原顺序进入下一批。
+- `plan_pages.go` 按行大小为独立批量编辑与补全分页，超限时保留已完成行，其余编号按原顺序进入下一批。本批写入成功自动打开下一批预览。如有失败或跳过，可从本次报告继续核对，后续歌曲仍需单独确认。
+- `plan_view.go` 的批量编辑和补全预览可存为草稿或保存所选。`plan.go` 的 `commitPlan` 复核草稿快照，按勾选行和字段生成同一组改动。直接保存时先落盘草稿，再将本批确认的编号交给写入队列，不重跑匹配。失败项保留草稿。
 
 **批量补全与恢复**
 
 - 联网补全默认并发 12 首，可设为 1–16 首。本地写入最多 6 首，导出逐项执行。
 - `uiapp/selection.go` 固定选择，`library/queue.go` 分段排队和持久化每项结果。
+- `job_inputs` 在建队事务中记录路径、文件状态、文件标识、独立标签和草稿版本。`WorkPage` 同时读取歌曲和快照，替换前 `CheckWork` 再核对任务与版本。无快照的旧任务及已变化项目跳过，需重新选曲。部分补全只在本次写入成功提交索引后更新本项的重试依据。
 - `uiapp/job.go` 调度受限并发，`plan_online.go` 按原顺序收集预览。
-- 两条路径共享 `job.readFile` 和 `App.propose`。`match/detail_batch.go` 合并可共用的详情请求。
-- `jobOptions` 保存备份、仅补空、导出和跳过伴奏等任务设置，续跑按持久化值恢复。
+- `job.limitArtwork` 覆盖所有联网封面路径，包括跳过伴奏歌词。下载前按需获取两个名额之一，写入完成、失败或取消时释放。
+- 预览与直接写入共用 `App.readFile` 和 `App.propose`。取消「跳过已补全」时忽略历史完成记录与「已有内容」的提前跳过，保留「只填入空字段」、草稿、伴奏和文件冲突检查。`match/detail_batch.go` 合并可共用的详情请求。
+- Windows 旧索引可能留有临时文件的创建时间。新建的强制匹配任务遇到仅创建时间不同的文件标识时，`Store.RepairBatchFileKey` 在同一事务中核对任务快照及完成记录中的文件状态、完整变更标识和标签版本，只更正该项的索引与任务标识。无凭证、已换文件和续跑任务仍跳过。
+- `jobOptions` 保存备份、仅补空、导出和跳过伴奏等任务设置。补全预览直接保存时保留 `GuardCompletion`，续跑时仍执行补全检查。
+- 首次批量标签任务全部写入成功时，`job.go` 显示「查看报告」提示。`report.go` 用任务开始时间核对报告，避免打开其他批次。部分成功、失败、中断与恢复任务仍打开报告。
+- `library/index_repair.go` 将已替换文件的回执、文件身份与草稿版本独立存入 `index_repairs`。报告把待修复项计入已写入，排除出失败重试。`uiapp/index_repair.go` 只读取并核对文件，再在事务中更新索引、保存历史与回执状态。
 
 **组合筛选、自定义列和报告重选**
 
 - `uiapp/workbench.go` 载入预设与列布局，`scope.go` 在后台分页合并摘要和同版本草稿。
-- `library/fields.go` 最多并行读取两首，按路径和文件状态缓存 512 份小文本，主动操作复核缓存。
+- `catalog.go` 在虚拟列表外显示空结果。可保留关键词并退出当前筛选，或只清空关键词。`scope.go` 和侧栏共用筛选切换逻辑，避免重复发起查询。
+- `library/fields.go` 最多并行读取两首，按路径、文件状态和独立标签变更标识缓存 512 份小文本。主动操作重新核对版本，`DraftTexts` 按页获取恢复草稿的筛选字段，不读图片。
 - `media/text_fields.go` 优先跳过原生 MP3 与 FLAC 的图片。
-- `columns.go` 只加载可见行，`column_sort.go` 对扩展列排序。
+- `columns.go` 只加载可见行。`column_sort.go` 对扩展列排序，文件名自然排序按数字段大小比较，不解析为定长整数，沿用后台摘要读取和排序预算。
 - `library/restrict.go` 将关键词结果与筛选快照求交，核对报告批次后按整组重选。
 
 **共同值、批量规则与审阅**
@@ -153,17 +177,22 @@
 
 **曲库体检和智能查重**
 
-- `uiapp/collection_dialog.go` 固定当前结果或勾选范围，`collection_scan.go` 在后台每页 128 个编号读取已核对的磁盘字段。
-- 深入体检才读取图片和歌词正文，`organize/health.go` 按目录和碟号检查。
+- `uiapp/collection_dialog.go` 选择当前结果或勾选范围，`collection_scan.go` 在后台每页 128 个编号读取已核对的磁盘字段。查重至少需要两首。普通检查无结果时可沿用原范围和选项直接深入检查。
+- 深入体检才读取图片和歌词正文。`organize/health.go` 默认按目录和碟号检查，也能按明确发行跨目录归组。体检、`rule_review.go`、发行校对和整专响度共用编号解析。存在 0 轨时总数包含 0 轨，发行组不能单独指定某一发行。
 - 查重的可选完整读取由 `media/compare.go` 共用一块 256 KiB 缓冲计算文件和音频区摘要。
 - `organize/collection.go` 使用 `match.VersionBase` 去掉明确的版本后缀来查找候选，仍按原始曲名和标识核对冲突。
 - `collection_detail.go` 按可见项显示、对比试听或交给已有筛选范围。
 - 体检单独列出「音频无效」和「无法读取」，对缺失音频参数的旧 MP3 索引补做探测。
 
+**离线指纹、节拍与调性**
+
+- `uiapp/local_fingerprint.go` 复用曲库检查的只读范围。先查 `library/local_prints.go` 的曲目、路径、时间、文件身份和算法版本缓存，缺失时由 `analysis.LocalFingerprint` 调用本机 fpcalc 或 FFmpeg。只取前 120 秒。指定参考曲时逐首比对，范围互比使用有界候选索引。结果只供对比试听和选择。
+- `uiapp/tone.go` 将需要的字段传给 `analysis.AnalyzeTrack`，节拍与调性共用 90 秒单声道采样。低置信度需手工确认，修正后仍走普通差异预览与草稿。Opus 在 `gain.go` 明确选择迁移才提议移除对应的 ReplayGain。预览排除新 R128 值时同步排除旧值移除项。
+
 **音质升级与标签迁移**
 
 - `library/collection.go` 复用只读枚举，`media.InspectFields` 优先跳过 MP3、FLAC 图片。
-- `organize.Transfers` 只信任双向唯一且版本一致的配对。
+- `organize.Transfers` 只信任双向唯一且版本一致的配对。录音、发行、发行组、发行曲目、Discogs 冲突与整专配对共用 `match.EditionIDs`。发行证据不足需手选，个人标签过滤发行资料和录音标识，降清晰度的换图默认不选。
 - `uiapp/collection_transfer.go` 每页最多 256 首，重新核对两边身份、目录、目标草稿与 ECHO 冲突。
 - `organize/transfer.go` 只生成补丁，复用 `plan.go` 预览、草稿和正常保存路径。
 - 歌单另经 `library/collection_playlist.go` → `playlist.Rewrite` 更新可靠配对的路径，确认后同目录暂存、回读、复核、独占发布副本，不覆盖原件。
@@ -178,15 +207,24 @@
 - `library/rename.go` 在一次 SQLite 事务内更新路径、搜索文档与恢复记录，独占移动音频、独立标签、备份、外置歌词及歌单。失败时按相反顺序回退。
 - 歌单原件留在歌单目录的 `.meikotag-backups`，音频和外置歌词不改写内容。
 
-**目录预览与新歌单**
+**目录归档与新歌单**
 
 - `organize/archive.go` 解析候补字段、可选段、数字宽度和路径层级。实际重命名通过 `uiapp/naming.go` 的显式开关使用单层模板，沿用同目录更名事务。
 - `uiapp/archive.go` 合并草稿并按选区生成拟归档路径。`library/archive.go`、`archive_attachments.go` 只读检查重名、关联文件、图片、歌单、恢复记录与 ECHO 影响，不建目录、不移动文件、不提交索引变更。
+- `library/archive_plan.go` 收集音频、独立标签、歌词、封面、备份和歌单快照，`playlist.Relocate` 同步重算副本中相对引用。确认后 `uiapp/archive_execute.go` 刷新草稿日志，`archive_commit.go` 复核计划，`archive_files.go` 独占建立临时文件、流式复制、同步并回读 SHA-256。再次复核后才在短事务内发布，核对最终文件版本并更新移动后的路径、文件身份、搜索文档和恢复记录。复制不动原索引。移动保留源目录备份，拒绝已关联 ECHO 的文件。
+- 归档发布和回退使用 `archive_rename_*.go`。Windows 走排他移动，Linux 和 macOS 走 `filemove.Atomic`。文件系统不支持原子排他改名时停止操作，避免创建硬链接后中断导致同一文件出现在两个位置。
+- `archive_recovery.go` 和各平台 `archive_lock_*.go` 为同库归档提供进程间互斥。预备和提交前分别落库，提交事务同时移除恢复记录。`PrepareEditor` 打开后在后台按相反顺序恢复未提交的操作，保留无法确定身份或位置被占用的记录，避免覆盖新文件。
 - `uiapp/export_playlist.go` → `library/export_playlist.go` → `playlist/export.go`。按选区显示顺序生成同卷相对路径，限制 16 MiB，校验文件身份，临时文件回读后独占发布新副本。
 
 **歌单路径**　`playlist/encoding.go` 核对原文和新路径可无损往返。`cue.go` 仅替换同扩展名的音频 FILE 路径，`xml.go`、`jspf.go` 根据元素或 JSON 层级定位原文。
 
 ### 保存与恢复
+
+**物理标签和跨格式读写**
+
+- `uiapp/physical.go` 重新打开并核对当前文件，`media/physical.go` 与 `physical_read.go` 按原始字段、草稿、候选和预计目标生成有界只读报告。`credits.go` 比较组合署名、独立艺人和 ID 顺序。`edit.go` 使用相同的多值分隔与转义规则读写表格。
+- `tag_text.go` 按 UTF-16 子段处理字节序。`id3.go`、`id3_convert.go` 识别 TORY、TDOR 和 MusicBrainz 类型及状态。`id3_rating.go` 将 POPM 单账户评分投影到 0–1，只修改评分字节，转换时保留各账户和播放计数。
+- `vorbis_fields.go` 处理总数别名、组合编号、专辑艺人和演奏者角色。按需重建改变的物理项，保留其他演奏者的拼写和顺序。`mp4_atoms.go` 与 `mp4_preserve.go` 在临时文件调用 TagLib 前后核对自定义项，32 KiB 内的小型 ilst 合并处理，大图按偏移跳过。只在 ilst 与相邻 free 的空间内重排，不能安全保留则停止替换。
 
 **编号、角色与 ID3 版本**
 
@@ -204,15 +242,20 @@
 
 - 两个恢复入口都调用 `uiapp/edit.go` 的 `confirmRestore`，按 `Receipt.SidecarBackup` 区分完整音频和独立标签。
 - 首次创建独立标签前没有旧文件，恢复时按备份标记移除新文件。
-- `undo` 复核草稿与 ECHO 冲突，再调用 `media.RestoreGuarded` 和 `Store.RecordSave`，刷新摘要与恢复记录。
+- `undo` 复核草稿与 ECHO 冲突，再用 `media.RestoreWithBPM` 比较恢复前后已核验的标签并通知 ECHO，更新摘要与恢复记录。
 
 **音频与附件保存**
 
 - Matroska 只移动标签与附件，保留音频块偏移并修正索引。各格式统一交给 `media.Save` 回读校验、备份和替换。
-- `makeBackup` 在保留旧备份后直接创建原件的硬链接，不支持硬链接时仍在临时文件复制、同步后改名。
-- Windows 替换与恢复遇到文件短暂占用时最多重试三次，重试前核对两端状态。
+- `makeBackup` 优先建立原件硬链接，不支持硬链接时临时复制，保留权限和修改时间，复核源文件后排他发布。`filemove.New` 在 Linux、macOS、Windows 分别使用 `RENAME_NOREPLACE`、`RENAME_EXCL`、`MoveFile`。旧 Unix 卷缺少排他改名时，普通新建路径可退回硬链接，禁止直接覆盖。
+- `filemove/attributes_unix.go` 用文件描述符复制 Linux 用户属性和访问 ACL、Finder 标签、资源分支等指定属性，合计限 4 MiB。无法保留时取消写入。`filemove.Unchanged` 比对身份、普通文件权限、大小、修改时间和 Unix inode 变化时间。建立备份硬链接会改变 ctime，等待外部检查前在链接完成后重新取得基线，原来的标签与图片复核仍执行。
+- `uiapp/lyric_export.go` 在后台调用 `lyrics.ExportContext`，同步并分块回读后再复核目标和发布。首次创建不覆盖并发写入，已存在的歌词仅允许替换经核对的可写普通文件。独立歌词的完成回调核对编辑器与修订号。
+- Windows 自临时文件回读起保留允许更名且禁止写入的句柄。每次外部检查后复核临时文件身份、大小、时间与变更标识。替换成功后从同一句柄重新取得文件标识与变更标识，避免播放中替换继承旧创建时间导致索引失效。替换和恢复遇到短暂占用最多重试三次。`withBackup` 统一处理现有文件和首次创建独立标签的备份暂存与失败回滚。
 
 **大标签与图片写入**
+
+- `media/gallery.go` 仅在编辑图集时计算顺序、类型、说明和副图内容摘要，主图字节沿用标签版本。`draft_picture_bases` 随草稿保存原图集摘要。保存和冲突重新确认时核对，普通文字编辑不解析整套图片。
+- 单图导出由 `uiapp/edit.go` 在后台调用 `media.ExportCover`。同目录临时文件同步后逐块回读，复核目标身份，再替换已有图片或创建新文件。
 
 - `media/id3_parts.go` 按原顺序分段交给 `copySections`，大帧和图片正文只读引用，容器头和对齐填充单独计长。
 - `flac.go` 在独占的内存块中整理 Vorbis 注释，保留未知条目和尾部数据，原生 FLAC 与 Ogg FLAC 共用。
@@ -267,6 +310,10 @@
 **发行、图片和声学识别**
 
 - `match/release_guard.go` 区分录音、发行、发行组、发行曲目和 Discogs 发行 ID。`brainz_positions.go` 保留重复轨位。候选顺序不能决定发行版本。只补歌词可以根据录音单独核对，版本未确定时不自动混入发行资料或图片。
+- `match/client.go`、`batch.go` 和 `brainz_release.go` 传递发行组和独立艺人列表。多个不同 ISRC 仅按已有明确值消歧。`album.go` 比较去重过滤后的实际曲数、声明数及上限。`uiapp/album_works.go` 将作品、乐章和父级 ID 作为一组供用户选择。
+- `uiapp/reconcile_files.go` 读入有界的文本快照，`organize/release_groups.go` 按明确发行号或目录和专辑名分组。`release_board.go` 按组查询、重试和配对，不跨组补位。单组可重配，多组按整组分批复用差异预览、暂存和撤销。
+- `match/source_list.go` 仅从链接提取来源类型和编号，按固定地址读取公开曲目表。`source_table.go` 从有界 CSV / TSV 读取平台编号和配对字段。`uiapp/source_lyrics.go` 本地一一配对，按来源表中的位置保留结果。只请求歌词，支持按问题分类重试，预览时重新核对文件和草稿。
+- `organize/ripper.go` 和 `cue_segments.go` 提取扇区，`match/disc_id.go` 按 TOC 计算 Disc ID，查询时只发送编号。整轨 CUE 从用户选中的音频预听，`uiapp/disc.go`、`cue_view.go` 保存手工修正，切换发行从原始信息重新配对。`analysis.RenderSplit` 只写暂存目录，`media.ExportSplit` 校验采样数、声道和源文件版本，复用 Save 写入标签并独占发布新文件。
 - `match/discogs_positions.go` 为专辑曲数、配对和缺曲清单提供同一份曲序。连续同轨分段按位置合并并保留分段明细，标题分区、独立轨位和作品索引分开处理。
 - `uiapp/album.go`、`album_lookup.go` 调用 `match/release_lookup.go`、`brainz_release.go`、`discogs.go` 和 `discogs_tracks.go`。仅从发行链接提取编号，固定服务地址。按 ID 获取的详情可在同一选择内复用。
 - 切换专辑会取消旧封面请求。勾选导入封面时配对等待取图完成。`organize/pair.go` 按发行曲目和录音优先配对，`missing_tracks.go` 从未配对项生成清单。
@@ -301,24 +348,30 @@
 **ECHO 右键补全与独立保存**
 
 - [启动交接](echo_launch.go) 登记当前便携版路径，读取有界 JSON 选曲或兼容路径参数。
-- [选曲索引](internal/library/echo_completion.go) 核对本地文件并按路径取回 ID，[补全入口](internal/uiapp/echo_completion.go) 限定结果范围，单曲进入联网匹配，多曲和整专进入批量确认。
-- 单曲、批量写入和撤销成功后，优先通过标准输出按选曲序号通知启动本次会话的 ECHO。
-- 独立启动、选曲范围外的保存或管道断开时，[本机保存记录](internal/echo/save_journal.go)在当前用户的 MeikoTag 目录记录路径。保留最近 32,768 次变更，每条路径只保留最后一次，供 ECHO 分页读取。
+- [选曲索引](internal/library/echo_completion.go) 核对本地文件并按路径取回 ID，[补全入口](internal/uiapp/echo_completion.go) 限定结果范围，单曲完成匹配窗口初始化后回执，多曲和整专进入批量确认。仅 ECHO 标记的音游单曲也走临时歌词模式，首次入库即从普通列表隐藏。
+- 新版 ECHO 通过环境变量 `MEIKOTAG_ECHO_DATABASE` 指定发起选曲的本地曲库。按文件和曲库记录建立仅限本次会话的关联，保存前复用 `CheckEcho` 或 `CheckCompletion`。单曲编辑器或批量确认加载后通过标准输出返回 `ECHO-READY` 和数量，失败或取消返回 `ECHO-FAILED`。
+- 单曲、批量写入和撤销成功后，[本机保存记录](internal/echo/save_journal.go)在同一事务中记录路径、保存前后的文件大小与修改时间、BPM 是否变动。保留最近 32,768 次变更，每条路径只保留最后一次通知，供 ECHO 分页读取。旧版 ECHO 和记录失败时仍可按原选曲序号通过标准输出通知。
 - Windows 的[播放中替换](internal/media/rename_windows.go)在普通重命名遇到占用时尝试原子替换，只允许支持共享删除的读取器继续读取原文件。
 - 失败沿用原有的重试、冲突检查和备份回滚。
 
 **Steam 版 ECHO 关联**
 
+- 三端通过 `echo/desktop.go` 定位用户数据目录。启动成功后以临时文件替换 `MeikoTag/echo.path`，只登记当前可执行文件。Windows 取 LOCALAPPDATA，macOS 取 Application Support，Linux 取 XDG_DATA_HOME 或 ~/.local/share。自定义索引不会改变联动位置。
+- `main.go` 与 `echo_launch.go` 限长接收标准输入选曲和发起曲库。Unix 的回执管道关闭不终止编辑器。`library/echo_completion.go` 逐项校验来源、文件身份和冲突，`uiapp/echo_completion.go` 在完整载入后确认。独立打开、批量和撤销沿用 `echo/save_journal.go`，仅成功写入后在当前用户目录更新有界记录，不写 ECHO 曲库。旧客户端保留序号回执。协议窗口短测见 `tools/smoke-echo.py`。
 - `echo/catalog.go` 只读校验 SQLite 应用标识和曲目字段，排除社区版。优先发现当前曲库。
+- 首页和选曲窗口通过 `uiapp/echo.go` 在后台查找本机曲库，并重新校验上次选择的路径。首页未找到曲库时，切回窗口自动重试，不轮询。
 - 选曲时 `library.LinkEchoSelection` 每页 128 首，`echo/link.go` 核对唯一路径、文件大小及修改时间。
 - 仅更新本地 `echo_links`，保留草稿与导入批次。更换已有曲目编号须显式重新关联。
 
 **ECHO 分析与回传**
 
 - 本地标签编辑不需要 ECHO 曲库和回传权限，`uiapp/gain.go` 直接复用 `analysis` 的本机解码、取消与测量。`analysis/album.go` 合并瞬时直方图，在完整选区上重算相对门限与真峰值。结果进入差异预览和草稿，文件写入仍由原保存入口负责。
-- `uiapp/echo_analysis.go` 确认曲库与范围，`echo/analysis.go` 的 `Analyze` 每次读取 128 条。选曲时由 `library.LinkEchoSelection` 核对已有记录并补充缺失关联。
-- 关闭读取游标，核对文件、待写任务并在事务外执行 `analysis.Measure`。
-- `analysis_write.go` 的单曲短事务复核范围、缺失项、待写任务和文件身份，再一起提交 BPM、响度与缓存。
+- 曲库范围、选曲和单曲入口共用 `uiapp/echo_analysis_dialog.go`，固定目标库与范围，确认 BPM、响度或两项。以 `echo.AnalysisOptions` 传递本次勾选项及并发上限，未勾选时禁止启动。批量并发偏好只在开始时记入 `toolChoices.EchoAnalysisWorkers`，与联网补全分开。单曲固定 1 首。
+- `uiapp/echo_analysis.go` 在后台调用 `echo/analysis.go` 的 `Analyze`。曲库范围每次读取 128 条，选曲由 `library.LinkEchoSelection` 核对已有记录并补充缺失关联。只分析目标 ECHO 曲库中符合条件的本地曲目。
+- `echo/analysis_workers.go` 按 `GOMAXPROCS` 自动选择并发数，自动和手动均限制在 1–32 首。任务与结果队列各容纳一组并发任务，已补全和未匹配项不进入解码队列。单处汇总进度。停止或枚举失败时取消在途解码，收齐已提交结果后才关闭曲库。
+- 同一查询在枚举、写前复核和回读时只检查勾选项的缺失状态。关闭读取游标并核对文件和待写任务后，`echo/analysis_pairs.go` 在事务外调度分析，最多 16 个 FFmpeg 进程。分析项相同、预计测量时长相差不超过 20% 的两首可共用一次启动。每首占一个并发名额，最多等 3 ms 配对。时长仅用于调度，响度测量覆盖整首。
+- `analysis/pair.go` 用独立音轨和命名滤镜测量。原声道计量后才限流节拍采样。`pair_pcm.go` 只解析本次 FFmpeg 输出的双音轨 PCM 管道，`pair_meter.go` 按音轨校验和汇总 100 ms 测量块。配对失败时丢弃整组输出，各自回到 `analysis.Measure`。同一模式连续两次失败后，本轮停止尝试配对。取消时不重试。
+- 在等待写入前并行编码响度直方图。沿用曲库单连接，逐首在短事务内复核库身份、范围、缺失项、待写任务和文件身份，经 `analysis_write.go` 直接提交所选结果。BPM 写入 `tracks.bpm`，响度和真峰值写入 `local_track_loudness` 并同步 `local_track_loudness_cache`。完成后只刷新 ECHO 详情，保留草稿和播放位置。
 - 中止分析时保留已提交曲目。普通导入、详情和标签保存不取得源库写权限。
 
 ### 歌词与试听
@@ -337,7 +390,8 @@
 - GZIP、BZIP2 和单文档 ZIP 仅在内存中打开，输入和展开后各限 4 MiB。压缩后缀参与分轨与改名，导出仅写新的文本文件。
 - 工作台显式导出使用 `Sheet.Render` 和 `lyrics.Export`，UTF-8 副本同步更新 XML 或 SAMI 中的编码声明。
 - 批量导出经 `organize.ExportAs` 保留原始分轨或由 `organize/lyrics.go` 选择唯一原文，和单曲共用 `lyrics.ExportTrack`、`lyrics.Suffix`。
-- 导入先进入草稿，保存后按实际写入位置提示。
+- `lyric_tools.go` 在空白歌曲上直接载入单份原文，替换、对齐和编码选择仍需确认。详细编辑先保留在时间轴，Ctrl+Enter 应用到草稿，Ctrl+S 经相同歌词校验后调用 `edit.go` 的单曲保存，包含此曲原有更改。
+- `lyric_file.go` 从独立歌词返回时可以另存，只有成功保存当前版本才退出。分卷导出通过 `lyric_export.go` 的完成回调复核版本。
 
 **歌词格式**
 
@@ -350,7 +404,7 @@
 **试听与打轴**
 
 - `uiapp/playback.go` 限制并发打开并负责释放，`playback_clock.go` 为进度和歌词共用一次计时，窗口隐藏只保留行循环所需的唤醒。
-- `seekbar.go` 松手提交跳转，打轴直接读取播放器位置。原生包在 `tools/mygo-overlay.ps1` 校验上游源码后为每个 FLAC 解码器复用一块立体声缓冲。
+- `seekbar.go` 松手提交跳转，打轴直接读取播放器位置。原生包在 `tools/mygo/main.go` 校验上游源码后为每个 FLAC 解码器复用一块立体声缓冲。
 - `preview/stream.go` 为外部解码失败提供中文处理建议并保留底层错误。
 
 **试听解码**
@@ -389,6 +443,8 @@
 
 **关于与更新**
 
+- `update/github.go` 按操作系统、架构和 Debian 安装路径匹配正式包。macOS 和 Linux 检查发布元数据后交给浏览器下载，不启动自动替换流程。下列安装、镜像和回退流程适用于 Windows x64。
+
 - `uiapp/app.go` 窗口就绪后延迟检查，或从使用指南、偏好设置进入「关于」。
 - `uiapp/updates.go` 串行检查、安装和重启。
 - 仅接受发布工作流生成的正式版标签与固定资产名，按 GitHub 返回的长度和 SHA-256 校验 ZIP，只解压根目录的 MeikoTag.exe，核对构建信息和原文件状态后同目录替换，失败尝试回退。
@@ -400,8 +456,17 @@
 - 偏好设置和关于页共用 `uiapp/about.go` 的选择控件。`update/source.go` 在开始安装时按选择为固定资产 URL 加 HTTPS 镜像前缀。
 - 镜像只提供 ZIP，版本、长度和摘要始终由 `update/github.go` 向 GitHub 官方 API 查询。
 
+**macOS 和 Linux 持续集成与打包**
+
+- [build.sh](build.sh) 和 Windows 构建调用 [tools/mygo](tools/mygo/main.go)，复制目标架构实际使用的源码、汇编和嵌入文件。校验上游 SHA-256 和替换次数，用独立模块文件启用 `meiko_native` 的按需列表、壁纸和 FLAC 优化。原生测试和编译共用同一份副本，保留模块缓存。
+- macOS 使用 `lipo` 合并两种架构，添加系统菜单、图标和文件声明，临时签名后用 `codesign` 检查。Linux 打包便携目录、[用户安装脚本](tools/install-linux.sh)、图标、MIME 类型和桌面入口。有 `dpkg-deb` 时由 [build-deb.sh](tools/build-deb.sh) 使用相同二进制生成安装包。Linux 主机可选用 Zig 交叉构建测试包，Mac 临时签名由 rcodesign 完成。
+- [desktop.yml](.github/workflows/desktop.yml) 由 CI 和正式版流程共用。原生主机运行短测、打包和[窗口导入检查](tools/smoke-desktop.sh)。Linux 检查 Debian 文件和用户安装版，实际通过 GIO 加入后续选曲。Mac 通过 Finder 打开事件加入第二首歌。发布任务收集五份桌面包及 Windows ZIP。
+- `decoderpath/path.go` 检查 Unix 执行位，在 Mac 图形会话的 PATH 不完整时额外查找常用工具安装目录。`organize/han_darwin.go` 调用 Core Foundation，`han_linux.go` 通过已有的 purego 按需加载系统 ICU，转换实例限定在单次操作内。无需捆绑词典或随进程启动加载 ICU。
+
 **Windows 持续集成与打包**
 
+- `build.ps1 -Workshop` 在独立目录生成 ECHO 工坊版，链接时指定更新渠道。`uiapp/updates.go` 阻止工坊版检查和安装 GitHub 更新，沿用便携版偏好。`tools/workshop/package.ps1` 核对版本并生成清单、摘要和预览图，`plugin.mjs` 仅在用户点击工具时启动同目录的 `MeikoTag.exe`。双击程序沿用原启动和选曲注册流程。该包包含原生程序，使用开发者 Steamworks 发布路径，ECHO 通用创作上传器不接受此包。
+- 工坊后续更新在开发机使用 Node.js 22 和 `steamworks.js@0.4.0`，无需打入客户端。执行 `node tools/workshop/update.cjs <content目录>` 检查文件清单、摘要和当前 Steam 账号在 ECHO 下的同名作品。加 `--submit <作品编号>` 只更新唯一匹配且编号一致的已有作品内容，保留可见性、介绍和预览图。
 - [mygo-overlay.ps1](tools/mygo-overlay.ps1) 核对上游文件 SHA-256，每处替换必须精确命中约定次数。只改副本，保留模块缓存。
 - [ci.yml](.github/workflows/ci.yml) 校验依赖 → [build.ps1](build.ps1) 用 MyGo 原生副本运行测试、构建并打包程序、文档、`LICENSE` 和第三方许可 → 用同一份 `native.mod` 执行 `go vet` → 上传便携 ZIP。
 - [首页](README.md)、[使用手册](GUIDE.md) 和[音频后缀清单](docs/audio-formats.md) 一起打包。离线副本省略徽标和截图，未打包的源码链接指向对应标签或提交。

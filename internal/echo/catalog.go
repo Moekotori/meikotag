@@ -45,6 +45,18 @@ func fileJSON(path string, dst any) bool {
 	b, e := io.ReadAll(io.LimitReader(f, 65537))
 	return e == nil && len(b) <= 65536 && json.Unmarshal(b, dst) == nil
 }
+
+// SamePath keeps case-distinct libraries separate on Unix.
+func SamePath(a, b string) bool {
+	return media.SamePath(a, b)
+}
+
+func pathCollation() string {
+	if runtime.GOOS == "windows" {
+		return " COLLATE NOCASE"
+	}
+	return " COLLATE BINARY"
+}
 func Discover() []Source {
 	var result []Source
 	found := map[string]bool{}
@@ -52,7 +64,10 @@ func Discover() []Source {
 		if path == "" || !filepath.IsAbs(path) {
 			return
 		}
-		key := strings.ToLower(filepath.Clean(path))
+		key := filepath.Clean(path)
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(key)
+		}
 		if found[key] {
 			return
 		}
@@ -65,16 +80,9 @@ func Discover() []Source {
 	if root := os.Getenv("ECHO_GPUI_PROFILE_ROOT"); root != "" {
 		add("ECHO Steam · 指定配置", filepath.Join(root, "library.sqlite"))
 	}
-	local, _ := os.UserCacheDir()
-	if runtime.GOOS == "darwin" {
-		local, _ = os.UserConfigDir()
-	}
-	if runtime.GOOS == "linux" {
-		local = os.Getenv("XDG_DATA_HOME")
-		if local == "" {
-			home, _ := os.UserHomeDir()
-			local = filepath.Join(home, ".local", "share")
-		}
+	local := dataRoot()
+	if local == "" {
+		return result
 	}
 	root := filepath.Join(local, "ECHO GPUI")
 	var loc struct {
@@ -325,7 +333,7 @@ func (c *Catalog) constraint(scope Scope) (string, []any, error) {
 		args = append(args, scope.Key)
 	case "folder":
 		prefix := strings.TrimRight(scope.Key, `/\`) + string(filepath.Separator)
-		constraint = "substr(t.path,1,length(?))=? COLLATE NOCASE"
+		constraint = "substr(t.path,1,length(?))=?" + pathCollation()
 		args = append(args, prefix, prefix)
 	default:
 		return "", nil, errors.New("未知曲库筛选条件")

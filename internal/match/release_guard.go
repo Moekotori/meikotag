@@ -29,6 +29,33 @@ func EditionOf(t media.Tags) EditionIDs {
 		Discogs: t.First("DISCOGS_RELEASE_ID"), Ambiguous: t.HasIDConflict() || len(t["DISCOGS_RELEASE_ID"]) > 1}
 }
 
+// Prefer a known local ISRC only if the recording actually carries it.
+// Several unrelated codes are candidates, never a priority-ordered list.
+func uniqueISRC(list []string, local string) string {
+	var first, key string
+	different := false
+	want := canonical(local)
+	for _, v := range list {
+		v = strings.TrimSpace(v)
+		cur := canonical(v)
+		if cur == "" {
+			continue
+		}
+		if cur == want && want != "" {
+			return local
+		}
+		if key == "" {
+			key, first = cur, v
+		} else if key != cur {
+			different = true
+		}
+	}
+	if different {
+		return ""
+	}
+	return first
+}
+
 func differentID(a, b string) bool { return a != "" && b != "" && !strings.EqualFold(a, b) }
 
 func (a EditionIDs) Conflict(b EditionIDs, lyricsOnly bool) string {
@@ -79,7 +106,9 @@ func (s scorer) assess(v Candidate) Evidence {
 		e.explicitRelease = local.Release != "" && strings.EqualFold(local.Release, id.Release) ||
 			local.Discogs != "" && strings.EqualFold(local.Discogs, id.Discogs)
 	}
-	e.unverifiedRelease = !e.explicitRelease && (local.Release != "" || local.Discogs != "" || local.Track != "")
+	// A release group can contain many pressings. Even an exact group
+	// match cannot replace a missing release or release-track ID.
+	e.unverifiedRelease = !e.explicitRelease && (local.Group != "" || local.Release != "" || local.Discogs != "" || local.Track != "") || local.Group != "" && id.Group == ""
 	e.explicitRelease = e.explicitRelease && e.releaseIssue == ""
 	return e
 }

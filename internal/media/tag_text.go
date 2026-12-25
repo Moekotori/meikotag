@@ -17,6 +17,34 @@ func frameOrder(enc byte, b []byte) byte {
 	return enc
 }
 
+// Each value may start with its own BOM. Without a marker inherit the
+// preceding segment's byte order, including a TXXX description.
+func decodeValues(enc byte, b []byte) []string {
+	if enc != 1 && enc != 2 {
+		return strings.Split(decodeText(enc, b), "\x00")
+	}
+	for len(b) >= 2 && b[len(b)-1] == 0 && b[len(b)-2] == 0 {
+		b = b[:len(b)-2]
+	}
+	var out []string
+	for {
+		if len(b) >= 2 {
+			switch be.Uint16(b) {
+			case 0xfeff:
+				enc = 2
+			case 0xfffe:
+				enc = 1
+			}
+		}
+		v, rest := splitText(enc, b)
+		out = append(out, v)
+		if len(rest) == 0 {
+			return out
+		}
+		b = rest
+	}
+}
+
 func fastText(b []byte) bool {
 	return utf8.Valid(b) && !bytes.HasPrefix(b, []byte("+/v")) && bytes.IndexByte(b, 0x1b) < 0 && !bytes.Contains(b, []byte("~{"))
 }

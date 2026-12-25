@@ -6,8 +6,24 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/match"
+	"meikotag/internal/media"
 	"meikotag/internal/organize"
 )
+
+func (o *planOptions) setCandidates(items []match.Candidate) {
+	o.tracks = make([]organize.Track, len(items))
+	o.works = nil
+	o.workChoice = nil
+	for i, v := range items {
+		o.tracks[i] = organize.Track{Tags: v.Tags.Copy(), Millis: v.Millis}
+		if len(v.Works) > 1 {
+			if o.works == nil {
+				o.works = make(map[int][]media.Tags)
+			}
+			o.works[i] = v.Works
+		}
+	}
+}
 
 // A selection owns both the thumbnail and the exact bytes used in the plan.
 // While a selected release is loading, picture is nil. A completed request
@@ -147,10 +163,7 @@ func (p *albumPicker) pair() {
 	go func() {
 		items, err := p.a.online.AlbumTracks(ctx, *album)
 		if err == nil {
-			o.tracks = make([]organize.Track, len(items))
-			for i, v := range items {
-				o.tracks[i] = organize.Track{Tags: v.Tags, Millis: v.Millis}
-			}
+			o.setCandidates(items)
 		}
 		p.finish(err, func() {
 			p.a.organizer.Set(nil)

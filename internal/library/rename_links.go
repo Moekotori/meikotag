@@ -123,7 +123,7 @@ func readNames(ctx context.Context, dir string, visit func(os.DirEntry) error) e
 		}
 		group, e := f.ReadDir(256)
 		for _, entry := range group {
-			if !ignoredName(entry.Name()) {
+			if !ignoredName(entry.Name()) && !desktopMetadata(entry) {
 				if err = visit(entry); err != nil {
 					return err
 				}
@@ -138,10 +138,22 @@ func readNames(ctx context.Context, dir string, visit func(os.DirEntry) error) e
 	}
 }
 
+// The stem belongs to the file system, while the optional audio extension
+// in song.WAV.lrc is a format marker. Count both owners if only that differs.
+func lyricBaseKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return pathKey(name)
+	}
+	if media.Supported(name) {
+		return pathKey(stemOf(name)) + strings.ToLower(filepath.Ext(name))
+	}
+	return pathKey(name)
+}
+
 func eachAudioName(path string, fn func(string)) {
 	name := filepath.Base(path)
-	fn(strings.ToLower(name))
-	fn(strings.ToLower(stemOf(name)))
+	fn(lyricBaseKey(name))
+	fn(lyricBaseKey(stemOf(name)))
 }
 
 type pairing struct {
@@ -156,11 +168,11 @@ type pairing struct {
 // still check all possible owners before accepting the link.
 func lyricSuffix(audio, name, base string, bases []string) string {
 	file := filepath.Base(audio)
-	if strings.EqualFold(base, file) {
+	if lyricBaseKey(base) == lyricBaseKey(file) {
 		return name[len(stemOf(base)):]
 	}
 	for _, b := range bases {
-		if strings.EqualFold(b, file) {
+		if lyricBaseKey(b) == lyricBaseKey(file) {
 			return ""
 		}
 	}
@@ -172,8 +184,8 @@ func (p pairing) soleOwner(audio string, owners map[string]int) bool {
 	stem := stemOf(file)
 	found := false
 	for _, base := range p.oldBases {
-		count := owners[strings.ToLower(base)]
-		if strings.EqualFold(base, file) || strings.EqualFold(base, stem) {
+		count := owners[lyricBaseKey(base)]
+		if lyricBaseKey(base) == lyricBaseKey(file) || lyricBaseKey(base) == lyricBaseKey(stem) {
 			if count != 1 {
 				return false
 			}
@@ -206,7 +218,7 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 		}
 		bases := lyrics.SidecarBases(name)
 		for _, base := range bases {
-			k := strings.ToLower(base)
+			k := lyricBaseKey(base)
 			for _, i := range to[k] {
 				plans[i].Err = fmt.Errorf("新名称已有关联歌词 · %s", name)
 			}
@@ -226,10 +238,10 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 				}
 				pair := pairing{i, suffix, bases, lyrics.SidecarBases(dest), filepath.Join(dir, name)}
 				for _, v := range pair.oldBases {
-					owners[strings.ToLower(v)] = 0
+					owners[lyricBaseKey(v)] = 0
 				}
 				for _, v := range pair.newBases {
-					owners[strings.ToLower(v)] = 0
+					owners[lyricBaseKey(v)] = 0
 				}
 				if len(pairs) >= 50000 {
 					return errors.New("外置歌词过多，请分批重命名")
@@ -268,7 +280,7 @@ func findLyrics(ctx context.Context, dir string, plans []RenamePlan, ids []int, 
 		}
 		target := stemOf(p.To) + pair.suffix
 		for _, base := range pair.newBases {
-			k := strings.ToLower(base)
+			k := lyricBaseKey(base)
 			other := owners[k]
 			// Ignore the moving recording itself, but no other source.
 			eachAudioName(p.From, func(v string) {

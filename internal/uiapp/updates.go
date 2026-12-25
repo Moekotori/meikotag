@@ -10,6 +10,12 @@ import (
 	"meikotag/internal/update"
 )
 
+// Set at link time for the Workshop executable. Both editions share user
+// preferences, so the distribution channel must never be saved there.
+var updateChannel = "github"
+
+const workshopUpdateNotice = "此版本由 Steam 创意工坊更新。请保持订阅，更新前先退出 MeikoTag。"
+
 type updatePhase uint8
 
 const (
@@ -20,6 +26,7 @@ const (
 )
 
 type updatePanel struct {
+	workshop                        bool
 	source, mirror                  *ui.Signal[string]
 	open, auto, autoInstall         *ui.Signal[bool]
 	phase                           *ui.Signal[updatePhase]
@@ -34,12 +41,17 @@ func newUpdatePanel(pref func(string) string) *updatePanel {
 	if id != update.ProxyCom && id != update.ProxyOrg && id != update.Custom {
 		id = update.Direct
 	}
+	notice := "仅获取 GitHub 正式版，安装前会校验并备份程序。"
+	if !update.CanInstall {
+		notice = "检测到新版本后，可用浏览器下载对应平台的软件包，退出后手动替换。"
+	}
 	return &updatePanel{
-		source: ui.NewSignal(id), mirror: ui.NewSignal(pref("updateMirror")),
+		workshop: updateChannel == "workshop",
+		source:   ui.NewSignal(id), mirror: ui.NewSignal(pref("updateMirror")),
 		open: ui.NewSignal(false), auto: ui.NewSignal(pref("autoUpdate") != "false"),
-		autoInstall: ui.NewSignal(pref("autoInstall") != "false"),
+		autoInstall: ui.NewSignal(update.CanInstall && pref("autoInstall") != "false"),
 		phase:       ui.NewSignal(updateIdle), release: ui.NewSignal[*update.Release](nil),
-		message: ui.NewSignal("仅获取 GitHub 正式版，安装前会校验并备份程序。"),
+		message: ui.NewSignal(notice),
 	}
 }
 
@@ -68,6 +80,9 @@ func (a *App) autoInstallChanged() {
 }
 
 func (a *App) autoInstallChoice() {
+	if !update.CanInstall {
+		return
+	}
 	u := a.updates
 	ui.Checkbox(u.autoInstall, "自动下载并安装，下次启动生效").OnChange(a.autoInstallChanged).
 		Disabled(func() bool { return !u.auto.Get() }).
@@ -76,7 +91,7 @@ func (a *App) autoInstallChoice() {
 
 func (a *App) checkUpdate(background bool) {
 	u := a.updates
-	if u.phase.Peek() != updateIdle {
+	if u.workshop || u.phase.Peek() != updateIdle {
 		return
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
@@ -104,7 +119,7 @@ func (a *App) checkUpdate(background bool) {
 			default:
 				u.release.Set(r)
 				u.message.Set("发现新版本 v" + r.Version)
-				if background && u.auto.Peek() && u.autoInstall.Peek() {
+				if update.CanInstall && background && u.auto.Peek() && u.autoInstall.Peek() {
 					a.startUpdate(true)
 				} else if background && !a.aboutVisible() {
 					a.c.Toast("MeikoTag v" + r.Version + " 已发布，在「关于」中查看更新")
@@ -121,7 +136,7 @@ func (a *App) installUpdate() {
 func (a *App) startUpdate(background bool) {
 	u := a.updates
 	r := u.release.Peek()
-	if r == nil || u.phase.Peek() != updateIdle || background && (!u.auto.Peek() || !u.autoInstall.Peek()) {
+	if !update.CanInstall || u.workshop || r == nil || u.phase.Peek() != updateIdle || background && (!u.auto.Peek() || !u.autoInstall.Peek()) {
 		return
 	}
 	source := update.Source{ID: u.source.Peek(), Prefix: u.mirror.Peek()}

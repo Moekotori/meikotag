@@ -63,3 +63,13 @@ func (a *App) openingView() {
 		})
 	})
 }
+
+// OpeningIndex is only mounted while the background open is still pending.
+func OpeningIndex() {
+	c := ui.Current()
+	slow := ui.NewSignal(false)
+	ui.OnCleanup(c.After(180*time.Millisecond, func() { slow.Set(true) }))
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(12)).Children(func() {
+		ui.Show(slow.Get, func() { ui.Spinner(); ui.Text("正在打开曲库…").Style(subhead) })
+	})
+}

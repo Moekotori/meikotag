@@ -12,6 +12,10 @@ const mbOwner = "http://musicbrainz.org" + "\x00"
 func id3CustomKey(desc string) string {
 	upper := strings.ToUpper(desc)
 	switch upper {
+	case "MUSICBRAINZ ALBUM TYPE":
+		return "RELEASETYPE"
+	case "MUSICBRAINZ ALBUM STATUS":
+		return "RELEASESTATUS"
 	case "MUSICBRAINZ ALBUM RELEASE COUNTRY":
 		return "RELEASECOUNTRY"
 	case "ACOUSTID ID":
@@ -41,6 +45,10 @@ func id3CustomKey(desc string) string {
 }
 func id3CustomName(key string) string {
 	switch key {
+	case "RELEASETYPE":
+		return "MusicBrainz Album Type"
+	case "RELEASESTATUS":
+		return "MusicBrainz Album Status"
 	case "RELEASECOUNTRY":
 		return "MusicBrainz Album Release Country"
 	case "ACOUSTID_ID":
@@ -76,7 +84,7 @@ func singleIdentifier(k string) bool {
 // Leave the raw frames alone on unrelated edits. Equivalent legacy and
 // standard frames count as one value, conflicting values stay visible.
 func (t Tags) addID3Values(k string, values ...string) {
-	if k == "RELEASECOUNTRY" || k == "COMPILATION" || k == "TRACKTOTAL" || k == "DISCTOTAL" {
+	if k == "ORIGINALDATE" || k == "RELEASESTATUS" || k == "RELEASETYPE" || k == "RELEASECOUNTRY" || k == "COMPILATION" || k == "TRACKTOTAL" || k == "DISCTOTAL" {
 		for _, v := range values {
 			t.addDistinct(k, v)
 		}

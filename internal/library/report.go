@@ -27,6 +27,7 @@ type BatchStats struct {
 	Total, Done, Written, Skipped, Failed int
 	// ToReview is a subset of Skipped, derived from the persisted notes.
 	ToReview int
+	ToRepair int // subset of written items awaiting an index-only retry
 }
 
 const (
@@ -95,9 +96,10 @@ func (s *Store) SaveOutcomes(ctx context.Context, stats BatchStats, items []Outc
 }
 func (s *Store) LastBatch(ctx context.Context) (b BatchStats, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT j.started,total,done,written,skipped,failed,coalesce(o.options,''),
-		CASE WHEN skipped>0 THEN (SELECT COUNT(*) FROM job_items WHERE state=? AND note GLOB ?) ELSE 0 END
-		FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1`,
-		Skipped, MatchReviewPrefix+"*").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options, &b.ToReview)
+		CASE WHEN skipped>0 THEN (SELECT COUNT(*) FROM job_items WHERE state=? AND note GLOB ?) ELSE 0 END,
+  (SELECT count(*) FROM index_repairs i WHERE EXISTS(SELECT 1 FROM job_items w WHERE w.track_id=i.track_id AND w.state=? AND w.note GLOB ?))
+  FROM last_job j LEFT JOIN job_options o ON o.started=j.started WHERE j.single=1`,
+		Skipped, MatchReviewPrefix+"*", Written, IndexRepairPrefix+"*").Scan(&b.Started, &b.Total, &b.Done, &b.Written, &b.Skipped, &b.Failed, &b.Options, &b.ToReview, &b.ToRepair)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}

@@ -10,9 +10,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"meikotag/internal/library"
 	"meikotag/internal/media"
 )
+
+func openSuccessfulReport(t *testing.T, a *App, tt *ui.Tester) {
+	t.Helper()
+	eventually(t, tt, func() bool { return !a.writing.Peek() })
+	tt.Advance(300 * time.Millisecond)
+	if a.report.Peek() != nil || !tt.HasText("查看报告") {
+		t.Fatal("expected a non-blocking completion with report action", a.report.Peek(), tt.Texts())
+	}
+	clickControl(t, tt, "查看报告")
+	eventually(t, tt, func() bool { return a.report.Peek() != nil })
+}
 
 // Exercise the real job, its per-track undo receipts and ordered persisted
 // report. The optional larger fixture keeps normal UI tests small.
@@ -57,9 +69,10 @@ func TestBatchWriteAndReceipts(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	start := time.Now()
 	a.runJob(work)
-	eventually(t, tt, func() bool { return !a.writing.Peek() && a.report.Peek() != nil })
+	eventually(t, tt, func() bool { return !a.writing.Peek() })
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
+	openSuccessfulReport(t, a, tt)
 	report := a.report.Peek()
 	if report.Written != n || report.Total != n || report.Done != n || report.Issue != "" || report.Failed != 0 {
 		t.Fatalf("save: %+v", report)

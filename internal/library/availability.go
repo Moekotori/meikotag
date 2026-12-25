@@ -8,7 +8,6 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"meikotag/internal/media"
 )
@@ -69,9 +68,8 @@ func (s *Store) reconcile(ctx context.Context, paths []string, seen seenFiles) (
 		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		prefix := strings.TrimRight(abs, string(os.PathSeparator)) + string(os.PathSeparator)
-		pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(prefix) + "%"
-		rows, err := s.db.QueryContext(ctx, "SELECT id FROM tracks WHERE path LIKE ? ESCAPE '!'", pattern)
+		where, args := descendantPaths(abs)
+		rows, err := s.db.QueryContext(ctx, "SELECT id FROM tracks WHERE "+where, args...)
 		if err != nil {
 			return changed, err
 		}
@@ -179,7 +177,17 @@ func (s *Store) followMove(ctx context.Context, t *media.Summary) (bool, error) 
 		return false, err
 	}
 	rows.Close()
-	if _, e = os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+	if previous, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		// Case-insensitive or normalization-insensitive volumes can return
+		// two spellings for a single file. Keep the indexed spelling and
+		// its draft, only after verifying both live identities. FileKey is
+		// absent for multiply-linked files, which must remain independent.
+		if err == nil && previous.Mode().IsRegular() {
+			if now, e := os.Lstat(t.Path); e == nil && now.Mode().IsRegular() && os.SameFile(previous, now) {
+				t.Path = path
+				t.ID = id
+			}
+		}
 		return false, nil
 	}
 	// A moved image without its companion must not silently hide an
@@ -238,6 +246,10 @@ func (s *Store) Relink(ctx context.Context, id int64, old string, t media.Summar
 	}
 	if e = tx.QueryRowContext(ctx, `UPDATE tracks SET path=?,size=?,modified=?,title=?,artist=?,album=?,format=?,ms=?,lyrics=?,cover=?,rate=?,bits=?,kbps=?,file_key=? WHERE id=? AND path=?`+guard+" RETURNING echo_title", args...).Scan(&t.LibraryTitle); e != nil {
 		return fmt.Errorf("无法重新关联文件 · %w", e)
+	}
+	t.ID = id
+	if e = recordCompanion(tx, t); e != nil {
+		return e
 	}
 	if s.fts {
 		if _, e = tx.ExecContext(ctx, "INSERT OR REPLACE INTO names(rowid,words) VALUES(?,?)", id, document(t)); e != nil {

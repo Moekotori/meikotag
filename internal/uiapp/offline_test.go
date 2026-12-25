@@ -30,7 +30,7 @@ func TestOfflineBatch(t *testing.T) {
 	if err := tt.Click("确认写入"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, tt, func() bool { return a.report.Peek() != nil && !a.writing.Peek() })
+	openSuccessfulReport(t, a, tt)
 	if r := a.report.Peek(); r.Written != 1 || r.Failed != 0 {
 		t.Fatal(r)
 	}

@@ -25,6 +25,10 @@ import (
 )
 
 type Store struct {
+	archiveLock  string
+	edits        map[int64]int64 // editor's observed draft versions, guarded by write
+	selectionMu  sync.RWMutex
+	selection    map[int64]echo.Ref
 	rhythmMu     sync.Mutex
 	legacyRhythm bool
 	db           *sql.DB
@@ -77,6 +81,10 @@ CREATE TABLE IF NOT EXISTS unavailable(track_id INTEGER PRIMARY KEY REFERENCES t
 CREATE TABLE IF NOT EXISTS history(path TEXT PRIMARY KEY, backup TEXT, before_size INTEGER, before_mod INTEGER, after_size INTEGER, after_mod INTEGER);
 CREATE TABLE IF NOT EXISTS history_versions(path TEXT PRIMARY KEY REFERENCES history(path) ON DELETE CASCADE,old TEXT NOT NULL, new TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS prefs(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS local_prints(
+ track_id INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+ path TEXT NOT NULL, file_key BLOB, size INTEGER NOT NULL, modified INTEGER NOT NULL,
+ version INTEGER NOT NULL, words BLOB NOT NULL CHECK(length(words) BETWEEN 144 AND 4096));
 CREATE TABLE IF NOT EXISTS echo_links(track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
  source TEXT NOT NULL,echo_id TEXT NOT NULL,raw_path TEXT NOT NULL,batch TEXT NOT NULL,PRIMARY KEY(track_id,source)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS echo_batch ON echo_links(batch,track_id);
@@ -152,6 +160,7 @@ func Open(path string) (*Store, error) {
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return nil, statErr
 	}
+	archiveLock := abs + ".archive.lock"
 	abs = filepath.ToSlash(abs)
 	if runtime.GOOS == "windows" && !strings.HasPrefix(abs, "/") {
 		abs = "/" + abs
@@ -170,9 +179,9 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(5)
 	db.SetMaxIdleConns(3)
-	store := &Store{db: db}
+	store := &Store{db: db, archiveLock: archiveLock}
 	fail := func(e error) (*Store, error) { db.Close(); return nil, e }
-	if _, err = db.Exec("BEGIN;" + schema + rhythmSchema + reportSchema + queueSchema + draftSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
+	if _, err = db.Exec("BEGIN;" + indexSchema() + rhythmSchema + reportSchema + queueSchema + draftSchema + editVersionSchema + repairSchema + archiveSchema + "PRAGMA application_id=0x4d544147;COMMIT;"); err != nil {
 		return fail(err)
 	}
 	store.legacyRhythm = store.Preference("rhythmVisibility") != "1"
@@ -207,6 +216,11 @@ func Open(path string) (*Store, error) {
 	if _, err = db.Exec("CREATE INDEX IF NOT EXISTS track_file_key ON tracks(file_key) WHERE file_key IS NOT NULL"); err != nil {
 		return fail(err)
 	}
+	if runtime.GOOS != "windows" && fi != nil && fi.Size() > 0 {
+		if err = migratePathIndex(db, u.String()); err != nil {
+			return fail(err)
+		}
+	}
 	if err = db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='names'").Scan(&n); err != nil {
 		return fail(err)
 	}
@@ -222,7 +236,7 @@ func Open(path string) (*Store, error) {
 		store.fts = true
 	} else {
 		if n != 0 {
-			return fail(errors.New("当前构建缺少 SQLite FTS5，请运行 build.ps1 重新构建"))
+			return fail(errors.New("当前构建缺少 SQLite FTS5，请启用 sqlite_fts5 重新构建"))
 		}
 	}
 	return store, nil
@@ -330,16 +344,39 @@ func (s *Store) UpdateProbe(ctx context.Context, old, t media.Summary) error {
 			return err
 		}
 	}
+	t.ID = old.ID
+	if err = recordCompanion(tx, t); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
-func (s *Store) RecordSave(t media.Summary, receipt media.Receipt) error {
-	return s.put([]media.Summary{t}, &receipt, nil, "")
+func recordCompanion(tx *sql.Tx, t media.Summary) error {
+	if t.CompanionKey != "" {
+		_, err := tx.Exec("INSERT OR REPLACE INTO track_companions VALUES(?,?)", t.ID, t.CompanionKey)
+		return err
+	}
+	if media.MayHaveCompanion(t.Path) {
+		_, err := tx.Exec("DELETE FROM track_companions WHERE track_id=?", t.ID)
+		return err
+	}
+	return nil
 }
-func (s *Store) put(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string, completed ...Completion) error {
+
+type indexSave struct {
+	media.Receipt
+	edit    int64
+	ticket  []byte
+	partial *WorkItem
+}
+
+func (s *Store) RecordSave(t media.Summary, receipt media.Receipt) error {
+	return s.put([]media.Summary{t}, &indexSave{Receipt: receipt}, nil, "")
+}
+func (s *Store) put(tracks []media.Summary, receipt *indexSave, refs []echo.Ref, batch string, completed ...Completion) error {
 	return s.putTracks(tracks, receipt, refs, batch, false, completed...)
 }
 
-func (s *Store) putTracks(tracks []media.Summary, receipt *media.Receipt, refs []echo.Ref, batch string, hide bool, completed ...Completion) error {
+func (s *Store) putTracks(tracks []media.Summary, receipt *indexSave, refs []echo.Ref, batch string, hide bool, completed ...Completion) error {
 	if len(tracks) == 0 {
 		return nil
 	}
@@ -398,6 +435,11 @@ func (s *Store) putTracks(tracks []media.Summary, receipt *media.Receipt, refs [
 		if err != nil {
 			return err
 		}
+		if changed && refs == nil {
+			if err = recordCompanion(tx, *t); err != nil {
+				return err
+			}
+		}
 		if refs != nil {
 			r := refs[i]
 			if _, err = link.Exec(t.ID, r.Source, r.ID, r.RawPath, batch); err != nil {
@@ -416,8 +458,23 @@ func (s *Store) putTracks(tracks []media.Summary, receipt *media.Receipt, refs [
 		}
 	}
 	if receipt != nil {
-		if _, err = tx.Exec("DELETE FROM drafts WHERE track_id=?", tracks[0].ID); err != nil {
+		if receipt.ticket != nil {
+			if err = finishRepair(tx, tracks[0].ID, receipt.ticket); err != nil {
+				return err
+			}
+		} else if _, err = tx.Exec("DELETE FROM index_repairs WHERE track_id=?", tracks[0].ID); err != nil {
 			return err
+		}
+		if receipt.edit != 0 {
+			// A newer draft may have been committed after the final file guard.
+			if _, err = tx.Exec("DELETE FROM drafts WHERE track_id=? AND coalesce((SELECT version FROM edit_versions WHERE id=track_id),1)=?", tracks[0].ID, receipt.edit); err != nil {
+				return err
+			}
+		}
+		if receipt.partial != nil {
+			if err = advancePartial(tx, *receipt.partial, tracks[0]); err != nil {
+				return err
+			}
 		}
 		if receipt.Backup == "" {
 			_, err = tx.Exec("DELETE FROM history WHERE path=?", tracks[0].Path)
@@ -436,7 +493,10 @@ func (s *Store) putTracks(tracks []media.Summary, receipt *media.Receipt, refs [
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err == nil && receipt != nil && receipt.edit != 0 && s.edits[tracks[0].ID] == receipt.edit {
+		delete(s.edits, tracks[0].ID)
+	}
+	return err
 }
 func (s *Store) Receipt(path string) (out media.Receipt, ok bool) {
 	out, err := s.readReceipt(context.Background(), path)
@@ -461,7 +521,22 @@ func (s *Store) RemoveSet(ctx context.Context, ids iter.Seq[int64]) error {
 		return e
 	}
 	defer tx.Rollback()
+	var unbind []int64
 	for chunk := range blocks(ids, 512) {
+		// Removing an index row would cascade into the shared draft table.
+		// A draft created in another window must survive this operation.
+		if err := s.checkEdits(tx, chunk); err != nil {
+			return err
+		}
+		s.selectionMu.RLock()
+		if len(s.selection) != 0 || len(s.edits) != 0 {
+			for _, id := range chunk {
+				if _, ok := s.selection[id]; ok || s.edits[id] != 0 {
+					unbind = append(unbind, id)
+				}
+			}
+		}
+		s.selectionMu.RUnlock()
 		if e = ctx.Err(); e != nil {
 			return e
 		}
@@ -475,7 +550,18 @@ func (s *Store) RemoveSet(ctx context.Context, ids iter.Seq[int64]) error {
 			return e
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if len(unbind) > 0 {
+		s.selectionMu.Lock()
+		for _, id := range unbind {
+			delete(s.selection, id)
+			delete(s.edits, id)
+		}
+		s.selectionMu.Unlock()
+	}
+	return nil
 }
 
 func (s *Store) Statistics(ctx context.Context) (c Counts, snapshots bool, err error) {
@@ -729,8 +815,10 @@ func scanRow(row interface{ Scan(...any) error }) (t media.Summary, err error) {
 	err = row.Scan(summaryFields(&t)...)
 	return
 }
-func (s *Store) Track(id int64) (media.Summary, error) {
-	return scanRow(s.db.QueryRow("SELECT "+cols+" FROM tracks WHERE id=?", id))
+func (s *Store) Track(id int64) (t media.Summary, err error) {
+	const q = "SELECT " + cols + ",coalesce(file_key,''),coalesce(k.identity,'') FROM tracks LEFT JOIN track_companions k ON k.track_id=tracks.id WHERE id=?"
+	err = s.db.QueryRow(q, id).Scan(append(summaryFields(&t), &t.FileKey, &t.CompanionKey)...)
+	return
 }
 func (s *Store) Page(ctx context.Context, ids []int64) (map[int64]media.Summary, error) {
 	return s.summaryPage(ctx, ids, nil)
@@ -757,7 +845,8 @@ func (s *Store) summaryPage(ctx context.Context, ids []int64, peers map[int64]st
 		columns += `,CASE WHEN title='' AND echo_title='' THEN '' ELSE coalesce((
 		 SELECT d.path FROM tracks AS d INDEXED BY by_display_title
 		 WHERE coalesce(nullif(d.title,''),d.echo_title) COLLATE NOCASE=coalesce(nullif(tracks.title,''),tracks.echo_title)
-		 AND d.id<>tracks.id AND d.id NOT IN rhythm_hidden LIMIT 1),'') END`
+		 AND d.id<>tracks.id AND d.id NOT IN rhythm_hidden LIMIT 1),'') END,
+		 coalesce((SELECT identity FROM track_companions WHERE track_id=tracks.id),'')`
 	}
 	rows, e := s.pageRows(ctx, columns, ids)
 	if e != nil {
@@ -768,7 +857,7 @@ func (s *Store) summaryPage(ctx context.Context, ids []int64, peers map[int64]st
 	fields := summaryFields(&r)
 	var peer string
 	if peers != nil {
-		fields = append(fields, &peer)
+		fields = append(fields, &peer, &r.CompanionKey)
 	}
 	for rows.Next() {
 		if e := rows.Scan(fields...); e != nil {

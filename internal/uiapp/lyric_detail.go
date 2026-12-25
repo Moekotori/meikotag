@@ -328,7 +328,7 @@ func (d *lyricDesk) words(i int) {
 			ui.Box().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(0, 18)).Children(func() {
 				icon("audio-lines", 26).Style(s.TextColor(muted))
 				ui.Text("从这一行开始打轴").Style(subhead)
-				ui.Text("按字或按词划分，播放时按 Ctrl+T 标记每个字的开始。").Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.6), s.TextAlign(s.Center))
+				ui.Text(keyText("按字或按词划分，播放时按 Ctrl+T 标记每个字的开始。")).Style(s.FontSize(13), s.TextColor(muted), s.LineHeight(1.6), s.TextAlign(s.Center))
 			})
 			return
 		}

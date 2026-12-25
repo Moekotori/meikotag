@@ -124,7 +124,7 @@ func (p *albumPicker) results() {
 				items := p.records.Get()
 				if len(items) == 0 {
 					ui.Column().Style(s.Padding(18), s.Gap(9)).Children(func() {
-						ui.Text("选择专辑后可用 Alt+↑ / ↓ 切换版本").Style(caption)
+						ui.Text(keyText("选择专辑后可用 Alt+↑ / ↓ 切换版本")).Style(caption)
 						ui.Text("手里有条码或厂牌目录号时，可在搜索框左侧切换检索方式。").Style(caption, s.SingleLine(false))
 					})
 					return
@@ -142,7 +142,7 @@ func (p *albumPicker) results() {
 						ui.Text(detail).Style(caption, s.FontSize(12)).Tooltip(detail + "  " + x.ID)
 					})
 				}).RowHeight(79)
-				list.Style(grow).Label("专辑候选").Tooltip("Alt+↑ / ↓ 切换专辑")
+				list.Style(grow).Label("专辑候选").Tooltip(keyText("Alt+↑ / ↓ 切换专辑"))
 				candidateKeys(len(items), p.selected.Peek, func(i int) {
 					p.choose(i)
 					list.ScrollTo(i, 0)

@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -29,7 +28,7 @@ func (r Release) Install(ctx context.Context, source Source, progress func(int))
 	if err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" || !strings.EqualFold(filepath.Base(path), executable) {
+	if !CanInstall || !strings.EqualFold(filepath.Base(path), executable) {
 		return errors.New("请使用 Windows x64 便携版 MeikoTag.exe")
 	}
 	// Windows path-based Stat may defer looking up the file ID until

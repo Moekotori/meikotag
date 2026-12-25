@@ -46,6 +46,11 @@ func (a *App) aboutContent(dialog bool) {
 	})
 	ui.Box().Style(rule)
 	ui.Column().Style(s.Gap(10)).Children(func() {
+		if u.workshop {
+			ui.Text("版本更新").Style(subhead)
+			ui.Text(workshopUpdateNotice).Style(label, s.FontSize(13), s.TextColor(muted))
+			return
+		}
 		ui.Row().Style(s.Gap(9)).Children(func() {
 			ui.Text("版本更新").Style(subhead)
 			ui.Spacer()
@@ -70,7 +75,11 @@ func (a *App) aboutContent(dialog bool) {
 				case installed:
 					action("refresh-cw", "立即重启", primary, a.restartUpdated)
 				default:
-					if u.release.Get() != nil {
+					if r := u.release.Get(); r != nil {
+						if !update.CanInstall {
+							action("download", "浏览器下载", primary, func() { open(r.PackageURL()) })
+							return
+						}
 						action("download", "下载并安装", primary, a.installUpdate).Disabled(func() bool {
 							return u.source.Get() == update.Custom && !validMirror(u.mirror.Get())
 						})
@@ -100,6 +109,9 @@ func validMirror(prefix string) bool {
 }
 
 func (a *App) downloadSource() {
+	if !update.CanInstall {
+		return
+	}
 	u := a.updates
 	busy := func() bool { return u.phase.Get() == installing }
 	ui.Column().Style(s.Gap(6), s.NoShrink(true)).Children(func() {

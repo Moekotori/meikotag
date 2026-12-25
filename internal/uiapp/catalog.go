@@ -135,7 +135,15 @@ func (a *App) removeConfirmed(set trackSet) {
 	a.jobCancel = cancel
 	go func() {
 		defer cancel()
-		e := a.db.RemoveSet(ctx, set.ids)
+		removed := selection{blocks: make(map[int64]*selectionBlock)}
+		e := a.db.RemoveSet(ctx, func(yield func(int64) bool) {
+			for id := range set.ids {
+				if !yield(id) {
+					return
+				}
+				removed.recordID(id)
+			}
+		})
 		a.c.Post(func() {
 			a.writing.Set(false)
 			a.status.Set("")
@@ -143,6 +151,7 @@ func (a *App) removeConfirmed(set trackSet) {
 			if e != nil {
 				a.notice(e)
 			} else {
+				a.pruneSaved(&removed)
 				a.refresh(0, false)
 				a.c.Toast("已从曲库移除，文件仍在原处")
 			}
@@ -161,6 +170,7 @@ func (a *App) choosing() bool { return a.multi.Get() || a.numChecked() > 0 }
 func (a *App) sorting(m *ui.Menu) {
 	m.Item("自定义列…").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
 	m.Item("碟号与音轨号").Radio(a.sort.Peek() == "field/TRACKNUMBER").OnClick(func() { a.sortBy("field/TRACKNUMBER") })
+	m.Item("文件名（自然顺序）").Radio(a.sort.Peek() == "field/@FILE").OnClick(func() { a.sortBy("field/@FILE") })
 	m.Separator()
 	for _, item := range [][2]string{{"", "添加顺序"}, {"title", "曲名"}, {"artist", "艺术家"}, {"album", "专辑"}, {"format", "格式"}, {"duration", "时长"}} {
 		m.Item(item[1]).Radio(a.sort.Peek() == item[0]).OnClick(func() { a.sort.Set(item[0]) })
@@ -200,7 +210,7 @@ func (a *App) catalogSearch() {
 		ui.Show(func() bool { return a.search.Get() != "" }, func() {
 			tool("x", "清空搜索", func() { a.search.Set(""); a.searchField.Focus() }).KeepFocus().Style(s.Width(22), s.Height(26))
 		}, func() {
-			ui.Show(func() bool { return a.c.Size().Get().Width >= 1430 }, func() { ui.Text("Ctrl+F").Style(caption, s.FontSize(11.5), s.NoShrink(true)) })
+			ui.Show(func() bool { return a.c.Size().Get().Width >= 1430 }, func() { ui.Text(keyText("Ctrl+F")).Style(caption, s.FontSize(11.5), s.NoShrink(true)) })
 		})
 	})
 }
@@ -230,7 +240,7 @@ func (a *App) catalogTools() {
 		ui.Spacer()
 		a.catalogSearch()
 		ui.Show(func() bool { return a.advanced() || a.work.scope.Get() != nil }, func() {
-			tool("list-filter", modeLabel(filtersMode), func() { a.openSheet(filtersMode) }).Tooltip("组合筛选  ·  Ctrl+Shift+F").Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
+			tool("list-filter", modeLabel(filtersMode), func() { a.openSheet(filtersMode) }).Tooltip(keyText("组合筛选  ·  Ctrl+Shift+F")).Style(s.When(func() bool { return a.work.scope.Get() != nil }, s.Background(tint), s.TextColor(blue)))
 		})
 		tool("list-checks", "多选曲目", func() {
 			if ui.Untrack(a.choosing) {
@@ -239,7 +249,7 @@ func (a *App) catalogTools() {
 				a.multi.Set(true)
 			}
 		}).
-			Style(s.When(a.choosing, s.TextColor(blue), s.Background(tint))).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() }).Tooltip("多选曲目  ·  Ctrl 或 Shift + 点击")
+			Style(s.When(a.choosing, s.TextColor(blue), s.Background(tint))).Disabled(func() bool { return a.ids.Get().Len() == 0 || a.querying.Get() }).Tooltip(keyText("多选曲目  ·  Ctrl 或 Shift + 点击"))
 		tool("arrow-up-down", "排序", nil).Menu(a.sorting).Style(s.When(func() bool { return a.sort.Get() != "" || a.desc.Get() }, s.TextColor(blue)))
 		tool("ellipsis", "曲库操作", nil).Menu(func(m *ui.Menu) {
 			m.Item(modeLabel(columnsMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
@@ -260,6 +270,9 @@ func (a *App) catalogTools() {
 				m.Item("恢复歌词工作台").OnClick(a.restoreWorkbench)
 			}
 			m.Item("上次批量处理结果").Disabled(a.writing.Peek()).OnClick(a.reopenReport)
+			if a.repairCount > 0 {
+				m.Item("修复待更新索引").Disabled(a.writing.Peek()).OnClick(a.repairIndexes)
+			}
 			m.Item("重新读取当前文件").Shortcut(0, ui.KeyF5).OnClick(a.reload)
 			m.Item("核对当前列表的文件标签…").Subtitle("按文件更新歌词、封面和标签统计").OnClick(func() { a.checkIndex(a.currentSet()) })
 			m.Item("重新扫描当前目录").OnClick(func() {
@@ -276,6 +289,10 @@ func (a *App) catalogTools() {
 
 func (a *App) selectionTools() {
 	none := func() bool { return a.numChecked() == 0 || a.querying.Get() }
+	pending := ui.NewMemo(a.checkedDraftCount).Get
+	showSave := func() bool { return a.numChecked() > 0 && a.navCount("save") > 0 }
+	tight := func() bool { return showSave() && a.c.Size().Get().Width < 1100 }
+	compact := func() bool { return a.c.Size().Get().Width < 1320 || showSave() && a.c.Size().Get().Width < 1540 }
 	ui.Row().Style(s.Height(36), s.NoShrink(true), s.Margin(0, 0, 4, 0), s.Padding(0, 4, 0, 11), a.wallFill(wallPanel, soft), s.Radius(5), s.Gap(4), appear).Children(func() {
 		ui.Button("").Style(ghost, s.Gap(8), s.Height(32), s.Padding(0, 3)).Label("全选").OnClick(a.toggleAll).Children(func() {
 			ui.DynamicOn(func() int {
@@ -296,17 +313,36 @@ func (a *App) selectionTools() {
 			}).Style(label, figures, s.FontSize(13), s.TextColor(blue), s.FontWeight(s.Medium))
 		})
 		ui.Spacer()
-		ui.Show(func() bool { return !a.advanced() || a.c.Size().Get().Width < 1320 }, func() {
-			ui.Show(a.advanced, func() {
-				action("", "编辑", ghost, a.batchEdit).Label("批量编辑").Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
-				action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(modeLabel(actionsMode)).Style(smallStyle).Disabled(none)
-				action("", "补全", ghost, func() { a.batchMatch(match.All) }).Label("批量补全").Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
-				tool("image", modeLabel(artworkMode), func() { a.openSheet(artworkMode) }).Disabled(none)
+		ui.Show(showSave, func() {
+			ui.Show(func() bool { return pending() > 0 }, func() {
+				ui.Button(func() string { return "保存所选 " + count(pending()) + " 首…" }).OnClick(a.saveSelected).
+					Style(primary, smallStyle, s.NoShrink(true)).Disabled(func() bool { return none() || a.scanning.Get() || a.writing.Get() }).
+					Tooltip("只保存勾选歌曲中有更改的草稿")
 			}, func() {
-				action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
-				action("cloud-download", "批量补全", gentle, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
+				ui.Text("所选无更改").Style(caption, s.NoShrink(true), s.Padding(0, 6))
+			})
+		})
+		ui.Show(func() bool { return !a.advanced() || compact() }, func() {
+			ui.Show(a.advanced, func() {
+				action("", "编辑", ghost, a.batchEdit).Label("批量编辑").Tooltip(keyText("批量编辑  ·  Ctrl+B")).Style(smallStyle).Disabled(none)
+				action("", "规则", gentle, func() { a.openSheet(actionsMode) }).Label(modeLabel(actionsMode)).Style(smallStyle).Disabled(none)
+				action("", "补全", ghost, func() { a.batchMatch(match.All) }).Label("批量补全").Tooltip(keyText("批量补全  ·  Ctrl+Shift+B")).Style(smallStyle).Disabled(none)
+				tool("image", modeLabel(artworkMode), func() { a.openSheet(artworkMode) }).Disabled(none).
+					Hidden(tight)
+			}, func() {
+				ui.DynamicOn(tight, func(narrow bool) {
+					edit, fill, style := "pen-line", "cloud-download", gentle
+					if narrow {
+						edit, fill, style = "", "", ghost
+					}
+					action(edit, "批量编辑", ghost, a.batchEdit).Tooltip(keyText("批量编辑  ·  Ctrl+B")).Style(smallStyle).Disabled(none)
+					action(fill, "批量补全", style, func() { a.batchMatch(match.All) }).Tooltip(keyText("批量补全  ·  Ctrl+Shift+B")).Style(smallStyle).Disabled(none)
+				})
 			})
 			tool("ellipsis", "更多批量操作", nil).Menu(func(m *ui.Menu) {
+				if a.mode.Peek() == advancedMode && ui.Untrack(tight) {
+					m.Item(modeLabel(artworkMode)).OnClick(func() { a.openSheet(artworkMode) })
+				}
 				m.Submenu("整理与导出", a.organizeMenu)
 				m.Item("核对所选文件的标签").OnClick(func() { a.checkIndex(a.selectedSet()) })
 				if !a.hideEcho.Peek() {
@@ -317,9 +353,9 @@ func (a *App) selectionTools() {
 				m.Item("从曲库移除").Danger().OnClick(func() { a.removeSet(a.selectedSet()) })
 			}).Disabled(none)
 		}, func() {
-			action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip("批量编辑  ·  Ctrl+B").Style(smallStyle).Disabled(none)
-			action("sliders-horizontal", modeLabel(actionsMode), gentle, func() { a.openSheet(actionsMode) }).Style(smallStyle).Tooltip("自定义多步操作  ·  Ctrl+H").Disabled(none)
-			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Tooltip("批量补全  ·  Ctrl+Shift+B").Style(smallStyle).Disabled(none)
+			action("pen-line", "批量编辑", ghost, a.batchEdit).Tooltip(keyText("批量编辑  ·  Ctrl+B")).Style(smallStyle).Disabled(none)
+			action("sliders-horizontal", modeLabel(actionsMode), gentle, func() { a.openSheet(actionsMode) }).Style(smallStyle).Tooltip(keyText("自定义多步操作  ·  Ctrl+H")).Disabled(none)
+			action("cloud-download", "批量补全", ghost, func() { a.batchMatch(match.All) }).Tooltip(keyText("批量补全  ·  Ctrl+Shift+B")).Style(smallStyle).Disabled(none)
 			tool("image", modeLabel(artworkMode), func() { a.openSheet(artworkMode) }).Disabled(none)
 			tool("album", "整理与导出", nil).Menu(a.organizeMenu).Disabled(none)
 			tool("refresh-cw", "核对所选文件的标签", func() { a.checkIndex(a.selectedSet()) }).Disabled(none)
@@ -337,16 +373,26 @@ func (a *App) selectionTools() {
 func (a *App) emptyResults() {
 	ui.Box().Style(grow, s.Gap(12), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
 		ui.Show(a.querying, func() { ui.Text("正在查找…").Style(caption) }, func() {
-			if a.work.scope.Peek() != nil {
-				ui.Text("当前筛选范围内没有匹配的曲目").Style(subhead)
-				action("x", "清除组合筛选", gentle, a.clearScope)
-				return
-			}
 			ui.Show(func() bool { return strings.TrimSpace(a.search.Get()) != "" }, func() {
 				icon("search", 28).Style(s.TextColor(muted))
-				ui.Text(func() string { return "在「" + a.filterTitle() + "」中没有匹配的曲目" }).Style(subhead)
-				action("x", "清除关键词", gentle, func() { a.search.Set(""); a.searchField.Focus() })
+				ui.Text(func() string {
+					if a.work.scope.Get() != nil {
+						return "当前筛选范围内没有匹配的曲目"
+					}
+					return "在「" + a.filterTitle() + "」中没有匹配的曲目"
+				}).Style(subhead)
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Show(func() bool { return a.work.scope.Get() != nil || a.filter.Get() != "all" }, func() {
+						action("search", "在全部曲目中搜索", gentle, func() { a.selectFilter("all") }).KeepFocus()
+					})
+					action("x", "清除关键词", button, func() { a.search.Set(""); a.searchField.Focus() })
+				})
 			}, func() {
+				if a.work.scope.Peek() != nil {
+					ui.Text("当前筛选范围内没有匹配的曲目").Style(subhead)
+					action("x", "清除组合筛选", gentle, a.clearScope)
+					return
+				}
 				icon("check-check", 28).Style(s.TextColor(green))
 				ui.Text(func() string {
 					switch a.filter.Get() {
@@ -380,8 +426,11 @@ func (a *App) catalog() {
 				RowHeight(trackHeight).Overscan(3).Select(a.active).
 				SelectionColor(s.Transparent).RowStyle(s.Of(s.Radius(5), s.Hover(s.Background(ink.Alpha(.06))), wash)).
 				OnActivate(a.audition)
-			a.list.Style(grow).Label("曲目列表").OnKey(a.listKeys()).HighlightText(&ui.TextHighlight{Terms: func() []string { return strings.Fields(a.search.Get()) }, Color: matchMark})
-			a.list.Children(a.emptyResults)
+			// The indexed list lays out only virtual rows. Keep the empty
+			// state in normal flow even across consecutive zero-hit queries.
+			empty := func() bool { return a.ids.Get().Len() == 0 }
+			a.list.Style(grow).Hidden(empty).Label("曲目列表").OnKey(a.listKeys()).HighlightText(&ui.TextHighlight{Terms: func() []string { return strings.Fields(a.search.Get()) }, Color: matchMark})
+			ui.Show(empty, a.emptyResults)
 			if id := a.active.Peek(); id != 0 {
 				a.c.Post(func() {
 					if a.active.Peek() == id {
@@ -434,14 +483,14 @@ func (a *App) listKeys() func(ui.KeyEvent) bool {
 			a.active.Set(edge)
 			a.showTrack(edge, false)
 			return true
-		case k.Mods == ui.Cmd && k.Key == ui.KeySpace:
+		case k.Mods == checkModifiers() && k.Key == ui.KeySpace:
 			if !k.Repeat {
 				a.checkTrack(id, -1, 0)
 			}
 		case k.Mods == 0 && k.Key == ui.KeyF2:
 			a.showTrack(id, false)
 			a.cell.Set(cellTarget{id, "TITLE"})
-		case k.Mods == 0 && k.Key == ui.KeyDelete:
+		case k.Mods == 0 && (k.Key == ui.KeyDelete || ui.Cmd == ui.Super && k.Key == ui.KeyBackspace):
 			if !k.Repeat {
 				a.removeSet(a.selectedSet())
 			}
@@ -481,7 +530,7 @@ func (a *App) trackRow(id int64, row ui.ListRow) {
 				sub.Item(displayField(k)).OnClick(func() { a.pasteCells(cellTarget{id, k}) })
 			}
 		})
-		m.Item("编辑歌词").OnClick(func() { a.active.Set(id); a.tab.Set("lyrics") })
+		m.Item("编辑歌词").OnClick(func() { a.editSongLyrics(id) })
 		m.Item("在文件夹中显示").OnClick(func() {
 			go func() {
 				if t, e := a.db.Track(id); e == nil {

@@ -3,6 +3,9 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +27,7 @@ type Picture struct {
 	Kind        byte
 	Description string
 	Data        []byte
+	origin      string
 	raw         []byte
 	version     byte // 0 is a FLAC PICTURE payload, 3/4 a complete ID3 frame
 }
@@ -51,7 +55,7 @@ func (ps PictureList) Patch() Patch {
 	if ps == nil {
 		ps = PictureList{}
 	}
-	p := Patch{ChangeCover: true, Pictures: ps}
+	p := Patch{ChangeCover: true, Pictures: ps, PictureBase: ps.Origin()}
 	if i := ps.MainIndex(); i >= 0 {
 		p.Cover = ps[i].Data
 	}
@@ -174,13 +178,67 @@ func ReadPictures(ctx context.Context, r Record) (PictureList, error) {
 	if err = ps.Validate(); err != nil {
 		return nil, err
 	}
-	if r.HasCover != (len(ps) > 0) || !bytes.Equal(ps.Patch().Cover, r.Cover) {
+	if r.HasCover != (len(ps) > 0) || !r.SameCover(ps.Patch().Cover) {
 		return nil, errGallery
 	}
 	if err = sameFile(r.Path, r.Stamp); err != nil {
 		return nil, err
 	}
+	base := ps.versionDigest()
+	for i := range ps {
+		ps[i].origin = base
+	}
 	return ps, nil
+}
+
+// Origin follows pictures through edits and reordering. The UI also carries
+// it explicitly when it replaces or deletes every image in a gallery.
+func (ps PictureList) Origin() string {
+	for _, p := range ps {
+		if p.origin != "" {
+			return p.origin
+		}
+	}
+	return ""
+}
+
+func (ps PictureList) versionDigest() string {
+	if len(ps) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	var head [9]byte
+	// The main payload is already bound to Record.Revision. A caller
+	// deliberately using a newly verified record may reuse earlier frames.
+	primary := ps.MainIndex()
+	for i, p := range ps {
+		if i == primary {
+			p.Data = nil
+		}
+		head[0] = p.Kind
+		binary.LittleEndian.PutUint32(head[1:], uint32(len(p.Description)))
+		binary.LittleEndian.PutUint32(head[5:], uint32(len(p.Data)))
+		h.Write(head[:])
+		h.Write([]byte(p.Description))
+		h.Write(p.Data)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Only edits that replace the entire picture list pay for this check.
+func checkGallery(ctx context.Context, r Record, expected string) (string, error) {
+	if !r.HasCover && expected == "" {
+		return "", nil
+	}
+	pictures, err := ReadPictures(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	base := pictures.Origin()
+	if expected != "" && base != expected {
+		return "", fmt.Errorf("%w · 文件中的图片已变化，请重新核对图集", ErrChanged)
+	}
+	return base, nil
 }
 
 func readFLACGallery(ctx context.Context, f *os.File, size int64) (PictureList, error) {

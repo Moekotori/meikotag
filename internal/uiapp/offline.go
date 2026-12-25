@@ -129,15 +129,27 @@ func (a *App) importCompanions(e *editor, paths []string) {
 			}
 			var replace []string
 			for _, k := range keys {
-				if len(e.values(k)) > 0 && !slices.Equal(e.values(k), tags[k]) {
+				old := e.values(k)
+				if len(tags[k]) == 1 && firstValue(old) == tags[k][0] || slices.Equal(old, tags[k]) {
+					delete(tags, k)
+					continue
+				}
+				if len(old) > 0 {
 					replace = append(replace, lyricName(k))
 				}
 			}
 			apply := func() {
-				a.applyLyricTracks(e, tags)
+				if a.current.Peek() != e || a.writing.Peek() {
+					return
+				}
+				if len(tags) > 0 {
+					a.applyLyricTracks(e, tags)
+				}
 				e.lyricKey.Set(keys[0])
 				a.tab.Set("lyrics")
-				a.c.Toast(fmt.Sprintf("已将 %d 条歌词轨加入草稿", len(keys)))
+				if len(tags) > 1 {
+					a.c.Toast(fmt.Sprintf("已载入 %d 条歌词轨", len(tags)))
+				}
 			}
 			if len(replace) > 0 {
 				a.ask("替换已有歌词轨？", "将更新草稿中的"+strings.Join(replace, "、")+"，其他轨道保持原样。", "载入", apply)

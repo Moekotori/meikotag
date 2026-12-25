@@ -95,9 +95,13 @@ func (a *App) generalSettings() {
 	ui.Checkbox(a.hideEcho, "屏蔽 ECHO 相关内容").OnChange(a.echoVisibilityChanged).
 		Tooltip("隐藏推荐和曲库联动，保留已导入的歌曲和写入冲突检查。任务结束后可切换。").
 		Disabled(func() bool { return a.scanning.Get() || a.writing.Get() })
-	ui.Checkbox(a.updates.auto, "启动时自动检查 GitHub 更新").OnChange(a.autoUpdateChanged)
-	a.autoInstallChoice()
-	a.downloadSource()
+	if a.updates.workshop {
+		ui.Text(workshopUpdateNotice).Style(label)
+	} else {
+		ui.Checkbox(a.updates.auto, "启动时自动检查 GitHub 更新").OnChange(a.autoUpdateChanged)
+		a.autoInstallChoice()
+		a.downloadSource()
+	}
 	if supportsPinyin {
 		ui.Row().Style(s.Gap(10)).Children(func() {
 			ui.Checkbox(a.pinyin, "中文输入优先使用微软拼音").OnChange(a.savePrefs).Tooltip("按 Win + 空格切换输入法")

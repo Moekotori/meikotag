@@ -95,14 +95,14 @@ func trackLocation(t media.Summary, peer string) string {
 		return ""
 	}
 	name, other := filepath.Base(t.Path), filepath.Base(peer)
-	if !strings.EqualFold(name, other) {
+	if !media.SamePath(name, other) {
 		return name
 	}
 	dir, otherDir := filepath.Dir(t.Path), filepath.Dir(peer)
 	suffix := name
 	for {
 		left, right := filepath.Base(dir), filepath.Base(otherDir)
-		if !strings.EqualFold(left, right) || filepath.Dir(dir) == dir || filepath.Dir(otherDir) == otherDir {
+		if !media.SamePath(left, right) || filepath.Dir(dir) == dir || filepath.Dir(otherDir) == otherDir {
 			if volume := filepath.VolumeName(dir); volume != "" && filepath.Dir(dir) == dir {
 				left = volume + string(filepath.Separator)
 			}

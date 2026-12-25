@@ -60,7 +60,7 @@ func TestEchoCompletion(t *testing.T) {
 		if err != nil || stats.All != n+1 {
 			t.Fatal("duplicate file in index", stats, err)
 		}
-		app.notifyEchoSaved(other)
+		app.notifyEchoSaved(other, media.Stamp{}, media.Stamp{}, false)
 		if offset, _ := receipts.Seek(0, 1); offset != 0 {
 			t.Fatal("unsolicited receipt")
 		}
@@ -73,7 +73,7 @@ func TestEchoCompletion(t *testing.T) {
 			targets := app.batch.Peek().targets
 			app.batch.Set(nil)
 			app.runJob(job{batchPanel: batchPanel{targets: targets}, values: media.Tags{"ALBUM": {"整专保存"}}, backup: true})
-			eventually(t, tt, func() bool { return !app.writing.Peek() && app.report.Peek() != nil })
+			openSuccessfulReport(t, app, tt)
 		}
 		receipts.Close()
 		data, err := os.ReadFile(receipts.Name())

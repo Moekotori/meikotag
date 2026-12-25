@@ -54,7 +54,7 @@ func (a *App) guideMenu(m *ui.Menu) {
 					Disabled(n == 0 || a.querying.Peek()).OnClick(a.beginBatchEdit)
 			}
 			sub.Item(modeLabel(filtersMode)+"…").Subtitle("按缺失字段、文字或数值范围找歌").Shortcut(ui.Cmd|ui.Shift, ui.KeyF).OnClick(func() { a.openSheet(filtersMode) })
-			sub.Item(modeLabel(actionsMode)+"…").Subtitle("先试算，再逐首核对并暂存").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
+			sub.Item(modeLabel(actionsMode)+"…").Subtitle("先试算，再逐首核对并暂存").Shortcut(rulesModifiers(), ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
 			sub.Item(modeLabel(columnsMode)+"…").Subtitle("显示碟号、音轨、厂牌或自定义标签").Shortcut(ui.Cmd|ui.Shift, ui.KeyC).OnClick(func() { a.openSheet(columnsMode) })
 			sub.Item(modeLabel(artworkMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyP).Subtitle("统一主图或逐首压缩已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
 			if simple {
@@ -66,7 +66,7 @@ func (a *App) guideMenu(m *ui.Menu) {
 		if !simple {
 			albumTools(m)
 		}
-		m.Item("查看未保存的修改").Subtitle("双击曲名可编辑，Ctrl+Z 撤销，Ctrl+S 保存").Disabled(a.dirty.PeekLen() == 0).
+		m.Item("查看未保存的修改").Subtitle(keyText("双击曲名可编辑，Ctrl+Z 撤销，Ctrl+S 保存")).Disabled(a.dirty.PeekLen() == 0).
 			Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(a.showDrafts)
 	}
 	m.Separator()

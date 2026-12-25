@@ -5,18 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"meikotag/internal/echo"
 	"meikotag/internal/media"
 )
 
 type TableChange struct {
-	ID       int64
-	Stamp    media.Stamp
-	Revision string
-	Profile  string
-	Patch    media.Patch
+	ID            int64
+	Path, FileKey string // Identity captured when applying an editor history step.
+	Stamp         media.Stamp
+	Revision      string
+	Profile       string
+	Patch         media.Patch
 }
 type Target struct {
 	Track media.Summary
@@ -137,7 +137,7 @@ func (s *Store) exportRow(ctx context.Context, t Target, p TableChange, source *
 		if *source == "" {
 			*source = ref.Source
 		}
-		if !strings.EqualFold(*source, ref.Source) {
+		if !echo.SamePath(*source, ref.Source) {
 			return item, errors.New("请分开导出不同 ECHO 曲库的曲目")
 		}
 		if err := s.CheckEcho(ctx, t.Track.ID, t.Track.Path); err != nil {

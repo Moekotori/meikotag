@@ -1,0 +1,75 @@
+name: macOS and Linux
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            asset: MeikoTag-linux-x64.tar.gz
+          - runner: ubuntu-24.04-arm
+            asset: MeikoTag-linux-arm64.tar.gz
+          - runner: macos-15
+            asset: MeikoTag-macos-universal.zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Prepare Linux desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libicu74 fonts-noto-cjk desktop-file-utils shared-mime-info libglib2.0-bin xvfb xauth
+          desktop-file-validate resources/meikotag.desktop
+      - name: Check and build the native desktop package
+        run: |
+          go mod download
+          go mod verify
+          bash build.sh --test
+          git diff --exit-code -- go.mod go.sum
+      - name: Verify installed Linux launcher
+        if: runner.os == 'Linux'
+        run: |
+          tar -xzf "build/${{ matrix.asset }}" -C "$RUNNER_TEMP"
+          export XDG_DATA_HOME="$RUNNER_TEMP/桌面 & 100%"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          bash "$RUNNER_TEMP/MeikoTag/install.sh"
+          deb=build/${{ matrix.asset }}
+          dpkg-deb -x "${deb%.tar.gz}.deb" "$RUNNER_TEMP/debian"
+          cmp "$RUNNER_TEMP/debian/usr/bin/meikotag" "$RUNNER_TEMP/MeikoTag/MeikoTag"
+          desktop-file-validate "$RUNNER_TEMP/debian/usr/share/applications/meikotag.desktop"
+          desktop-file-validate "$XDG_DATA_HOME/applications/meikotag.desktop"
+          xvfb-run -a -s "-screen 0 2560x1440x24" bash tools/smoke-desktop.sh "$XDG_DATA_HOME/meikotag/bin/meikotag" "$XDG_DATA_HOME/applications/meikotag.desktop"
+          xvfb-run -a -s "-screen 0 2560x1440x24" python3 tools/smoke-echo.py "$RUNNER_TEMP/debian/usr/lib/meikotag/meikotag"
+      - name: Verify macOS app
+        if: runner.os == 'macOS'
+        run: |
+          ditto -x -k "build/${{ matrix.asset }}" "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/MeikoTag/MeikoTag.app"
+          codesign --verify --strict --all-architectures "$app"
+          bash tools/smoke-desktop.sh "$app/Contents/MacOS/MeikoTag"
+          python3 tools/smoke-echo.py "$app/Contents/MacOS/MeikoTag"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-${{ matrix.asset }}
+          path: |
+            build/${{ matrix.asset }}
+            build/MeikoTag-linux-*.deb
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

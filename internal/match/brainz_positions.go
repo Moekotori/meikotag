@@ -7,7 +7,8 @@ import (
 
 type searchRelease struct {
 	ID, Title, Date, Status, Country string
-	Credit                           []credit `json:"artist-credit"`
+	Group                            struct{ ID string } `json:"release-group"`
+	Credit                           []credit            `json:"artist-credit"`
 	Media                            []searchMedium
 }
 

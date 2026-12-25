@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -59,16 +58,68 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	tt.SetScale(1.6)
 	defer tt.Close()
 	eventually(t, tt, func() bool { return app.current.Peek() != nil })
+	// The library picker can analyze a scope without importing it. Cancelling
+	// must not leave a selection, link or write behind.
+	app.c.Post(func() { app.openEchoFrom(src) })
+	eventually(t, tt, func() bool { return tt.HasText("全部本地音乐") })
+	tt.Advance(time.Second)
+	clickControl(t, tt, "分析并回传…")
+	tt.Advance(time.Second)
+	if req := app.echoAnalysis.Peek(); req == nil || req.src != src || req.scope.Kind != "all" || req.ids != nil {
+		t.Fatal("library scope changed", req)
+	}
+	captureWorkbench(t, tt, "echo-analysis-parallel")
+	if !tt.HasText("自动 · ") {
+		t.Fatal("missing automatic concurrency")
+	}
+	clickControl(t, tt, "并发分析数量")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "3 首")
+	tt.Advance(time.Second)
+	if picker, ok := tt.AccessNamed("并发分析数量"); !ok || picker.Value != "3 首" {
+		t.Fatal("manual concurrency", picker)
+	}
+	clickControl(t, tt, "并发分析数量")
+	tt.Advance(time.Second)
+	tt.Key(0, ui.KeyEnd)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Advance(time.Second)
+	if picker, ok := tt.AccessNamed("并发分析数量"); !ok || picker.Value != "32 首" {
+		t.Fatal("maximum concurrency", picker)
+	}
+	clickControl(t, tt, "响度分析")
+	clickControl(t, tt, "取消")
+	tt.Advance(time.Second)
+	if app.scanning.Peek() || app.echoAnalysis.Peek() != nil || len(app.current.Peek().echo) != 0 || app.choices.EchoAnalysisWorkers != 0 {
+		t.Fatal("cancel started a job or changed the editor")
+	}
 	app.c.Post(app.analyzeSelected)
 	eventually(t, tt, func() bool { return tt.HasText("已选 1 首 · 按完整路径匹配") })
 	tt.Advance(time.Second)
+	captureWorkbench(t, tt, "echo-analysis-picker")
 	if err := tt.Click("分析并回传…"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, tt, func() bool { return tt.HasText("开始分析") })
-	if q := app.prompt.Peek(); q == nil || !strings.Contains(q.detail, src.Path) {
+	if req := app.echoAnalysis.Peek(); req == nil || req.src.Path != src.Path || len(req.ids) != 1 || !tt.HasText(src.Path) {
 		t.Fatal("unexpected destination")
 	}
+	tt.Advance(time.Second)
+	captureWorkbench(t, tt, "echo-analysis")
+	if _, ok := tt.AccessNamed("并发分析数量"); ok {
+		t.Fatal("single track should not change the batch setting")
+	}
+	for _, name := range []string{"BPM 分析", "响度分析"} {
+		if control, ok := tt.AccessNamed(name); !ok || !control.Checked {
+			t.Fatal("expected checked option", name, control)
+		}
+		clickControl(t, tt, name)
+	}
+	if start, ok := tt.AccessNamed("开始分析"); !ok || !start.Disabled || !tt.HasText("请至少选择一项分析") {
+		t.Fatal("empty analysis enabled", start)
+	}
+	clickControl(t, tt, "响度分析")
 	var n int
 	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness").Scan(&n); err != nil || n != 0 {
 		t.Fatal("write before confirmation", err, n)
@@ -84,6 +135,28 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	if err = db.QueryRow("SELECT bpm,integrated_lufs FROM tracks JOIN local_track_loudness ON track_id=id").Scan(&bpm, &lufs); err != nil || bpm != 135 || lufs > -20 || lufs < -22 {
 		t.Fatal(err, bpm, lufs)
 	}
+	if !tt.HasText("已写回响度 1 首") || tt.HasText("BPM 0 首") {
+		t.Fatal("reported unrequested fields", tt.Texts())
+	}
+
+	// The detail action stays pinned to this track, even in a compact window.
+	tt.SetScale(1)
+	tt.Resize(990, 640)
+	tt.Advance(11 * time.Second)
+	clickControl(t, tt, "ECHO")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "分析并回传…")
+	tt.Advance(time.Second)
+	if req := app.echoAnalysis.Peek(); req == nil || req.src.Path != src.Path || len(req.ids) != 1 || req.ids[0] != app.current.Peek().record.ID {
+		t.Fatal("single track scope changed", req)
+	}
+	for _, name := range []string{"BPM 分析", "响度分析", "开始分析"} {
+		if b, ok := tt.Find(name); !ok || b.X < 0 || b.Y < 0 || b.X+b.W > 990 || b.Y+b.H > 640 {
+			t.Fatal("clipped analysis control", name, b)
+		}
+	}
+	clickControl(t, tt, "取消")
+	tt.Advance(time.Second)
 
 	// After ECHO reindexes a file only explicit relinking can replace the ID.
 	if _, err = db.Exec("UPDATE tracks SET id=2"); err != nil {
@@ -105,5 +178,24 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	}
 	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness WHERE track_id=2").Scan(&n); err != nil || n != 0 {
 		t.Fatal("link wrote analysis", err, n)
+	}
+
+	// Start a scope analysis from the compact window. A saved limit belongs
+	// only to ECHO analysis, never to online matching or the current draft.
+	parallel := app.parallel.Peek()
+	app.c.Post(func() { app.confirmAnalysis(src, echo.Scope{Name: "全部本地音乐"}, nil) })
+	eventually(t, tt, func() bool { return tt.HasText("开始分析") })
+	tt.Advance(time.Second)
+	clickControl(t, tt, "并发分析数量")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "4 首")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "开始分析")
+	eventually(t, tt, func() bool { return !app.scanning.Peek() && app.choices.EchoAnalysisWorkers == 4 })
+	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness WHERE track_id=2").Scan(&n); err != nil || n != 1 {
+		t.Fatal("missing scope write", err, n)
+	}
+	if app.parallel.Peek() != parallel || app.current.Peek() != editor || editor.track().Title != "未保存标题" {
+		t.Fatal("analysis affected other tools or the draft")
 	}
 }

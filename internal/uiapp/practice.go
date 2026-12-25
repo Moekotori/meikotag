@@ -80,7 +80,7 @@ func practiceSong(backup, hasLibrary bool, close, choose func()) {
 					}
 					return "这首歌叫「归途」，歌手是夏野。核对下方两项，点「一键填入」。"
 				}).Style(label)
-				filenameCard(parsed, parsed.Get, func(h filenameHint) {
+				filenameCard(parsed, parsed.Get, func() bool { return false }, func(h filenameHint) {
 					song.Set(h.title)
 					artist.Set(h.artist)
 					step.Set(practiceCheck)
@@ -103,7 +103,7 @@ func practiceSong(backup, hasLibrary bool, close, choose func()) {
 			case practiceDone:
 				ui.Box().Style(rule)
 				ui.Text("练习完成").Style(title, s.FontSize(19), s.TextColor(green))
-				ui.Text("编辑自己的歌时，点「已修改」核对，再点右下角「保存标签」。").Style(label)
+				ui.Text(keyText("编辑自己的歌时，按 Ctrl+D 查看更改，Ctrl+S 保存当前歌曲。")).Style(label)
 				if backup {
 					ui.Text("已开启备份，可以从「文件」页恢复上一次保存前的版本。").Style(caption)
 				} else {
@@ -126,7 +126,7 @@ func practiceSong(backup, hasLibrary bool, close, choose func()) {
 					}
 					return "改曲名不会改变文件名。"
 				}).Style(caption, grow)
-				action("save", "模拟保存", primary, save).Disabled(empty).Tooltip("仅用于练习  ·  Ctrl+S")
+				action("save", "模拟保存", primary, save).Disabled(empty).Tooltip(keyText("仅用于练习  ·  Ctrl+S"))
 			case practiceDone:
 				action("rotate-ccw", "再练一次", ghost, func() {
 					parsed.Set(suggestion)

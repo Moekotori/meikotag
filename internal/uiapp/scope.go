@@ -23,6 +23,22 @@ func (a *App) clearScope() {
 	}
 }
 
+// A filter change already refreshes the list and clears checks. Avoid
+// starting another query for the previous filter when leaving a scope.
+func (a *App) selectFilter(id string) {
+	if a.filter.Peek() != id {
+		a.work.scope.Set(nil)
+		a.work.selectScope = nil
+		a.filter.Set(id)
+		return
+	}
+	if a.work.scope.Peek() != nil {
+		a.clearScope()
+	} else if a.refreshOnLeave != 0 {
+		a.refresh(0, false)
+	}
+}
+
 func (a *App) scopeBar() {
 	ui.DynamicOn(a.work.scope.Get, func(scope *resultScope) {
 		if scope == nil {
@@ -52,7 +68,7 @@ func (a *App) scopeBar() {
 }
 
 func mergedFields(t media.Summary, tags media.Tags, d draft) (media.Summary, media.Tags, error) {
-	if d.patch.Empty() {
+	if !d.onDisk && d.patch.Empty() {
 		return t, tags, nil
 	}
 	if d.stamp != t.Stamp {
@@ -63,6 +79,10 @@ func mergedFields(t media.Summary, tags media.Tags, d draft) (media.Summary, med
 		maps.Copy(merged, tags)
 		maps.Copy(merged, d.patch.Tags)
 		tags = merged
+	}
+	if d.view != nil {
+		t.Title, t.Artist, t.Album = d.view.Track.Title, d.view.Track.Artist, d.view.Track.Album
+		t.HasCover, t.HasLyrics = d.view.Track.HasCover, d.view.Track.HasLyrics
 	}
 	if d.patch.ChangeCover {
 		t.HasCover = len(d.patch.Cover) > 0
@@ -95,6 +115,20 @@ func (src fieldSource) walk(ctx context.Context, ids library.Order, details bool
 		if err != nil {
 			return err
 		}
+		var restore []int64
+		needText := details
+		if len(src.drafts) > 0 {
+			for _, id := range batch {
+				if d := src.drafts[id]; d.onDisk {
+					restore = append(restore, id)
+					needText = needText || d.view == nil
+				}
+			}
+		}
+		text, err := src.db.DraftTexts(ctx, restore, needText)
+		if err != nil {
+			return err
+		}
 		for _, id := range batch {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -108,8 +142,20 @@ func (src fieldSource) walk(ctx context.Context, ids library.Order, details bool
 			} else if details || t.Modified < 0 {
 				t, tags, e = src.reader.Checked(ctx, t)
 			}
+			d := src.drafts[id]
+			if e == nil && d.onDisk {
+				if row, ok := text[id]; !ok {
+					e = library.ErrEditChanged
+				} else {
+					e = row.Err
+					d.stamp, d.patch = row.Stamp, media.Patch{Tags: row.Tags}
+					if d.view == nil && e == nil {
+						d.view = library.ProjectDraft(t, row.Tags, t.HasLyrics, t.HasCover)
+					}
+				}
+			}
 			if e == nil {
-				t, tags, e = mergedFields(t, tags, src.drafts[id])
+				t, tags, e = mergedFields(t, tags, d)
 			}
 			if err := visit(t, tags, e); err != nil {
 				return err

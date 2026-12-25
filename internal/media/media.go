@@ -132,6 +132,7 @@ type Summary struct {
 	// It must never become a physical TITLE tag implicitly.
 	LibraryTitle string
 	FileKey      string
+	CompanionKey string // Identity of a verified .meikotag file, if present.
 	Stamp
 	Millis              int64
 	HasCover, HasLyrics bool
@@ -164,6 +165,8 @@ type Record struct {
 	CoverIndex           int
 	nativeMP3            bool
 	id3Version           byte
+	popmCount            int
+	performers           []string // original PERFORMER entries, in source order
 	flac, oggFLAC        bool
 	companion, vgz       bool
 	noEmbedded           bool // the detected variant lacks a safe in-file representation
@@ -181,8 +184,9 @@ type Patch struct {
 	ChangeCover bool
 	Cover       []byte
 	// nil edits only the primary cover. A non-nil list is an explicit gallery edit.
-	Pictures  PictureList
-	id3Target byte
+	Pictures    PictureList
+	PictureBase string // ordered gallery revision at the start of the edit
+	id3Target   byte
 }
 
 func (p Patch) Empty() bool {
@@ -331,10 +335,15 @@ func mpegAudio(format string) bool {
 }
 
 func read(path string, full bool) (Record, error) { return readAs(path, path, full) }
-func readAs(path, original string, full bool) (r Record, err error) {
+func readAs(path, original string, full bool) (Record, error) {
+	return readSource(path, original, full, nil)
+}
+
+// A staged native file is already pinned by the writer. Read that exact
+// handle without reopening its pathname. Ownership stays with the caller.
+func readSource(path, original string, full bool, src *os.File) (r Record, err error) {
 	r.fullRead = full
 	r.Path, r.Format = path, fileFormat(original)
-	var src *os.File
 	// Native readers use the same handle for the stamp and the bytes.
 	// Keep the path check for other backends and before opening a
 	// possible FIFO on Unix. Save still rechecks the path before commit.
@@ -344,12 +353,15 @@ func readAs(path, original string, full bool) (r Record, err error) {
 		r.Stamp, err = FileStamp(path)
 	}
 	if native && err == nil {
-		src, err = os.Open(path)
-		if err == nil {
+		if src == nil {
+			src, err = os.Open(path)
+			if err != nil {
+				return r, err
+			}
 			defer src.Close()
-			r.identify(src)
-			r.Stamp, err = regularStamp(src.Stat())
 		}
+		r.identify(src)
+		r.Stamp, err = regularStamp(src.Stat())
 	}
 	if err != nil {
 		return r, err
@@ -453,6 +465,12 @@ func genericRead(r *Record, full bool) error {
 		return fmt.Errorf("无法读取 %s 标签 · %w", r.Format, err)
 	}
 	r.Tags = Tags(tags)
+	if full && (vorbisComments(r.Format) || isMP4(r.Format)) {
+		r.performers = r.Tags["PERFORMER"]
+	}
+	if vorbisComments(r.Format) {
+		r.Tags.unpackComments()
+	}
 	if isMP4(r.Format) {
 		r.Tags = mp4Fields(r.Tags, false)
 		r.Tags.unpackNumbers()
@@ -501,15 +519,31 @@ func genericRead(r *Record, full bool) error {
 
 func genericWrite(ctx context.Context, path string, old Record, p Patch) error {
 	var extra Tags
+	if vorbisComments(old.Format) {
+		var err error
+		p.Tags, err = commentEdits(old.Tags, p.Tags, true, old.performers)
+		if err != nil {
+			return err
+		}
+	}
 	if isASF(old.Format) {
 		p.Tags, extra = asfPatches(old, p.Tags)
 	}
+	var original mp4Index
 	if isMP4(old.Format) {
-		packed, err := packedNumbers(old.Tags, p.Tags, true)
+		fields, err := commentPerformerEdits(old.Tags, p.Tags, old.performers)
+		if err != nil {
+			return err
+		}
+		packed, err := packedNumbers(old.Tags, fields, true)
 		if err != nil {
 			return err
 		}
 		p.Tags = mp4Fields(packed, true)
+		original, err = snapshotApple(path, p.Tags)
+		if err != nil {
+			return err
+		}
 	}
 	if len(p.Tags) > 0 || len(extra) > 0 {
 		if err := taglib.WriteTags(path, map[string][]string(p.Tags), 0); err != nil {
@@ -524,6 +558,9 @@ func genericWrite(ctx context.Context, path string, old Record, p Patch) error {
 		if err := taglib.WriteImageOptions(path, b, old.CoverIndex, "Front Cover", "", ""); err != nil {
 			return err
 		}
+	}
+	if isMP4(old.Format) {
+		return reconcileApple(ctx, path, original, p.Tags, true)
 	}
 	if isASF(old.Format) {
 		return writeASFAux(ctx, path, extra)

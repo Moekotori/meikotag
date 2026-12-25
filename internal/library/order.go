@@ -36,6 +36,9 @@ func IDs(ids []int64) Order {
 
 func (o Order) Len() int { return o.size }
 
+// Indexed reports whether repeated membership checks avoid a linear scan.
+func (o Order) Indexed() bool { return o.step != 0 || o.members != nil || o.byID }
+
 func (o Order) At(i int) int64 {
 	if uint(i) >= uint(o.size) {
 		panic("track index out of bounds")

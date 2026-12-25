@@ -15,8 +15,12 @@ type pulse struct {
 }
 
 func (p *pulse) Write(b []byte) (int, error) {
+	const maxOnsets = 9000
 	n := len(b)
-	for len(b) > 0 && len(p.onset) < 9000 {
+	if p.onset == nil && n > 0 {
+		p.onset = make([]float64, 0, maxOnsets)
+	}
+	for len(b) > 0 && len(p.onset) < maxOnsets {
 		k := copy(p.block[p.used:], b)
 		b = b[k:]
 		p.used += k
@@ -68,16 +72,19 @@ func (p *pulse) estimate() (float64, float64, float64) {
 	// Normalize each lag over its actual overlap. Reward the fundamental
 	// over half-time and isolated subdivisions by checking four successive beats.
 	var corr [405]float64
-	for k := 1; k < len(corr); k++ {
-		var ab, aa, bb float64
-		for i, b := range x[k:] {
-			a := x[i]
-			ab += a * b
-			aa += a * a
-			bb += b * b
-		}
+	// Grow the overlap by one sample per lag. Reuse both sums of
+	// squares rather than recalculating them for every dot product.
+	var aa, bb float64
+	for i, v := range x[:len(x)-len(corr)] {
+		aa += v * v
+		bb += x[i+len(corr)] * x[i+len(corr)]
+	}
+	for k := len(corr) - 1; k > 0; k-- {
+		v := x[len(x)-k-1]
+		aa += v * v
+		bb += x[k] * x[k]
 		if aa*bb > 0 {
-			corr[k] = ab / math.Sqrt(aa*bb)
+			corr[k] = overlapDot(x, x[k:]) / math.Sqrt(aa*bb)
 		}
 	}
 	at := func(lag float64) float64 {
@@ -153,4 +160,20 @@ func (p *pulse) estimate() (float64, float64, float64) {
 		return 0, 0, 0
 	}
 	return math.Round(bpm*10) / 10, confidence, math.Round(offset)
+}
+
+func overlapDot(x, y []float64) float64 {
+	x = x[:len(y)]
+	var a, b, c, d float64
+	for len(y) >= 4 {
+		a += x[0] * y[0]
+		b += x[1] * y[1]
+		c += x[2] * y[2]
+		d += x[3] * y[3]
+		x, y = x[4:], y[4:]
+	}
+	for i, v := range y {
+		a += x[i] * v
+	}
+	return a + b + c + d
 }

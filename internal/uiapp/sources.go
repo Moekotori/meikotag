@@ -221,7 +221,7 @@ func (a *App) groupedResults(p *matchPanel, r *match.Result) {
 				ui.Text(fmt.Sprintf("%d%%", c.Score.Total)).Style(figures, s.FontSize(16), s.FontWeight(s.Bold), a.confidence(c.Score, p.scope.Peek()), s.NoShrink(true))
 			})
 		}).RowHeight(75)
-		list.Style(grow).Label("歌曲候选").Tooltip("Alt+↑ / ↓ 切换歌曲")
+		list.Style(grow).Label("歌曲候选").Tooltip(keyText("Alt+↑ / ↓ 切换歌曲"))
 		candidateKeys(len(items), func() int {
 			selected := p.selected.Peek()
 			return slices.IndexFunc(items, func(c match.Candidate) bool { return candidateKey(c) == selected })

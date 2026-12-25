@@ -176,8 +176,8 @@ func (d *lyricDesk) timeline() {
 						}
 						return "整行"
 					}).Style(caption)
-					action("", "−10 ms", ghost, func() { d.nudge(-10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip("提前 10 毫秒  ·  Alt+←")
-					action("", "+10 ms", ghost, func() { d.nudge(10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip("推迟 10 毫秒  ·  Alt+→")
+					action("", "−10 ms", ghost, func() { d.nudge(-10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip(keyText("提前 10 毫秒  ·  Alt+←"))
+					action("", "+10 ms", ghost, func() { d.nudge(10, true) }).Style(smallStyle, s.Padding(0, 6), s.Height(26)).Tooltip(keyText("推迟 10 毫秒  ·  Alt+→"))
 				})
 			})
 			r.area = ui.Box().Label("逐字时间轴").Focusable().Style(s.Width(s.Fill), s.Height(74), s.Overflow(s.Clip), s.Cursor(s.CursorPointer), s.When(r.hover, s.Cursor(s.CursorResizeEW)), s.When(short, s.Height(53)))

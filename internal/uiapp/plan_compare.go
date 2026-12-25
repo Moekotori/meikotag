@@ -247,6 +247,9 @@ func (a *App) reviewSong(r *planFile, art bool) {
 			ui.Text(filepath.Base(t.Path)).Style(subhead, s.SingleLine(true)).Tooltip(t.Path)
 			ui.Text(labelText).Style(caption, s.SingleLine(true)).Tooltip(labelText)
 		})
+		if r.original.Path != "" {
+			a.previewPhysical(r)
+		}
 		if len(r.proposal.Tags) > 0 {
 			tag(count(len(r.proposal.Tags))+" 项修改", blue, tint)
 		}

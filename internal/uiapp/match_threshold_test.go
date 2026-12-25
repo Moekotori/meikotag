@@ -219,7 +219,7 @@ func TestBatchAtConfiguredThreshold(t *testing.T) {
 	a, tt, _, j := thresholdView(t)
 	j.threshold = 80
 	a.runJob(j)
-	eventually(t, tt, func() bool { return a.report.Peek() != nil && !a.writing.Peek() })
+	openSuccessfulReport(t, a, tt)
 	r := a.report.Peek()
 	if r.Written != 1 || r.Skipped != 0 || r.Failed != 0 {
 		t.Fatal(r)

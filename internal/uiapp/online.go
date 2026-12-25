@@ -381,7 +381,9 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 		return
 	}
 	if p.chosen.PeekLen() == 0 {
-		p.reason.Set("没有可直接填入的空字段，可手动勾选替换项")
+		if !d.ForTrack(p.scope.Peek(), p.track(), false).Empty() {
+			p.reason.Set("勾选要替换的字段")
+		}
 		return
 	}
 	if reason := p.pickConflict(); reason != "" {
@@ -589,22 +591,22 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 			if p.reason.Get() != "" {
 				return p.reason.Get()
 			}
+			if p.detail.Get() == nil || p.chosen.Len() == 0 {
+				return ""
+			}
 			if p.review != nil {
 				if p.review.plan != nil {
-					return "应用后返回本批预览，可继续核对。"
+					return "应用后返回批量预览"
 				}
-				return "手选内容先存入草稿，保存后写入文件。"
+				return "应用到歌曲草稿"
 			}
 			if p.desk != nil {
-				return "所选歌词将载入时间轴，可继续编辑或撤销。"
+				return "载入歌词时间轴"
 			}
 			if simple {
-				if p.detail.Get() != nil && p.chosen.Len() == 0 {
-					return "还没有勾选内容。要替换已有信息，请勾选对应项。"
-				}
-				return "只应用当前歌曲的勾选项。检查后点「保存标签」写入文件。"
+				return "应用到当前歌曲的草稿"
 			}
-			return "切换候选保留勾选。勾选同一字段可更换来源。"
+			return "切换候选会保留勾选"
 		}).Style(caption, grow)
 		if !simple {
 			a.picksMenu(p)
@@ -613,7 +615,7 @@ func (a *App) matching(p *matchPanel, panel ui.Element) {
 		apply := func() { a.acceptOnline(p, false) }
 		none := func() bool { return p.chosen.Len() == 0 || p.detail.Get() == nil }
 		dialogSubmit(apply, none)
-		ui.Button(func() string { return fmt.Sprintf("应用所选  ·  %d 项", p.chosen.Len()) }).OnClick(apply).Style(primary, s.Height(39)).Disabled(none).Tooltip("应用所选  ·  Ctrl+Enter")
+		ui.Button(func() string { return fmt.Sprintf("应用所选  ·  %d 项", p.chosen.Len()) }).OnClick(apply).Style(primary, s.Height(39)).Disabled(none).Tooltip(keyText("应用所选  ·  Ctrl+Enter"))
 	})
 }
 func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
@@ -659,6 +661,13 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		ui.Text("字段").Style(caption, s.Width(114))
 		ui.Text("当前值").Style(caption, grow)
 		ui.Text("联网结果").Style(caption, grow)
+		if p.editor != nil && !p.editor.lyricsOnly && p.desk == nil && p.editor.record.Path != "" {
+			tool("tags", "查看当前候选的物理标签", func() {
+				p.manual = true
+				p.automatic = false
+				a.physical.Set(&physicalRequest{record: p.editor.record, draft: p.editor.patch, candidate: patch})
+			})
+		}
 	})
 	check := func(k string) {
 		on := ui.NewSignal(p.using(d, k))
@@ -667,7 +676,11 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		if k == coverChange {
 			name = "封面"
 		}
-		ui.Checkbox(on, "").Label("应用 " + name).OnChange(func() {
+		display := name
+		if k == "LYRICS:WORD" && d.WordSource != "" {
+			display = d.WordSource + " 逐字"
+		}
+		ui.Checkbox(on, display).Label("应用 "+name).Style(label, s.Width(114), s.Height(31), s.Overflow(s.Clip)).Tooltip(display).OnChange(func() {
 			p.manual, p.automatic = true, false
 			p.reason.Set("")
 			p.chooseField(d, patch, k, on.Peek())
@@ -676,7 +689,7 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 	ui.ScrollView().Style(grow, s.Gap(10)).Children(func() {
 		if patch.ChangeCover {
 			ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-				ui.Row().Style(s.Width(114), s.Gap(7)).Children(func() { check(coverChange); ui.Text("封面").Style(label) })
+				check(coverChange)
 				ui.Row().Style(grow).Children(func() {
 					ui.DynamicOn(p.editor.cover.Get, func(b *ui.Bitmap) { albumImage(b, 56, 7) })
 				})
@@ -690,14 +703,7 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 			next := fieldText(k, patch.Tags[k])
 			ui.Column().Style(s.Gap(7), s.NoShrink(true)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Height(31)).Children(func() {
-					ui.Row().Style(s.Width(114), s.Gap(7)).Children(func() {
-						check(k)
-						name := fieldName(k)
-						if k == "LYRICS:WORD" && d.WordSource != "" {
-							name = d.WordSource + " 逐字"
-						}
-						ui.Text(name).Style(label).Tooltip(k)
-					})
+					check(k)
 					ui.Text(first(strings.SplitN(old, "\n", 2)[0], "—")).Style(caption, grow).Tooltip(first(shorten(old), "空"))
 					ui.Text(strings.SplitN(next, "\n", 2)[0]).Style(label, grow, s.TextColor(blue)).Tooltip(shorten(next))
 				})

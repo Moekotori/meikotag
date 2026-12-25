@@ -17,7 +17,7 @@ func TestRhythmEcho(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO tracks(id,path) VALUES(8,?)", filepath.Join(filepath.Dir(file), "Quaver", "Songs", "song.mp3")); err != nil {
 		t.Fatal(err)
 	}
-	a, err := newAnalyzer(src, Scope{})
+	a, err := newAnalyzer(src, Scope{}, AnalysisOptions{BPM: true, Loudness: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.moekotori.meikotag</string>
+    <key>CFBundleName</key><string>MeikoTag</string>
+    <key>CFBundleExecutable</key><string>MeikoTag</string>
+    <key>CFBundleIconFile</key><string>MeikoTag.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMusicFolderUsageDescription</key><string>读取和保存你选择的音乐文件、标签与歌词。</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Audio</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.audio</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Lyrics</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.moekotori.meikotag.timed-lyrics</string>
+                <string>com.moekotori.meikotag.packed-lyrics</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>lrc</string><string>tlrc</string><string>rlrc</string><string>elrc</string><string>ttml</string><string>yrc</string><string>qrc</string><string>krc</string><string>srt</string><string>vtt</string></array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.moekotori.meikotag.timed-lyrics</string>
+            <key>UTTypeDescription</key><string>时间轴歌词</string>
+            <key>UTTypeConformsTo</key><array><string>public.text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>lrc</string><string>tlrc</string><string>rlrc</string><string>elrc</string><string>ttml</string><string>yrc</string><string>srt</string><string>vtt</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.moekotori.meikotag.packed-lyrics</string>
+            <key>UTTypeDescription</key><string>压缩歌词</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>krc</string><string>qrc</string></array>
+            </dict>
+        </dict>
+    </array>
+</dict>
+</plist>

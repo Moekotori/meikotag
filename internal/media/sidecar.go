@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"meikotag/internal/filemove"
 )
 
 // External-tag sources, including complete SACD images, are immutable. One small
@@ -66,6 +68,7 @@ func (r *Record) readSidecar(path string, full bool) error {
 		return err
 	}
 	r.companion = true
+	r.CompanionKey = companionIdentity(f, info)
 	r.Cover = nil
 	r.HasLyrics = false
 	r.Tags = doc.Tags
@@ -81,14 +84,20 @@ func (r *Record) readSidecar(path string, full bool) error {
 	return nil
 }
 
-func writeSideTemp(dir string, parts ...[]byte) (string, error) {
-	f, e := os.CreateTemp(dir, ".echo-tags-meikotag-*")
+func writeSideTemp(path string, previous os.FileInfo, parts ...[]byte) (string, error) {
+	f, e := os.CreateTemp(filepath.Dir(path), ".echo-tags-meikotag-*")
 	if e != nil {
 		return "", e
 	}
 	for _, part := range parts {
 		if _, e = f.Write(part); e != nil {
 			break
+		}
+	}
+	if e == nil && previous != nil {
+		e = f.Chmod(previous.Mode().Perm())
+		if e == nil {
+			e = filemove.CopyPathAttributes(path, previous, f)
 		}
 	}
 	if e == nil {
@@ -177,11 +186,27 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 		return fail(e)
 	}
 	header := binary.LittleEndian.AppendUint32([]byte(sideMagic), uint32(len(raw)))
-	tmp, e := writeSideTemp(filepath.Dir(side), header, raw, art)
+	info, statErr := os.Lstat(side)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return fail(statErr)
+	}
+	if info != nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0200 == 0) {
+		return fail(errLayout)
+	}
+	tmp, e := writeSideTemp(side, info, header, raw, art)
 	if e != nil {
 		return fail(e)
 	}
 	defer os.Remove(tmp)
+	pin, e := pinStaged(tmp)
+	if e != nil {
+		return fail(e)
+	}
+	defer pin.Close()
+	check, e := stagedCheck(pin, tmp)
+	if e != nil {
+		return fail(e)
+	}
 	after, e := sideVersion(path, tmp)
 	if e != nil {
 		return fail(e)
@@ -218,56 +243,52 @@ func saveSidecar(ctx context.Context, old Record, p Patch, backup bool, guard fu
 		}
 		return ctx.Err()
 	}
-	info, e := os.Lstat(side)
-	switch {
-	case e == nil:
-		if !info.Mode().IsRegular() {
-			return fail(errLayout)
+	if info != nil {
+		if now, err := os.Lstat(side); err != nil || !filemove.Unchanged(info, now) {
+			return fail(ErrChanged)
 		}
 		physical := Receipt{Path: side, Backup: rec.Backup, Before: Stamp{info.Size(), info.ModTime().UnixNano()}}
 		physical.After, e = FileStamp(tmp)
 		if e != nil {
 			return fail(e)
 		}
-		if e = replaceVerified(ctx, tmp, physical, recheck); e != nil {
+		if e = replaceVerified(ctx, tmp, physical, recheck, check); e != nil {
 			return fail(e)
 		}
-	case errors.Is(e, os.ErrNotExist):
-		if e = recheck(); e != nil {
-			return fail(e)
-		}
-		if backup {
-			dir := filepath.Dir(rec.Backup)
-			if e = checkBackupFolder(dir); e != nil {
-				return fail(e)
-			}
-			marker, err := writeSideTemp(dir, []byte(sideEmpty+old.discID))
+	} else {
+		e = withBackup(ctx, rec.Backup, func() error {
+			marker, err := writeSideTemp(rec.Backup, nil, []byte(sideEmpty+old.discID))
 			if err != nil {
-				return fail(err)
+				return err
 			}
 			defer os.Remove(marker)
-			if e = os.Rename(marker, rec.Backup); e != nil {
-				return fail(e)
+			return publishNew(marker, rec.Backup)
+		}, func() error {
+			if err := recheck(); err != nil {
+				return err
 			}
-		}
-		if err := ctx.Err(); err != nil {
-			return fail(err)
-		}
-		if e = os.Link(tmp, side); e != nil {
-			if _, err := os.Lstat(side); !errors.Is(err, os.ErrNotExist) {
-				return fail(ErrChanged)
+			if err := check(); err != nil {
+				return err
 			}
-			if e = os.Rename(tmp, side); e != nil {
-				return fail(e)
+			if err := publishNew(tmp, side); err != nil {
+				if _, statErr := os.Lstat(side); !errors.Is(statErr, os.ErrNotExist) {
+					return ErrChanged
+				}
+				return err
 			}
+			return nil
+		})
+		if e != nil {
+			return fail(e)
 		}
-	default:
-		return fail(e)
+	}
+	if info, err := pin.Stat(); err == nil {
+		after.CompanionKey = companionIdentity(pin, info)
 	}
 	after.ID, after.LibraryTitle = old.ID, old.LibraryTitle
 	return after, rec, nil
 }
-func restoreSidecar(rec Receipt, guard func() error) (Record, error) {
+func restoreSidecar(rec Receipt, guard func() error, bpmChanged *bool) (Record, error) {
 	if guard != nil {
 		if err := guard(); err != nil {
 			return Record{}, err
@@ -305,9 +326,37 @@ func restoreSidecar(rec Receipt, guard func() error) (Record, error) {
 		}
 	} else {
 		e = os.Rename(prior, side)
+		if e == nil {
+			if f, err := os.Open(side); err == nil {
+				before.CompanionKey = companionIdentity(f, info)
+				f.Close()
+			}
+		}
 	}
 	if e != nil {
 		return Record{}, fmt.Errorf("恢复独立标签 · %w", e)
 	}
+	if bpmChanged != nil {
+		*bpmChanged = curr.Tags.First("BPM") != before.Tags.First("BPM")
+	}
 	return before, nil
+}
+
+func companionIdentity(f *os.File, info os.FileInfo) string {
+	key, token := keyAndToken(f)
+	if token != "" {
+		return fmt.Sprintf("%x", token)
+	}
+	return fmt.Sprintf("%x/%d/%d", key, info.Size(), info.ModTime().UnixNano())
+}
+
+// CompanionToken distinguishes creation, deletion and replacement without
+// reading the actual tags. Fall back to a fresh read on weak filesystems.
+func CompanionToken(path string) (string, bool) {
+	side := TagPath(path)
+	if t := fileToken(side); t != "" {
+		return t, true
+	}
+	_, err := os.Lstat(side)
+	return "", errors.Is(err, os.ErrNotExist)
 }

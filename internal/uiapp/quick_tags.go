@@ -71,7 +71,7 @@ func (a *App) markCurrent(i int) {
 		return
 	}
 	a.apply(e, p)
-	a.c.Toast("已暂存 " + fieldName(q.Field) + " · " + q.Value + "   Ctrl+Z 撤销")
+	a.c.Toast("已暂存 " + fieldName(q.Field) + " · " + q.Value + keyText("   Ctrl+Z 撤销"))
 }
 
 func (a *App) quickTagMenu(m *ui.Menu, off bool) {
@@ -86,14 +86,14 @@ func (a *App) quickTagMenu(m *ui.Menu, off bool) {
 
 func (a *App) quickTagDialog(panel ui.Element) {
 	panel.Style(s.Width(632), s.Height(537))
-	ui.Text("选中单曲后按 Alt + 数字，把标签加入草稿。相同的值只添加一次。留空可停用对应按键。").Style(caption, s.SingleLine(false), s.NoShrink(true))
+	ui.Text(keyText("选中单曲后按 Alt + 数字，把标签加入草稿。相同的值只添加一次。留空可停用对应按键。")).Style(caption, s.SingleLine(false), s.NoShrink(true))
 	var keys, values [len(quickTags{})]*ui.Signal[string]
 	ui.ScrollView().Style(grow, s.Gap(9)).Children(func() {
 		for i, q := range a.choices.Quick {
 			k, v := ui.NewSignal(q.Field), ui.NewSignal(q.Value)
 			keys[i], values[i] = k, v
 			ui.Row().Style(s.Gap(12), s.NoShrink(true), s.Height(42), s.Align(s.Center)).Children(func() {
-				name := fmt.Sprintf("Alt + %d", i+1)
+				name := fmt.Sprintf(keyText("Alt + %d"), i+1)
 				ui.Text(name).Style(label, s.Width(68))
 				ui.Button("").Style(button, s.Gap(5), s.Width(128)).Label(name + " 字段").Children(func() {
 					ui.Text(func() string { return fieldName(k.Get()) }).Style(grow)
@@ -121,7 +121,7 @@ func (a *App) quickTagDialog(panel ui.Element) {
 			for i := range next {
 				q := quickTag{keys[i].Peek(), strings.TrimSpace(values[i].Peek())}
 				if !q.valid() {
-					a.c.Toast(fmt.Sprintf("请检查 Alt + %d，标签限单行 256 字节", i+1))
+					a.c.Toast(fmt.Sprintf(keyText("请检查 Alt + %d，标签限单行 256 字节"), i+1))
 					return
 				}
 				next[i] = q

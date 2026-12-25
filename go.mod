@@ -5,6 +5,7 @@ go 1.27.3
 toolchain go1.27.5
 
 require (
+	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/go-text/typesetting v0.3.5
 	github.com/mattn/go-sqlite3 v1.14.55
@@ -17,7 +18,6 @@ require (
 
 require (
 	github.com/cloudflare/circl v1.6.2 // indirect
-	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/jfreymuth/oggvorbis v1.0.6 // indirect
 	github.com/mewkiz/flac v1.0.14 // indirect

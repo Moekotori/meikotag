@@ -42,7 +42,7 @@ func (c *Client) SearchBatch(ctx context.Context, q Query, scope string, thresho
 	if wantsLyrics && !full {
 		providers[LRCLib] = c.lrclib
 	}
-	if (q.ISRC != "" || q.IDs.Release != "" || q.IDs.Track != "" || q.IDs.Recording != "") && scope != OnlyLyrics {
+	if (q.ISRC != "" || q.IDs.Group != "" || q.IDs.Release != "" || q.IDs.Track != "" || q.IDs.Recording != "") && scope != OnlyLyrics {
 		providers[MusicBrainz] = c.brainz
 	}
 	r := c.search(ctx, q, providers, nil)

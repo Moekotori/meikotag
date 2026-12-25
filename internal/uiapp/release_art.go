@@ -155,6 +155,7 @@ func (b *localPlan) proposeGallery(ctx context.Context, row *planFile, r, local 
 		}
 		return nil
 	}
+	base := row.before.patch.PictureBase
 	ps := row.before.patch.Pictures
 	if ps == nil {
 		var err error
@@ -162,6 +163,7 @@ func (b *localPlan) proposeGallery(ctx context.Context, row *planFile, r, local 
 		if err != nil {
 			return err
 		}
+		base = ps.Origin()
 		if row.before.patch.ChangeCover {
 			ps = ps.ReplaceMain(row.before.patch.Cover)
 		}
@@ -206,6 +208,7 @@ func (b *localPlan) proposeGallery(ctx context.Context, row *planFile, r, local 
 		}
 	}
 	row.proposal = ps.Patch()
+	row.proposal.PictureBase = base
 	row.note = fmt.Sprintf("新增或替换 %d 张，保留其余图片", changes)
 	if slices.IndexFunc(ps, func(p media.Picture) bool { return p.Kind == 3 }) < 0 {
 		row.caution = "没有正面封面，部分播放器会显示首张附件"

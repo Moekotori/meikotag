@@ -2,6 +2,7 @@ package uiapp
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -11,12 +12,18 @@ import (
 
 func (a *App) collectionMenu(m *ui.Menu) {
 	off := a.ids.Peek().Len() == 0 || a.querying.Peek() || a.writing.Peek() || a.scanning.Peek()
-	for _, name := range []string{healthMode, duplicateMode, transferMode} {
+	for _, name := range []string{healthMode, duplicateMode, localPrintMode, transferMode} {
 		m.Item(name + "…").Disabled(off).OnClick(func() { a.openCollection(name) })
 	}
 }
 func (a *App) openCollection(mode string) {
-	a.showCollection(&collectionView{opts: collectionOptions{mode: mode, selected: a.multi.Peek() && ui.Untrack(a.numChecked) > 0}, fields: organize.TransferOptions{Text: true, Personal: true, Lyrics: true, Cover: true}})
+	opt := collectionOptions{mode: mode, selected: a.multi.Peek() && ui.Untrack(a.numChecked) > 0}
+	if mode == localPrintMode {
+		opt.seed = a.active.Peek()
+		opt.allLibrary = true
+		opt.selected = false
+	}
+	a.showCollection(&collectionView{opts: opt, fields: organize.TransferOptions{Text: true, Personal: true, Lyrics: true, Cover: true}})
 }
 func (a *App) showCollection(v *collectionView) {
 	a.organizer.Set(&organizer{mode: v.opts.mode, collection: v})
@@ -32,22 +39,48 @@ func (a *App) collectionDialog(v *collectionView, panel ui.Element) {
 	dialogTitle("list-filter", opt.mode, close)
 	n := ui.Untrack(a.numChecked)
 	selected := ui.NewSignal(opt.selected && n > 0)
+	tooFew := func() bool {
+		return opt.mode == duplicateMode && (selected.Get() && n < 2 || !selected.Get() && a.ids.Get().Len() < 2)
+	}
+	allLibrary, seed := ui.NewSignal(opt.allLibrary), ui.NewSignal(opt.seed > 0)
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
+		if opt.mode == localPrintMode {
+			action("", "整个曲库", ghost, func() { allLibrary.Set(true); selected.Set(false) }).Style(s.When(allLibrary, s.Background(tint), s.TextColor(blue)))
+		}
 		for i, name := range []string{"当前列表  " + count(a.ids.Peek().Len()), "已勾选  " + count(n)} {
-			action("", name, ghost, func() { selected.Set(i == 1) }).Disabled(i == 1 && n == 0).Style(s.When(func() bool { return selected.Get() == (i == 1) }, s.Background(tint), s.TextColor(blue)))
+			action("", name, ghost, func() { allLibrary.Set(false); selected.Set(i == 1) }).Disabled(i == 1 && n == 0).Style(s.When(func() bool { return !allLibrary.Get() && selected.Get() == (i == 1) }, s.Background(tint), s.TextColor(blue)))
 		}
 	})
+	byRelease := ui.NewSignal(opt.byRelease)
 	deep, root, target := ui.NewSignal(opt.deep), ui.NewSignal(opt.root), ui.NewSignal(opt.target)
 	ui.Column().Style(s.Background(mist), s.Radius(9), s.Padding(16), s.Gap(12)).Children(func() {
 		switch opt.mode {
 		case healthMode:
 			ui.Text("检查标签缺失、乱码、专辑分组、轨号、碟号和录音标识。").Style(label, s.MaxLines(2))
+			ui.Checkbox(byRelease, "按发行 ID 跨目录归组，缺少 ID 时仍按目录")
 			ui.Checkbox(deep, "深入检查封面清晰度、专辑封面一致性和歌词时间")
-			ui.Text("建议选择完整专辑。仅检查已保存的标签，部分选区可能显示疑似缺轨。").Style(caption, s.MaxLines(3))
+			ui.Show(func() bool {
+				return selected.Get() || a.filter.Get() != "all" || a.search.Get() != "" || a.work.scope.Get() != nil
+			}, func() {
+				ui.Text("检查缺轨时请选齐整张专辑，包括第 0 轨。").Style(caption)
+			})
+		case localPrintMode:
+			ui.Text("在本机比对音频指纹，最多分析每首的前 120 秒。").Style(label, s.SingleLine(false), s.MaxLines(2)).
+				Tooltip("使用 Chromaprint，指纹缓存在本地曲库")
+			name := "当前曲目"
+			if e := a.current.Peek(); e != nil {
+				name = e.record.DisplayTitle()
+			}
+			ui.Checkbox(seed, "只找这首歌的相似录音 · "+name).Disabled(a.active.Peek() <= 0)
+			ui.Show(func() bool { return !seed.Get() }, func() {
+				ui.Text("在所选范围内互相比对，每首列出最相似的录音。").Style(caption)
+			})
 		case duplicateMode:
 			ui.Text("根据曲名、艺人、时长与录音标识找出相似歌曲，区分不同发行与版本。").Style(label, s.MaxLines(3))
 			ui.Checkbox(deep, "逐文件校验内容（会完整读取每首音频）")
-			ui.Text("关闭时只比对标签信息。开启后另查相同文件，部分格式还可比对音频区。不会删除、移动或转码。").Style(caption, s.MaxLines(3))
+			ui.Show(deep.Get, func() {
+				ui.Text("同时查找相同文件，部分格式还会比对音频内容。").Style(caption)
+			})
 		case transferMode:
 			ui.Text("从旧音乐带回标签、封面和歌词。新音源需已加入曲库。").Style(label, s.MaxLines(2))
 			for _, item := range []struct {
@@ -71,9 +104,22 @@ func (a *App) collectionDialog(v *collectionView, panel ui.Element) {
 		}
 	})
 	ui.Row().Style(s.Gap(9), s.Align(s.Center)).Children(func() {
-		ui.Text("按磁盘内容分析，不包含草稿。可在状态栏停止。").Style(caption, grow, s.MaxLines(2))
+		ui.Show(tooFew, func() {
+			ui.Text("查重至少需要两首歌曲").Style(caption)
+		}, func() {
+			ui.Show(func() bool { return a.dirty.Len() > 0 }, func() {
+				ui.Text("仅分析已保存的内容").Style(caption)
+			})
+		})
+		ui.Spacer()
 		action("", "取消", button, close)
-		action("search", "开始分析", primary, func() {
+		dialogAction("search", "开始分析", func() {
+			opt.byRelease = byRelease.Peek()
+			opt.allLibrary = allLibrary.Peek()
+			opt.seed = 0
+			if seed.Peek() {
+				opt.seed = a.active.Peek()
+			}
 			opt.selected, opt.deep, opt.root, opt.target = selected.Peek(), deep.Peek(), root.Peek(), target.Peek()
 			if opt.mode == transferMode && target.Peek() != "" && within(opt.root, opt.target) {
 				a.c.Toast("新目录不能位于旧目录内")
@@ -81,7 +127,7 @@ func (a *App) collectionDialog(v *collectionView, panel ui.Element) {
 			}
 			v.opts = opt
 			a.runCollection(v)
-		}).Disabled(func() bool { return opt.mode == transferMode && root.Get() == "" })
+		}, func() bool { return tooFew() || opt.mode == transferMode && root.Get() == "" })
 	})
 }
 
@@ -104,11 +150,60 @@ func transferChecks(o *organize.TransferOptions) {
 	})
 }
 
+func (a *App) collectionSummary(v *collectionView, panel ui.Element, close func()) {
+	r, mode := v.report, v.opts.mode
+	panel.Style(s.Width(488), s.MaxWidth(s.Percent(94)), s.Padding(23), s.Gap(18), s.Radius(14), enter)
+	dialogTitle("list-filter", mode, close)
+	line := "已检查 " + count(r.targets) + " 首，未发现问题"
+	switch mode {
+	case duplicateMode:
+		line = "已比对 " + count(r.targets) + " 首，未发现重复歌曲"
+		if !v.opts.deep {
+			line = "已核对 " + count(r.targets) + " 首的标签，未发现重复"
+		}
+		if r.targets < 2 {
+			line = "可比对的歌曲不足两首"
+		}
+	case localPrintMode:
+		line = fmt.Sprintf("可用指纹 %d 首，未找到相似录音", r.measured)
+	case transferMode:
+		line = fmt.Sprintf("新文件 %s 首，旧文件 %s 首，未找到配对", count(r.targets), count(len(r.songs)-r.targets))
+	}
+	ui.Text(line).Style(subhead, s.SingleLine(false))
+	if r.skipped > 0 {
+		ui.Text(count(r.skipped)+" 项未核对 · "+r.firstError).Style(caption, s.TextColor(amber), s.MaxLines(2)).Tooltip(r.firstError)
+	}
+	ui.Row().Style(s.Gap(9)).Children(func() {
+		action("arrow-left", "调整范围", ghost, func() { v.report = nil; a.showCollection(v) })
+		ui.Spacer()
+		if !v.opts.deep && (mode == healthMode || mode == duplicateMode && r.targets >= 2) {
+			label, hint := "深入检查", "检查封面清晰度、专辑封面一致性和歌词时间"
+			if mode == duplicateMode {
+				label, hint = "逐文件校验", "完整读取所选音频并比对文件内容"
+			}
+			action("search", label, gentle, func() {
+				next := *v
+				next.report = nil
+				next.opts.deep = true
+				a.runCollection(&next)
+			}).Tooltip(hint)
+		}
+		action("", "完成", primary, close)
+	})
+}
+
 func (a *App) collectionResults(v *collectionView, panel ui.Element, close func()) {
 	r, mode := v.report, v.opts.mode
+	if len(r.groups) == 0 {
+		a.collectionSummary(v, panel, close)
+		return
+	}
 	panel.Style(s.Width(1040), s.Height(686), s.MaxWidth(s.Percent(95)), s.MaxHeight(s.Percent(92)), s.Padding(21), s.Gap(13), s.Radius(14), enter)
 	dialogTitle("list-filter", mode, close)
 	summary := fmt.Sprintf("已检查 %s 首   ·   %s 项结果", count(r.targets), count(len(r.findings)))
+	if mode == localPrintMode {
+		summary = fmt.Sprintf("可用指纹 %d 首 · 缓存命中 %d 首 · %d 对相似录音", r.measured, r.cached, len(r.findings))
+	}
 	if mode == transferMode {
 		summary = fmt.Sprintf("新文件 %s 首   ·   旧文件 %s 首   ·   可靠配对 %s 首", count(r.targets), count(len(r.songs)-r.targets), count(len(r.rows[organize.Reliable])))
 	}
@@ -119,17 +214,6 @@ func (a *App) collectionResults(v *collectionView, panel ui.Element, close func(
 		}
 		action("arrow-left", "调整范围", ghost, func() { v.report = nil; a.showCollection(v) }).Style(smallStyle)
 	})
-	if len(r.groups) == 0 {
-		ui.Column().Style(grow, s.Align(s.Center), s.Justify(s.Center), s.Gap(10)).Children(func() {
-			icon("check-check", 32).Style(s.TextColor(green))
-			ui.Text("已核对的文件中未发现问题").Style(subhead)
-			if !v.opts.deep {
-				ui.Text("可返回调整范围，开启深入检查。").Style(caption)
-			}
-			action("", "完成", primary, close)
-		})
-		return
-	}
 	group := ui.NewSignal(v.group)
 	ui.Row().Style(grow, border, s.Radius(9), s.Overflow(s.Clip), s.Align(s.Stretch)).Children(func() {
 		ui.ScrollView().Style(s.Width(164), s.Background(mist), s.Padding(7), s.Gap(3), s.NoShrink(true)).Children(func() {
@@ -147,11 +231,15 @@ func (a *App) collectionResults(v *collectionView, panel ui.Element, close func(
 		})
 		ui.DynamicOn(group.Get, func(g int) {
 			rows := r.rows[r.groups[g]]
-			focus := ui.NewSignal(v.focus)
+			focus := ui.NewSignal(rows[min(v.focus, len(rows)-1)])
 			ui.Column().Style(s.Width(s.Percent(35)), s.BorderWidth(0, 1, 0, 1), s.BorderColor(line)).Children(func() {
 				list := ui.List(rows, func(i int) int { return i }, func(i int, row ui.ListRow) {
 					item := r.findings[i]
-					song := r.songs[item.Members[0]]
+					member := item.Members[0]
+					if mode == localPrintMode {
+						member = item.Members[1]
+					}
+					song := r.songs[member]
 					name := song.DisplayTitle()
 					if mode == healthMode && len(item.Members) > 1 {
 						name = song.Album + "  ·  " + count(len(item.Members)) + " 首"
@@ -165,20 +253,24 @@ func (a *App) collectionResults(v *collectionView, panel ui.Element, close func(
 			})
 			ui.Column().Style(grow, s.Padding(15), s.Gap(12)).Children(func() {
 				ui.DynamicOn(focus.Get, func(index int) {
-					if index < 0 || index >= len(rows) {
+					pos, found := slices.BinarySearch(rows, index)
+					if !found {
 						return
 					}
-					v.focus = index
-					a.collectionDetail(v, r.findings[rows[index]])
+					v.focus = pos
+					a.collectionDetail(v, r.findings[index])
 				})
 			})
 		})
 	})
-	if mode != healthMode {
+	if mode != healthMode && mode != localPrintMode {
 		transferChecks(&v.fields)
 	}
 	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
 		hint := "只读报告  ·  预览后可逐字段取舍"
+		if mode == localPrintMode {
+			hint = "仅供试听比对，指纹相似不能确定母带或发行版本"
+		}
 		if mode == healthMode {
 			hint = "点击曲目定位，或选中整组后批量修复"
 		}

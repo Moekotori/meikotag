@@ -12,15 +12,29 @@ import (
 )
 
 func (a *App) reopenReport() {
+	a.openReport(0)
+}
+
+func (a *App) openReport(started int64) {
+	if a.writing.Peek() {
+		return
+	}
 	go func() {
 		stats, err := a.db.LastBatch(a.ctx)
 		a.c.Post(func() {
+			if a.writing.Peek() {
+				return
+			}
 			if err != nil {
 				a.notice(err)
 				return
 			}
 			if stats.Started == 0 {
 				a.c.Toast("还没有批量处理记录")
+				return
+			}
+			if started != 0 && started != stats.Started {
+				a.c.Toast("已有更新的批量报告")
 				return
 			}
 			a.report.Set(&jobReport{BatchStats: stats})
@@ -54,9 +68,22 @@ func (a *App) jobDialog(r *jobReport, panel ui.Element) {
 		name = "批量处理已停止"
 	}
 	dialogTitle("check-check", name, func() { a.report.Set(nil) })
-	ui.Text(fmt.Sprintf("%s    已处理 %s / %s 首", time.Unix(0, r.Started).Format("2006-01-02 15:04"), count(r.Done), count(r.Total))).Style(caption)
+	ui.Row().Style(s.NoShrink(true), s.Gap(8)).Children(func() {
+		ui.Text(fmt.Sprintf("%s    已处理 %s / %s 首", time.Unix(0, r.Started).Format("2006-01-02 15:04"), count(r.Done), count(r.Total))).Style(caption, grow)
+		if r.next != nil {
+			action("arrow-right", "继续核对后续 "+count(len(r.next.ids))+" 首", gentle, func() {
+				if a.report.Peek() == r && a.canWrite() {
+					a.report.Set(nil)
+					a.preparePlan(*r.next)
+				}
+			}).Style(smallStyle).Tooltip("保留未保存的草稿，打开下一批预览")
+		}
+	})
 	if r.Issue != "" {
 		ui.Text(r.Issue).Style(s.TextColor(danger), s.FontSize(13))
+	}
+	if r.ToRepair > 0 {
+		action("refresh-cw", "修复所有待更新索引（本批 "+count(r.ToRepair)+" 首）", gentle, func() { a.repairIndexes() }).Tooltip("只读取歌曲并修复曲库索引，不会再次写入音频")
 	}
 	type page struct{ state, num int }
 	initial := page{}

@@ -21,7 +21,7 @@ func installed(path string) bool {
 		return false
 	}
 	info, e := os.Stat(path)
-	return e == nil && info.Mode().IsRegular()
+	return e == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0111 != 0)
 }
 func beside(name string) string {
 	p, e := os.Executable()
@@ -34,6 +34,14 @@ func search(name string) string {
 	p, e := exec.LookPath(name)
 	if e == nil && installed(p) {
 		return p
+	}
+	// Finder launches GUI applications with a minimal PATH.
+	if runtime.GOOS == "darwin" {
+		for _, base := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"} {
+			if path := filepath.Join(base, name); installed(path) {
+				return path
+			}
+		}
 	}
 	return ""
 }

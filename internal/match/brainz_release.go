@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -21,6 +23,7 @@ type mbRelease struct {
 	} `json:"label-info"`
 	Media []struct {
 		Position      int
+		Discs         []struct{ ID string }
 		Format, Title string
 		Count         int `json:"track-count"`
 		Tracks        []struct {
@@ -83,7 +86,7 @@ func (c *Client) readRelease(ctx context.Context, id string) (mbRelease, error) 
 		path := queryURL("https://musicbrainz.org/ws/2/release/"+id, map[string]string{"inc": inc, "fmt": "json"})
 		return c.json(ctx, path, &r)
 	}
-	const basic = "recordings artist-credits labels release-groups isrcs"
+	const basic = "recordings artist-credits labels release-groups isrcs discids"
 	if err := load(basic + " recording-level-rels work-level-rels artist-rels work-rels"); err != nil {
 		// Respect service throttling and cancellation. A gateway timeout on a
 		// recursive work tree can still leave the recording list accessible.
@@ -102,7 +105,14 @@ func (c *Client) readRelease(ctx context.Context, id string) (mbRelease, error) 
 	return r, nil
 }
 func addArtists(t media.Tags, key string, authors []credit) {
+	names := "ARTISTS"
+	if key == "MUSICBRAINZ_ALBUMARTISTID" {
+		names = "ALBUMARTISTS"
+	}
 	for _, a := range authors {
+		if name := cmp.Or(a.Name, a.Artist.Name); name != "" && len(authors) > 1 {
+			t[names] = append(t[names], name)
+		}
 		if a.Artist.ID != "" {
 			t[key] = distinct(t[key], a.Artist.ID)
 		}
@@ -128,7 +138,8 @@ func addRelations(t media.Tags, rel []mbRelation) {
 		}
 	}
 }
-func addWorks(t media.Tags, rel []mbRelation) {
+func addWorks(t media.Tags, rel []mbRelation) []media.Tags {
+	var works []media.Tags
 	addRelations(t, rel)
 	for _, v := range rel {
 		if v.Type != "performance" || v.Work == nil {
@@ -136,19 +147,25 @@ func addWorks(t media.Tags, rel []mbRelation) {
 		}
 		w := v.Work
 		addRelations(t, w.Relations)
+		part := media.Tags{}
 		title := w.Title
 		for _, p := range w.Relations {
 			if p.Type != "parts" || p.Direction != "backward" || p.Work == nil || p.Work.Title == "" {
 				continue
 			}
 			title = p.Work.Title
-			set(t, "MOVEMENT", w.Title)
+			set(part, "MOVEMENT", w.Title)
 			if p.Order > 0 {
-				numeric(t, "MOVEMENTNUMBER", p.Order)
+				numeric(part, "MOVEMENTNUMBER", p.Order)
 			}
-			set(t, "MUSICBRAINZ_MOVEMENTID", w.ID)
-			set(t, "MUSICBRAINZ_PARENTWORKID", p.Work.ID)
+			set(part, "MUSICBRAINZ_MOVEMENTID", w.ID)
+			set(part, "MUSICBRAINZ_PARENTWORKID", p.Work.ID)
 			break
+		}
+		set(part, "WORK", title)
+		set(part, "MUSICBRAINZ_WORKID", w.ID)
+		if len(part) > 0 {
+			works = append(works, part)
 		}
 		if title != "" {
 			t["WORK"] = distinct(t["WORK"], title)
@@ -157,6 +174,11 @@ func addWorks(t media.Tags, rel []mbRelation) {
 			t["MUSICBRAINZ_WORKID"] = distinct(t["MUSICBRAINZ_WORKID"], w.ID)
 		}
 	}
+	if len(works) == 1 {
+		maps.Copy(t, works[0])
+		return nil
+	}
+	return works
 }
 func (c *Client) releaseTracks(ctx context.Context, a Album) ([]Candidate, error) {
 	if err := ctx.Err(); err != nil {
@@ -175,8 +197,23 @@ func (c *Client) releaseTracks(ctx context.Context, a Album) ([]Candidate, error
 	meta := r.album()
 	var out []Candidate
 	for _, m := range r.Media {
+		if a.discID != "" {
+			matched := false
+			for _, disc := range m.Discs {
+				if disc.ID == a.discID {
+					matched = true
+					break
+				}
+			}
+			if !matched && (len(r.Media) != 1 || len(m.Discs) > 0) {
+				continue
+			}
+			if len(out) > 0 {
+				return nil, errors.New("多张碟片的 Disc ID 相同，请在整专匹配中选择")
+			}
+		}
 		if m.Count > 0 && m.Count != len(m.Tracks) {
-			return nil, errors.New("发行曲目表不完整，请稍后重试")
+			return nil, fmt.Errorf("发行曲目表不完整，第 %d 碟取得 %d 首，声明 %d 首", m.Position, len(m.Tracks), m.Count)
 		}
 		for _, v := range m.Tracks {
 			rec := v.Recording
@@ -194,6 +231,7 @@ func (c *Client) releaseTracks(ctx context.Context, a Album) ([]Candidate, error
 			set(t, "DATE", cmp.Or(meta.Date, a.Date))
 			set(t, "RELEASECOUNTRY", cmp.Or(meta.Country, a.Country))
 			set(t, "MUSICBRAINZ_ALBUMID", a.ID)
+			set(t, "MUSICBRAINZ_DISCID", a.discID)
 			set(t, "MUSICBRAINZ_TRACKID", rec.ID)
 			set(t, "MUSICBRAINZ_RELEASETRACKID", v.ID)
 			set(t, "MUSICBRAINZ_RELEASEGROUPID", r.Group.ID)
@@ -208,17 +246,21 @@ func (c *Client) releaseTracks(ctx context.Context, a Album) ([]Candidate, error
 			numeric(t, "DISCTOTAL", len(r.Media))
 			addArtists(t, "MUSICBRAINZ_ALBUMARTISTID", r.Credit)
 			addArtists(t, "MUSICBRAINZ_ARTISTID", authors)
-			if len(rec.ISRCs) == 1 {
-				x.ISRC = rec.ISRCs[0]
-				set(t, "ISRC", x.ISRC)
-			}
-			addWorks(t, rec.Relations)
+			x.ISRC = uniqueISRC(rec.ISRCs, "")
+			set(t, "ISRC", x.ISRC)
+			x.Works = addWorks(t, rec.Relations)
 			x.IDs = EditionOf(t)
 			out = append(out, x)
 			if len(out) > 2000 {
 				return nil, errors.New("发行版本超过 2,000 首")
 			}
 		}
+	}
+	if a.discID != "" && len(out) != a.Count {
+		return nil, fmt.Errorf("未核对到完整碟片，取得 %d 首，日志 %d 首", len(out), a.Count)
+	}
+	if a.discID == "" && r.Count > 0 && len(out) != r.Count {
+		return nil, fmt.Errorf("发行曲目表不完整，取得 %d 首，声明 %d 首", len(out), r.Count)
 	}
 	return out, nil
 }

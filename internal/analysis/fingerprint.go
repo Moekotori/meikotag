@@ -24,14 +24,21 @@ func (v *fingerprintOutput) Write(data []byte) (int, error) {
 	return v.Buffer.Write(data)
 }
 
+func localInput(path string) error {
+	if !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") {
+		return errors.New("请选择本机音频文件")
+	}
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+		return errors.New("无法读取本地常规文件")
+	}
+	return nil
+}
+
 // Fingerprint decodes locally. Neither the filename nor any audio bytes leave
 // this package. The requested duration is the full length, not the 120s sample.
 func Fingerprint(ctx context.Context, path string, millis int64) (string, int, error) {
-	if !filepath.IsAbs(path) || strings.HasPrefix(filepath.ToSlash(path), "//") {
-		return "", 0, errors.New("请选择本机音频文件")
-	}
-	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
-		return "", 0, errors.New("无法读取本地常规文件")
+	if err := localInput(path); err != nil {
+		return "", 0, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

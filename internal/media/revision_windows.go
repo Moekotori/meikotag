@@ -36,8 +36,16 @@ func keyAndToken(f *os.File) (string, string) {
 	return keyFromInfo(info), string(b[:])
 }
 
-// A rename keeps volume, file index and creation time. Modification times
-// and file sizes alone are not evidence of identity.
+// DiffersOnlyByCreationTime checks for the one part of a staged key that
+// Windows can change when replacing an open file. Callers must also verify
+// the entire change token against the saved completion.
+func (r Record) DiffersOnlyByCreationTime(staged string) bool {
+	const keySize, refSize = 20, 12
+	return len(staged) == keySize && len(r.FileKey) == keySize && len(r.token) == keySize &&
+		staged != r.FileKey && staged[:refSize] == r.FileKey[:refSize] && r.token[:refSize] == r.FileKey[:refSize]
+}
+
+// Modification times and file sizes alone are not evidence of identity.
 func fileKey(f *os.File) string {
 	var info windows.ByHandleFileInformation
 	if windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) != nil {

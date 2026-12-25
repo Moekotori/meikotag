@@ -33,9 +33,11 @@ func (a *App) removeMainPicture(e *editor, busy *ui.Signal[bool]) {
 	}
 	remove := func(list media.PictureList) {
 		next := list.ReplaceMain(nil)
-		a.apply(e, next.Patch())
+		patch := next.Patch()
+		patch.PictureBase = list.Origin()
+		a.apply(e, patch)
 		if len(next) > 0 {
-			a.c.Toast(fmt.Sprintf("已暂存移除主图，保留其余 %d 张图片。Ctrl+Z 可撤销", len(next)))
+			a.c.Toast(fmt.Sprintf(keyText("已暂存移除主图，保留其余 %d 张图片。Ctrl+Z 可撤销"), len(next)))
 		}
 	}
 	if e.patch.Pictures != nil {
@@ -315,13 +317,16 @@ func (a *App) picturesDialog(e *editor, panel ui.Element) {
 					e.patch.ChangeCover = false
 					e.patch.Cover = nil
 					e.patch.Pictures = nil
+					e.patch.PictureBase = ""
 					a.thumbs.showActive(e)
 					a.changed(e)
 					e.version.Update(inc)
 				} else {
-					a.apply(e, pics.Patch())
+					patch := pics.Patch()
+					patch.PictureBase = g.disk.Origin()
+					a.apply(e, patch)
 				}
-				a.c.Toast("图片已暂存，Ctrl+Z 可撤销")
+				a.c.Toast(keyText("图片已暂存，Ctrl+Z 可撤销"))
 			}).Disabled(g.busy.Get)
 		})
 	})

@@ -15,6 +15,7 @@ import (
 )
 
 type playback struct {
+	stopAt        int64 // optional end of a CUE audition, in milliseconds
 	comparison    *editor
 	a             *App
 	player        *audio.Player
@@ -61,6 +62,7 @@ func (p *playback) close() {
 
 func (p *playback) reset() {
 	p.close()
+	p.stopAt = 0
 	p.auditionID = 0
 	p.length = 0
 	p.ended = false
@@ -279,7 +281,7 @@ func (p *playback) transport(e *editor, precise bool) {
 	ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
 		step := func(icon, name, key string, delta int) {
 			tool(icon, name, func() { p.a.stepTrack(delta) }).Style(s.Width(29), s.Height(34)).
-				Tooltip(name + "  ·  Alt+" + key).
+				Tooltip(name + keyText("  ·  Alt+") + key).
 				Disabled(func() bool {
 					ids := p.a.ids.Get()
 					i := ids.Index(e.record.ID)
@@ -384,7 +386,7 @@ func (a *App) listenBar(shown *ui.Signal[*editor]) {
 				icon("captions", 16)
 				ui.Text(name).Style(s.NoWrap(true))
 			})
-			tool("file-pen-line", "详细编辑歌词", func() { a.openDesk(e) }).Tooltip("展开逐行与逐字编辑  ·  Ctrl+L")
+			tool("file-pen-line", "详细编辑歌词", func() { a.openDesk(e) }).Tooltip(keyText("展开逐行与逐字编辑  ·  Ctrl+L"))
 		})
 	})
 }

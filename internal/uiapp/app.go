@@ -32,19 +32,20 @@ type draft struct {
 	hasLyrics, lyricsKnown bool
 }
 type editor struct {
-	lyricsOnly bool
-	external   organize.Artwork
-	record     media.Record
-	patch      media.Patch
-	cover      *ui.Signal[*ui.Bitmap]
-	version    *ui.Signal[int]
-	fields     *ui.Signal[int]
-	sidecars   *ui.Signal[[]string]
-	sidecarCtx context.Context
-	receipt    media.Receipt
-	stale      bool
-	lyricKey   *ui.Signal[string]
-	echo       []echo.Detail
+	diskGallery, galleryLabel string
+	lyricsOnly                bool
+	external                  organize.Artwork
+	record                    media.Record
+	patch                     media.Patch
+	cover                     *ui.Signal[*ui.Bitmap]
+	version                   *ui.Signal[int]
+	fields                    *ui.Signal[int]
+	sidecars                  *ui.Signal[[]string]
+	sidecarCtx                context.Context
+	receipt                   media.Receipt
+	stale                     bool
+	lyricKey                  *ui.Signal[string]
+	echo                      []echo.Detail
 }
 
 func (e *editor) values(k string) []string {
@@ -102,41 +103,47 @@ type question struct {
 	chooseAlternative      func()
 }
 type App struct {
-	choices         toolChoices
-	mode            *ui.Signal[int]
-	hideTips        *ui.Signal[bool]
-	practice        *ui.Signal[bool]
-	prefs           preferenceWriter
-	updates         *updatePanel
-	hideEcho        *ui.Signal[bool]
-	work            *tagWorkbench
-	journal         *draftJournal
-	recovering      *workbenchCopy
-	recoveryReady   *ui.Signal[bool]
-	resumeCount     int
-	initErr         error
-	draftSeq        uint64
-	qq, amll, smart *ui.Signal[bool]
-	cell            *ui.Signal[cellTarget]
-	submitCell      func(then func())
-	plan            *ui.Signal[*reviewPlan]
-	organizer       *ui.Signal[*organizer]
-	past, future    []draftStep
-	db              *library.Store
-	ctx             context.Context
-	close           context.CancelFunc
-	win             *mygo.Window
-	c               *ui.Context
-	args            []string
-	completion      *echoCompletion
-	echoSaves       *echoReceipts
-	echoJournal     *echo.SaveJournal
-	online          onlineClient
-	player          *playback
-	thumbs          *artCache
-	reduceMotion    *ui.Signal[bool]
-	loader          trackLoader
-	opening         *ui.Signal[openingProgress]
+	choices                  toolChoices
+	mode                     *ui.Signal[int]
+	hideTips                 *ui.Signal[bool]
+	practice                 *ui.Signal[bool]
+	prefs                    preferenceWriter
+	updates                  *updatePanel
+	hideEcho                 *ui.Signal[bool]
+	work                     *tagWorkbench
+	journal                  *draftJournal
+	recovering               *workbenchCopy
+	recoveryReady            *ui.Signal[bool]
+	resumeCount, repairCount int
+	initErr                  error
+	archiveRecovered         bool
+	draftSeq                 uint64
+	qq, amll, smart          *ui.Signal[bool]
+	cell                     *ui.Signal[cellTarget]
+	submitCell               func(then func())
+	plan                     *ui.Signal[*reviewPlan]
+	organizer                *ui.Signal[*organizer]
+	physical                 *ui.Signal[*physicalRequest]
+	past, future             []draftStep
+	db                       *library.Store
+	ctx                      context.Context
+	close                    context.CancelFunc
+	win                      *mygo.Window
+	c                        *ui.Context
+	args                     []string
+	documents                []string
+	flushDocuments           func()
+	documentOverflow         bool
+	openingLyric             *ui.Signal[bool]
+	completion               *echoCompletion
+	echoSaves                *echoReceipts
+	echoJournal              *echo.SaveJournal
+	online                   onlineClient
+	player                   *playback
+	thumbs                   *artCache
+	reduceMotion             *ui.Signal[bool]
+	loader                   trackLoader
+	opening                  *ui.Signal[openingProgress]
 
 	ids                                                  *ui.Signal[library.Order]
 	counts                                               *ui.Signal[library.Counts]
@@ -152,6 +159,7 @@ type App struct {
 	failure, status                                      *ui.Signal[string]
 	list                                                 *ui.ListElement[int64, int64]
 	searchField                                          *ui.TextInputElement
+	focusLyrics                                          *ui.Signal[int64]
 	focusResults                                         bool
 	queryCancel, scanCancel                              context.CancelFunc
 	querySeq                                             int
@@ -181,83 +189,97 @@ type App struct {
 	jobCancel                                            context.CancelFunc
 	allowClose                                           bool
 	openEcho                                             *ui.Signal[bool]
+	echoAnalysis                                         *ui.Signal[*echoAnalysisRequest]
 	timeEdit, conflict                                   *ui.Signal[*editor]
 	studio                                               *ui.Signal[*lyricDesk]
 	lastEcho                                             *ui.Signal[bool]
 }
 
 func New(db *library.Store, args []string) *App {
-	ctx, cancel := context.WithCancel(context.Background())
-	b := ui.NewSignal[bool]
-	str := ui.NewSignal[string]
-	threshold, _ := strconv.Atoi(db.Preference("threshold"))
-	threshold = match.Threshold(threshold)
-	parallel, _ := strconv.Atoi(db.Preference("parallel"))
-	if parallel < 1 || parallel > maxParallel {
-		parallel = defaultParallel
+	return PrepareEditor(db, args)()
+}
+
+// Keep index I/O off the native window thread. Only create MyGo signals
+// when the returned constructor runs on the window thread.
+func PrepareEditor(db *library.Store, args []string) func() *App {
+	archiveRecovered, archiveErr := db.RecoverArchive(context.Background())
+	pref, prefErr := db.Preferences()
+	_, remaining, initialErr := db.RecoveryHint()
+	ids, sheet, err := db.BeginEditing()
+	repairs, repairErr := db.PendingRepairs()
+	return func() *App {
+		ctx, cancel := context.WithCancel(context.Background())
+		b := ui.NewSignal[bool]
+		str := ui.NewSignal[string]
+		threshold, _ := strconv.Atoi(pref("threshold"))
+		threshold = match.Threshold(threshold)
+		parallel, _ := strconv.Atoi(pref("parallel"))
+		if parallel < 1 || parallel > maxParallel {
+			parallel = defaultParallel
+		}
+		a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(pref("echoBatch") != ""),
+			page:         ui.NewSignal(workspacePage),
+			practice:     b(false),
+			studio:       ui.NewSignal[*lyricDesk](nil),
+			openingLyric: b(false),
+			loader:       trackLoader{slots: make(chan struct{}, 3)}, multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
+			ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
+			filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false), focusLyrics: ui.NewSignal(int64(0)),
+			status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
+			pages: make(map[int64]*page), epoch: ui.NewSignal(0), checked: newSelection(), dirty: ui.NewSet[int64](), drafts: map[int64]draft{}, selectAll: b(false),
+			appearance: newAppearance(pref), backup: b(pref("backup") != "false"), auto: b(pref("auto") == "true"), emptyOnly: b(pref("emptyOnly") != "false"),
+			pinyin:       b(pref("preferPinyin") == "true"),
+			reduceMotion: b(pref("reduceMotion") == "true"),
+			threshold:    ui.NewSignal(threshold), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
+			tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
+		}
+		a.journal = &draftJournal{store: db}
+		a.opening = ui.NewSignal(openingProgress{})
+		a.recoveryReady = b(sheet)
+		a.resumeCount = remaining
+		a.repairCount = repairs
+		a.initErr = errors.Join(initialErr, err, prefErr, repairErr, archiveErr)
+		a.archiveRecovered = archiveRecovered
+		for _, id := range ids {
+			a.drafts[id] = draft{onDisk: true}
+		}
+		if len(ids) > 0 {
+			a.dirty.Replace(ids...)
+		}
+		a.work = newWorkbench(pref(viewSettingsKey))
+		a.updates = newUpdatePanel(pref)
+		a.hideEcho = b(pref("hideEcho") == "true")
+		a.echoAnalysis = ui.NewSignal[*echoAnalysisRequest](nil)
+		a.restoreChoices(pref)
+		a.plan = ui.NewSignal[*reviewPlan](nil)
+		a.organizer = ui.NewSignal[*organizer](nil)
+		a.physical = ui.NewSignal[*physicalRequest](nil)
+		a.cell = ui.NewSignal(cellTarget{})
+		a.qq = b(pref("qq") == "true")
+		a.amll = b(pref("amll") == "true")
+		a.smart = b(pref("smart") == "true")
+		return a
 	}
-	a := &App{parallel: ui.NewSignal(parallel), db: db, ctx: ctx, close: cancel, args: args, online: match.NewClient(), openEcho: b(false), lastEcho: b(db.Preference("echoBatch") != ""),
-		page:     ui.NewSignal(workspacePage),
-		practice: b(false),
-		studio:   ui.NewSignal[*lyricDesk](nil),
-		loader:   trackLoader{slots: make(chan struct{}, 3)}, multi: b(false), selectedAnchor: -1, timeEdit: ui.NewSignal[*editor](nil), conflict: ui.NewSignal[*editor](nil),
-		ids: ui.NewSignalFunc(library.Order{}, nil), counts: ui.NewSignal(library.Counts{}), active: ui.NewSignal(int64(0)), snapshots: b(false),
-		filter: str("all"), search: str(""), sort: str(""), tab: str("tags"), desc: b(false),
-		status: str(""), failure: str(""), current: ui.NewSignal[*editor](nil), scanning: b(false), loading: b(true), dragging: b(false), writing: b(false), querying: b(false),
-		pages: make(map[int64]*page), epoch: ui.NewSignal(0), checked: newSelection(), dirty: ui.NewSet[int64](), drafts: map[int64]draft{}, selectAll: b(false),
-		appearance: newAppearance(db.Preference), backup: b(db.Preference("backup") != "false"), auto: b(db.Preference("auto") == "true"), emptyOnly: b(db.Preference("emptyOnly") != "false"),
-		pinyin:       b(db.Preference("preferPinyin") == "true"),
-		reduceMotion: b(db.Preference("reduceMotion") == "true"),
-		threshold:    ui.NewSignal(threshold), help: b(false), quit: b(false), prompt: ui.NewSignal[*question](nil),
-		tableReview: ui.NewSignal[*library.TablePreview](nil), popMatch: ui.NewSignal[*matchPanel](nil), batch: ui.NewSignal[*batchPanel](nil), report: ui.NewSignal[*jobReport](nil),
-	}
-	a.journal = &draftJournal{store: db}
-	a.opening = ui.NewSignal(openingProgress{})
-	sheet, remaining, initialErr := db.RecoveryHint()
-	a.recoveryReady = b(sheet)
-	a.resumeCount = remaining
-	ids, err := db.DraftIDs()
-	a.initErr = errors.Join(initialErr, err)
-	for _, id := range ids {
-		a.drafts[id] = draft{onDisk: true}
-	}
-	if len(ids) > 0 {
-		a.dirty.Replace(ids...)
-	}
-	a.work = newWorkbench(db.Preference(viewSettingsKey))
-	a.updates = newUpdatePanel(db.Preference)
-	a.hideEcho = b(db.Preference("hideEcho") == "true")
-	a.restoreChoices()
-	a.plan = ui.NewSignal[*reviewPlan](nil)
-	a.organizer = ui.NewSignal[*organizer](nil)
-	a.cell = ui.NewSignal(cellTarget{})
-	a.qq = b(db.Preference("qq") == "true")
-	a.amll = b(db.Preference("amll") == "true")
-	a.smart = b(db.Preference("smart") == "true")
-	return a
+}
+
+// WindowReady runs once both the native text services and editor exist.
+func (a *App) WindowReady() {
+	a.c.Post(func() {
+		if a.ctx.Err() != nil {
+			return
+		}
+		a.c.After(3*time.Second, func() {
+			if a.ctx.Err() == nil && a.updates.auto.Peek() && !a.updates.checked {
+				a.checkUpdate(true)
+			}
+		})
+		if supportsPinyin && a.pinyin.Peek() && !preferPinyin() {
+			a.c.Toast("微软拼音不可用，已沿用系统输入法")
+		}
+	})
 }
 func (a *App) Attach(w *mygo.Window) {
 	a.win = w
-	w.OnReadyToShow(func() {
-		a.c.Post(func() {
-			a.c.After(3*time.Second, func() {
-				if a.ctx.Err() == nil && a.updates.auto.Peek() && !a.updates.checked {
-					a.checkUpdate(true)
-				}
-			})
-		})
-	})
-	if a.pinyin.Peek() {
-		// TSF needs the window's text services to be initialized. Apply the
-		// preference once, so manual switches during editing always win.
-		w.OnReadyToShow(func() {
-			a.c.Post(func() {
-				if !preferPinyin() {
-					a.c.Toast("微软拼音不可用，已沿用系统输入法")
-				}
-			})
-		})
-	}
 	w.OnClose(func(e *mygo.CloseEvent) {
 		if a.updates.phase.Peek() == installing {
 			e.PreventDefault()
@@ -290,6 +312,7 @@ func (a *App) Attach(w *mygo.Window) {
 	w.OnClosed(a.shutdown)
 }
 func (a *App) shutdown() {
+	a.answerEcho(false)
 	if a.journal != nil {
 		a.journal.flush()
 	}
@@ -313,6 +336,7 @@ func (a *App) ask(title, detail, confirm string, fn func()) {
 
 func (a *App) connect() {
 	a.c = ui.Current()
+	a.watchDocuments()
 	a.watchChoices()
 	a.syncMotion()
 	a.applyTheme()
@@ -321,6 +345,9 @@ func (a *App) connect() {
 	a.player = newPlayback(a)
 	a.thumbs = newArtCache(a)
 	ui.Watch(a.active.Get, func(id, previous int64) {
+		if a.focusLyrics.Peek() != id {
+			a.focusLyrics.Set(0)
+		}
 		if previous != 0 && previous == a.refreshOnLeave && id != previous && !a.querying.Peek() {
 			a.refresh(0, false)
 		}
@@ -366,12 +393,20 @@ func (a *App) connect() {
 	if a.initErr != nil {
 		a.notice(a.initErr)
 	}
+	if a.archiveRecovered {
+		a.c.Post(func() { a.c.Toast("已回退上次中断的目录归档，文件和索引保持原布局") })
+	}
 	if a.recoveryReady.Peek() {
 		a.c.Post(func() { a.c.ToastAction("有未完成的歌词编辑", "恢复工作台", a.restoreWorkbench) })
 	}
 	if n := len(a.drafts); n > 0 {
 		a.c.Post(func() {
 			a.c.ToastAction("已恢复 "+count(n)+" 首草稿", "查看", func() { a.search.Set(""); a.filter.Set("dirty") })
+		})
+	}
+	if n := a.repairCount; n > 0 {
+		a.c.Post(func() {
+			a.c.ToastAction(count(n)+" 首歌曲已写入，索引待修复", "修复索引", a.repairIndexes)
 		})
 	}
 	if n := a.resumeCount; n > 0 {
@@ -384,7 +419,7 @@ func (a *App) connect() {
 	if a.completion != nil {
 		a.c.Post(a.openEchoSelection)
 	} else if len(a.args) != 0 {
-		a.c.Post(func() { a.importSources(a.args, true) })
+		a.c.Post(func() { a.openLaunchSources(a.args) })
 	}
 }
 
@@ -438,9 +473,19 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 		var recovered map[int64]*library.DraftView
 		var err error
 		if len(restore) > 0 {
-			recovered, err = a.db.DraftViews(ctx, restore)
-			for _, view := range recovered {
-				views = append(views, view)
+			recovered = make(map[int64]*library.DraftView, len(restore))
+			progress := a.openingReporter(ctx, seq, "正在恢复草稿", false)
+			for page := range slices.Chunk(restore, 128) {
+				progress(len(recovered), len(restore))
+				var batch map[int64]*library.DraftView
+				batch, err = a.db.DraftViews(ctx, page)
+				if err != nil {
+					break
+				}
+				for id, view := range batch {
+					recovered[id] = view
+					views = append(views, view)
+				}
 			}
 		}
 		if err == nil && starting {
@@ -457,7 +502,7 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			field := strings.TrimPrefix(q.Sort, "field/")
 			var progress func(int, int)
 			if starting {
-				progress = a.openingReporter(ctx, seq, "正在按"+fieldName(field)+"排序", true)
+				progress = a.openingReporter(ctx, seq, "正在按"+displayField(field)+"排序", true)
 			}
 			result.IDs, err = sortedSource.orderByField(ctx, result.IDs, field, q.Desc, progress)
 		}
@@ -496,6 +541,10 @@ func (a *App) refreshAndOpen(delay time.Duration, reset bool, target int64, reco
 			a.querying.Set(false)
 			a.revealTarget = 0
 			if err != nil {
+				if a.completion != nil && a.completion.scope != nil {
+					a.answerEcho(false)
+					a.completion = nil
+				}
 				a.notice(err)
 				return
 			}
@@ -676,8 +725,10 @@ func (a *App) importSources(paths []string, startup bool) {
 	a.clearChecks()
 	a.filter.Set("all")
 	a.search.Set("")
+	initial := a.active.Peek()
 	go func() {
 		defer cancel()
+		files := len(paths) > 1 && !slices.ContainsFunc(paths, func(path string) bool { return !media.Supported(path) })
 		last := time.Time{}
 		p, opened, err := a.db.OpenForEdit(ctx, paths, func(p library.Progress) {
 			update := time.Since(last) > 1100*time.Millisecond && p.Stored > 0 && (p.Seen > 1 || len(paths) > 1 || !media.Supported(paths[0]))
@@ -695,7 +746,9 @@ func (a *App) importSources(paths []string, startup bool) {
 			a.scanning.Set(false)
 			a.status.Set("")
 			var target int64
-			if err == nil && len(paths) == 1 && media.Supported(paths[0]) && p.Seen == 1 && p.Failed == 0 && a.filter.Peek() == "all" && a.search.Peek() == "" {
+			if err == nil && a.filter.Peek() == "all" && a.search.Peek() == "" &&
+				(len(paths) == 1 && media.Supported(paths[0]) && p.Seen == 1 && p.Failed == 0 ||
+					files && a.active.Peek() == initial && a.sort.Peek() == "" && !a.desc.Peek()) {
 				target = p.FirstID
 			}
 			a.rhythmID = 0
@@ -710,7 +763,10 @@ func (a *App) importSources(paths []string, startup bool) {
 			if startup && target != 0 && opened != nil {
 				return
 			}
-			summary := fmt.Sprintf("已索引 %s 首，跳过 %s 首", count(p.Stored), count(p.Skipped))
+			summary := fmt.Sprintf("已索引 %s 首", count(p.Stored))
+			if p.Skipped > 0 {
+				summary += " · 跳过 " + count(p.Skipped) + " 首"
+			}
 			if p.ManualRhythm {
 				summary = "已临时打开音游歌曲，仅支持歌词补全"
 			} else if p.Blocked > 0 {

@@ -152,6 +152,16 @@ func (src fieldSource) common(ctx context.Context, ids []int64) *sharedSummary {
 
 func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*ui.Signal[string], empty *ui.Signal[bool]) {
 	state := ui.NewSignal[*sharedSummary](nil)
+	// The footer must see fields revealed later by "更多字段" too.
+	for _, pair := range batchFieldPairs {
+		for _, k := range pair {
+			var initial string
+			if p.form != nil {
+				initial = p.form.text[k]
+			}
+			fields[k] = ui.NewSignal(initial)
+		}
+	}
 	// Keep a returned form and actionable shared values visible. Never
 	// submit an input that the simplified form has collapsed.
 	const commonRows = 2
@@ -176,7 +186,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 		return false
 	}).Get
 	compact := func() bool { return !showAll() }
-	panel.Style(s.Width(624), s.MaxWidth(s.Percent(94)), s.Height(666), s.Gap(11), s.When(compact, s.Height(485)))
+	panel.Style(s.Width(624), s.MaxWidth(s.Percent(94)), s.Height(636), s.Gap(11), s.When(compact, s.Height(455)))
 	loading := ui.NewSignal(false)
 	ctx, stop := context.WithCancel(a.ctx)
 	ui.OnCleanup(stop)
@@ -202,25 +212,31 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 		start()
 	}
 	ui.Row().Style(s.Gap(8), s.NoShrink(true), s.Height(31)).Children(func() {
+		ui.Text("已选 "+count(p.targets.n)+" 首").Style(subhead, s.NoShrink(true))
 		ui.DynamicOn(state.Get, func(info *sharedSummary) {
 			if info == nil {
-				ui.Text(func() string {
-					if loading.Get() {
-						return "正在核对各字段…"
-					}
-					return "未填写的字段保持原值"
-				}).Style(label, grow)
-				action("", "查看共同值", gentle, start).Style(smallStyle).Disabled(loading.Get)
+				ui.Spacer()
+				ui.Show(loading.Get, func() {
+					ui.Text("正在核对共同值…").Style(caption)
+				}, func() {
+					action("", "查看共同值", gentle, start).Style(smallStyle)
+				})
 			} else {
-				line := fmt.Sprintf("已核对 %d 首", info.checked)
+				var notes []string
 				if info.excluded > 0 {
-					line += fmt.Sprintf(" · 跳过 %d 份草稿", info.excluded)
+					notes = append(notes, fmt.Sprintf("%d 首已有草稿，已跳过", info.excluded))
 				}
 				if info.failed > 0 {
-					line += fmt.Sprintf(" · %d 首未核对", info.failed)
+					notes = append(notes, fmt.Sprintf("%d 首未核对", info.failed))
 				} else {
-					line += " · 点击同值可补空"
+					for k, group := range info.fields {
+						if group.missing > 0 && group.text(k) != "" {
+							notes = append(notes, "点击同值可补空")
+							break
+						}
+					}
 				}
+				line := strings.Join(notes, " · ")
 				ui.Text(line).Style(caption, grow).Tooltip(first(info.problem, line))
 			}
 		})
@@ -247,12 +263,7 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 		fieldPair := func(pair [2]string) {
 			ui.Row().Style(s.Gap(16), s.NoShrink(true)).Children(func() {
 				for _, k := range pair {
-					var initial string
-					if p.form != nil {
-						initial = p.form.text[k]
-					}
-					v := ui.NewSignal(initial)
-					fields[k] = v
+					v := fields[k]
 					ui.Column().Style(grow, s.Gap(4)).Children(func() {
 						ui.Row().Style(s.Height(23), s.Gap(6)).Children(func() {
 							ui.Text(fieldName(k)).Style(label, s.NoShrink(true))
@@ -268,22 +279,25 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 									return
 								}
 								group := info.fields[k]
+								if group.present == 0 {
+									return
+								}
 								shared := group.text(k)
 								if shared == "" || group.missing == 0 || info.failed > 0 {
 									ui.Text(group.label()).Style(caption).Tooltip(first(shared, group.label()))
 								} else {
 									action("", group.label(), ghost, func() {
-										if v.Peek() != "" && v.Peek() != shared {
-											a.c.Toast("请先清空此输入框")
-											return
-										}
 										v.Set(shared)
 										empty.Set(true)
-									}).Style(smallStyle, s.Height(24), s.TextColor(blue), s.Background(tint), s.Padding(0, 6)).Tooltip("填入「" + shared + "」并开启仅填空")
+									}).Disabled(func() bool { return v.Get() != "" && v.Get() != shared }).
+										Style(smallStyle, s.Height(24), s.TextColor(blue), s.Background(tint), s.Padding(0, 6)).Tooltip("填入「" + shared + "」并开启仅填空")
 								}
 							})
 						})
-						ui.TextInput(v).Placeholder("保持原值").Label("批量"+fieldName(k)).Style(fieldStyle, s.Height(35), s.Width(s.Fill))
+						field := ui.TextInput(v).Placeholder("保持原值").Label("批量"+fieldName(k)).Style(fieldStyle, s.Height(35), s.Width(s.Fill))
+						if p.form == nil && k == batchFieldPairs[0][0] {
+							field.AutoFocus()
+						}
 					})
 				}
 			})
@@ -302,6 +316,6 @@ func (a *App) commonFields(p *batchPanel, panel ui.Element, fields map[string]*u
 	})
 	ui.Row().Style(s.Gap(14), s.NoShrink(true)).Children(func() {
 		ui.Checkbox(empty, "只填入空字段")
-		ui.Text("未填写的字段不变。艺术家和流派用「；」分隔多值。").Style(caption, grow)
+		ui.Text("多个艺术家或流派用中文分号分隔").Style(caption, grow)
 	})
 }

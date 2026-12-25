@@ -1,5 +1,6 @@
-param([switch]$Test,[switch]$ResourcesOnly,[switch]$Package)
+param([switch]$Test,[switch]$ResourcesOnly,[switch]$Package,[switch]$Workshop)
 $ErrorActionPreference = 'Stop'
+if ($Workshop -and ($Package -or $ResourcesOnly)) { throw 'Build the Workshop edition separately with -Workshop.' }
 Push-Location -LiteralPath $PSScriptRoot
 try {
     & ./tools/with-build-env.ps1 {
@@ -24,14 +25,23 @@ try {
             go test "-modfile=$modfile" -tags 'sqlite_fts5,meiko_native' -timeout 20s ./... github.com/egoist/mygo/internal/windows github.com/egoist/mygo/internal/raster
             if ($LASTEXITCODE) { throw 'Tests failed.' }
         }
-        go build "-modfile=$modfile" -trimpath -tags 'sqlite_fts5,meiko_native' -ldflags '-s -w -H=windowsgui' -o build/MeikoTag.exe .
+        $flags = '-s -w -H=windowsgui'
+        $outputExe = 'build/MeikoTag.exe'
+        if ($Workshop) {
+            $flags += ' -X meikotag/internal/uiapp.updateChannel=workshop'
+            # A fresh directory keeps previous builds and local files out of Steam.
+            $stage = Join-Path $PSScriptRoot ("build/workshop/" + [IO.Path]::GetRandomFileName())
+            $content = (New-Item -ItemType Directory -Path "$stage/content").FullName
+            $outputExe = Join-Path $content 'MeikoTag.exe'
+        }
+        go build "-modfile=$modfile" -trimpath -tags 'sqlite_fts5,meiko_native' -ldflags $flags -o $outputExe .
         if ($LASTEXITCODE) { throw 'Build failed.' }
-        if ($Package) {
+        if ($Package -or $Workshop) {
             # Keep the portable guide self-contained without bundling the
             # repository's high-DPI screenshots in every Windows download.
             $revision = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } elseif ($env:GITHUB_SHA) { $env:GITHUB_SHA } else { 'main' }
             $repo = 'https://github.com/Moekotori/meikotag'
-            $package = @('build/MeikoTag.exe','LICENSE','licenses')
+            $package = @('LICENSE','licenses')
             foreach ($name in 'README.md', 'GUIDE.md', 'docs/audio-formats.md', 'PERFORMANCE.md', 'THIRD_PARTY.md') {
                 $text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))
                 $text = $text -replace '(?m)^!\[[^\]]*\]\(docs/[^)]+\)\r?\n\r?\n',''
@@ -45,9 +55,14 @@ try {
                 [IO.File]::WriteAllText($output,$text,[Text.UTF8Encoding]::new($false))
                 $package += $output
             }
-            Compress-Archive -LiteralPath $package -DestinationPath build/MeikoTag-windows-x64.zip -Force
+            if ($Workshop) {
+                Copy-Item -LiteralPath $package -Destination $content -Recurse
+                & ./tools/workshop/package.ps1 -Content $content
+            } else {
+                Compress-Archive -LiteralPath (@($outputExe) + $package) -DestinationPath build/MeikoTag-windows-x64.zip -Force
+            }
         }
-        Get-Item -LiteralPath build/MeikoTag.exe | Select-Object FullName,Length,LastWriteTime
+        Get-Item -LiteralPath $outputExe | Select-Object FullName,Length,LastWriteTime
     }
 } finally {
     Pop-Location

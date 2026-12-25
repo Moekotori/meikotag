@@ -91,7 +91,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 				which.Set(0)
 			}
 		})
-	} else if p.opt.transfer == nil {
+	} else if p.opt.transfer == nil && p.opt.batch == nil {
 		p.onlyProblems.Set(a.choices.OnlyProblems)
 		remember(a, p.onlyProblems, &a.choices.OnlyProblems)
 	}
@@ -103,6 +103,12 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 		}
 	}
 	title := modeLabel(p.opt.mode) + "  ·  核对差异"
+	if j := p.opt.batch; j != nil && j.confirmation != nil {
+		title = "保存全部草稿  ·  核对差异"
+		if j.confirmation.selected {
+			title = "保存所选草稿  ·  核对差异"
+		}
+	}
 	if p.opt.returnTo != nil {
 		title = p.opt.returnTo.mode + "  ·  核对差异"
 	}
@@ -142,9 +148,21 @@ func (p *reviewPlan) swapTrackCredits() {
 }
 
 func (a *App) planToolbar(p *reviewPlan, close func()) {
+	skippedDrafts := 0
+	if j := p.opt.batch; j != nil && !j.drafts && len(p.opt.pending) > 0 {
+		for i := range p.rows {
+			row := &p.rows[i]
+			if _, ok := p.opt.pending[row.original.ID]; ok && row.problem == "" && row.proposal.Empty() {
+				skippedDrafts++
+			}
+		}
+	}
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
 		ui.Text(func() string {
 			summary := fmt.Sprintf("已勾选 %d / %d 首", p.selectedCount(), len(p.rows))
+			if skippedDrafts > 0 {
+				summary += fmt.Sprintf(" · %d 首已有草稿，已跳过", skippedDrafts)
+			}
 			if p.opt.mode == renameMode {
 				summary += p.linkSummary()
 			}
@@ -172,6 +190,8 @@ func (a *App) planToolbar(p *reviewPlan, close func()) {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.work.dialog.Set(p.opt.backTo) }).Style(smallStyle)
 		} else if p.opt.batch != nil && p.opt.batch.form != nil {
 			action("arrow-left", "返回调整", ghost, func() { close(); a.batch.Set(&p.opt.batch.batchPanel) }).Style(smallStyle)
+		} else if j := p.opt.batch; j != nil && j.confirmation != nil {
+			action("arrow-left", "返回保存范围", ghost, func() { close(); a.batch.Set(&j.batchPanel) }).Style(smallStyle)
 		}
 		p.reviewChoices(a)
 		action("check-check", "勾选可用项", ghost, func() {
@@ -191,15 +211,12 @@ func (a *App) planToolbar(p *reviewPlan, close func()) {
 }
 
 func (a *App) planFooter(p *reviewPlan, close func()) {
-	hint := "只暂存勾选的差异。保存前可用 Ctrl+Z 撤销整组。"
-	ok := "暂存所选"
-	if p.opt.mode == saveMode {
-		hint = "只写入勾选歌曲的全部草稿。未勾选的草稿会保留。"
-		ok = "写入所选"
-		if !a.backup.Peek() {
-			hint = "已关闭备份，写入后不能恢复上一版。"
-		}
+	if p.opt.batch != nil {
+		a.batchFooter(p, close)
+		return
 	}
+	hint := keyText("保存前可用 Ctrl+Z 撤销整组修改。")
+	ok := "暂存所选"
 	if p.opt.mode == renameMode {
 		hint = "确认后一起改名并更新歌单路径。歌单原件保存在各自目录的 .meikotag-backups 中。"
 		ok = "确认重命名"
@@ -213,11 +230,40 @@ func (a *App) planFooter(p *reviewPlan, close func()) {
 		action("", "取消", button, close)
 		accept := func() { a.acceptPlan(p) }
 		none := func() bool { return p.selectedCount() == 0 }
-		if p.opt.mode == saveMode || p.opt.mode == renameMode {
+		if p.opt.mode == renameMode {
 			action("check-check", ok, primary, accept).Disabled(none)
 		} else {
 			dialogAction("check-check", ok, accept, none)
 		}
+	})
+}
+
+func (a *App) batchFooter(p *reviewPlan, close func()) {
+	drafts := p.opt.batch.drafts
+	n := ui.NewMemo(p.selectedCount).Get
+	none := func() bool { return n() == 0 }
+	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
+		a.backupNote()
+		ui.Spacer()
+		stage := "存为草稿"
+		if p.more() > 0 {
+			stage = "存为草稿并继续"
+			action("", "跳过本批", ghost, func() { a.nextReviewPage(p) })
+		}
+		action("", "取消", ghost, close)
+		if !drafts {
+			accept := func() { a.acceptPlan(p) }
+			dialogSubmit(accept, none)
+			action("", stage, button, accept).Disabled(none).Tooltip(keyText("存为草稿  ·  Ctrl+Enter"))
+		}
+		// Only an explicit click on this button can write. Ctrl+Enter is
+		// reserved for staging, even when the primary action is Save.
+		ui.Button(func() string {
+			if p.more() > 0 {
+				return "保存本批 " + count(n()) + " 首并继续"
+			}
+			return "保存所选 " + count(n()) + " 首"
+		}).Style(primary, s.NoShrink(true)).Disabled(none).OnClick(func() { a.commitPlan(p, !drafts) })
 	})
 }
 
@@ -227,7 +273,12 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 	if workbench && r.problem == "" {
 		a.reviewSong(r, p.opt.mode == actionsMode)
 	} else {
-		ui.Text(filepath.Base(r.original.Path)).Style(subhead).Tooltip(r.original.Path)
+		ui.Row().Style(s.Gap(7), s.NoShrink(true), s.Align(s.Center)).Children(func() {
+			ui.Text(filepath.Base(r.original.Path)).Style(subhead, grow).Tooltip(r.original.Path)
+			if r.original.Path != "" && r.problem == "" {
+				a.previewPhysical(r)
+			}
+		})
 	}
 	if r.problem != "" {
 		ui.Text(r.problem).Style(label, s.TextColor(amber), s.MaxLines(4)).Tooltip(r.problem)
@@ -283,7 +334,11 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 				info += "   /   本地 " + timeCode(r.original.Millis)
 			}
 			ui.Text(info).Style(caption).Tooltip(info)
+			p.workMenu(i, l.Index)
 		}
+	}
+	if r.tone != nil {
+		a.toneControls(p, r)
 	}
 	if p.opt.mode == renameMode {
 		showLinkedRename(r.rename)
@@ -343,6 +398,14 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 								r.omitted = map[string]bool{}
 							}
 							r.omitted[k] = !on.Peek()
+							for old, dest := range r.gainTargets {
+								if dest == k && r.omitted[k] {
+									r.omitted[old] = true
+								}
+							}
+							if dest := r.gainTargets[k]; dest != "" && on.Peek() {
+								r.omitted[dest] = false
+							}
 							if workbench {
 								if len(p.rows) == 1 {
 									r.selected = r.ready()

@@ -14,7 +14,29 @@ import (
 	"meikotag/internal/media"
 )
 
+func ReleaseKey(t media.Tags) string {
+	if t.HasIDConflict() || len(t["DISCOGS_RELEASE_ID"]) > 1 {
+		return ""
+	}
+	if mb := t.First("MUSICBRAINZ_ALBUMID"); mb != "" {
+		return "mb:" + fold(mb)
+	}
+	if dg := t.First("DISCOGS_RELEASE_ID"); dg != "" {
+		return "discogs:" + dg
+	}
+	return ""
+}
+
+// On a disc with track 0 the total counts that track too.
+func lastCount(highest int, numbers map[int]bool) int {
+	if numbers[0] {
+		return highest + 1
+	}
+	return highest
+}
+
 type Health struct {
+	ByRelease bool
 	// The caller owns image decoding and the scan's memory and I/O budget.
 	// Invoke only for distinct bytes encountered during a deep inspection.
 	CompareCovers func(first int, other []byte) (similar, known bool)
@@ -60,7 +82,13 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 	if len(missing) > 0 {
 		flag("标签缺失", "缺少"+strings.Join(missing, "、"))
 	}
-	if t.HasIDConflict() || len(t["ISRC"]) > 1 {
+	if why := t.CreditWarning(); why != "" {
+		flag("署名待核对", why)
+	}
+	if t.ConflictingValue("MOVEMENT") || t.ConflictingValue("MOVEMENTNUMBER") || t.ConflictingValue("MOVEMENTTOTAL") {
+		flag("乐章待核对", "存在不同乐章名或编号，请核对所属作品")
+	}
+	if t.HasIDConflict() || len(t["ISRC"]) > 1 || t.ConflictingValue("DISCOGS_RELEASE_ID") {
 		flag("标识冲突", "存在多个录音或发行标识")
 	}
 	for _, s := range []string{r.Title, r.Artist, r.Album, t.First("ALBUMARTIST")} {
@@ -130,8 +158,13 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 	if folder != "" {
 		dir = filepath.Dir(dir)
 	}
-	release := fold(t.First("MUSICBRAINZ_ALBUMID"))
+	release := fold(t.First("MUSICBRAINZ_ALBUMID") + "\x00" + t.First("DISCOGS_RELEASE_ID") + "\x00" + t.First("MUSICBRAINZ_RELEASEGROUPID"))
 	key := dir + "\x00" + fold(strings.TrimSpace(r.Album))
+	if h.ByRelease {
+		if id := ReleaseKey(t); id != "" {
+			key = id
+		}
+	}
 	credit := fold(strings.Join(t["ALBUMARTIST"], " / "))
 	date := t.First("DATE")
 	a := h.byAlbum[key]
@@ -186,7 +219,7 @@ func (h *Health) Check(i int, r media.Record, deep bool) {
 		d = &healthDisc{numbers: map[int]bool{}}
 		a.discs[dn] = d
 	}
-	n, total, ok := trackPair(t.First("TRACKNUMBER"), t.First("TRACKTOTAL"))
+	n, total, ok := Ordinal(t.First("TRACKNUMBER"), t.First("TRACKTOTAL"), true)
 	ok = ok && !t.ConflictingValue("TRACKNUMBER") && !t.ConflictingValue("TRACKTOTAL")
 	if !ok || total > 0 && d.total > 0 && total != d.total {
 		d.invalid = true
@@ -231,13 +264,13 @@ func (h *Health) Results(ctx context.Context) ([]Finding, error) {
 			if d.duplicate && (dup == 0 || dn < dup) {
 				dup = dn
 			}
-			if d.invalid || d.total > 0 && d.highest > d.total {
+			if d.invalid || d.total > 0 && lastCount(d.highest, d.numbers) > d.total {
 				if bad == 0 || dn < bad {
 					bad = dn
 				}
 				continue
 			}
-			if !a.fields && !d.duplicate && len(d.numbers) < max(d.total, d.highest) && (gap == 0 || dn < gap) {
+			if !a.fields && !d.duplicate && len(d.numbers) < max(d.total, lastCount(d.highest, d.numbers)) && (gap == 0 || dn < gap) {
 				gap = dn
 			}
 		}
@@ -250,7 +283,11 @@ func (h *Health) Results(ctx context.Context) ([]Finding, error) {
 		if gap != 0 {
 			d := a.discs[gap]
 			var absent []string
-			for n := 1; n <= max(d.total, d.highest) && len(absent) < 8; n++ {
+			end := max(d.total, lastCount(d.highest, d.numbers))
+			if d.numbers[0] {
+				end--
+			}
+			for n := 1; n <= end && len(absent) < 8; n++ {
 				if !d.numbers[n] {
 					absent = append(absent, strconv.Itoa(n))
 				}

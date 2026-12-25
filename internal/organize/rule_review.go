@@ -23,10 +23,16 @@ func (p *Program) CreditWarnings(files []media.Record) []string {
 }
 
 func trackPair(s, total string) (int, int, bool) {
-	v, inline, _ := strings.Cut(s, "/")
+	return Ordinal(s, total, false)
+}
+
+// Ordinal supports both separate totals and legacy 3/12 input. Zero
+// indicates a hidden track only when explicitly present, never a disc.
+func Ordinal(s, total string, track bool) (int, int, bool) {
+	v, inline, combined := strings.Cut(s, "/")
 	parse := func(v string) int { n, _ := strconv.Atoi(strings.TrimSpace(v)); return n }
 	n, count := parse(v), parse(total)
-	if inline != "" {
+	if combined {
 		t := parse(inline)
 		if t <= 0 || count != 0 && count != t {
 			return n, count, false
@@ -36,7 +42,8 @@ func trackPair(s, total string) (int, int, bool) {
 	if total != "" && parse(total) <= 0 {
 		return n, count, false
 	}
-	return n, count, n > 0 && (count == 0 || n <= count)
+	zero := strings.TrimSpace(v)
+	return n, count, (n > 0 || track && zero != "" && strings.Trim(zero, "0") == "") && n <= 99999 && count <= 99999 && (count == 0 || n <= count)
 }
 
 func reviewCredits(files []media.Record) []string {
@@ -55,8 +62,8 @@ func reviewCredits(files []media.Record) []string {
 		t := r.Tags
 		album := fold(strings.TrimSpace(t.First("ALBUM")))
 		key := filepath.Dir(r.Path) + "\x00" + album
-		if mb := t.First("MUSICBRAINZ_ALBUMID"); mb != "" {
-			key = "mb:" + fold(mb)
+		if id := ReleaseKey(t); id != "" {
+			key = id
 		}
 		g := groups[key]
 		if g == nil {
@@ -88,7 +95,7 @@ func reviewCredits(files []media.Record) []string {
 			d = &disc{numbers: map[int]bool{}}
 			g.discs[discNo] = d
 		}
-		n, total, ok := trackPair(t.First("TRACKNUMBER"), t.First("TRACKTOTAL"))
+		n, total, ok := Ordinal(t.First("TRACKNUMBER"), t.First("TRACKTOTAL"), true)
 		if !ok || d.numbers[n] || total > 0 && d.total > 0 && d.total != total {
 			if g.warning == "" {
 				g.warning = "音轨号缺失、重复或与总轨数不符，请核对专辑艺术家"
@@ -107,7 +114,7 @@ func reviewCredits(files []media.Record) []string {
 			continue
 		}
 		for _, d := range g.discs {
-			if len(d.numbers) != d.total || d.highest != d.total {
+			if len(d.numbers) != d.total || lastCount(d.highest, d.numbers) != d.total {
 				g.warning = "无法确认选中整碟，请核对专辑艺术家"
 				break
 			}

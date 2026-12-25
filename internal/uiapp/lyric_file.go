@@ -29,9 +29,10 @@ func (a *App) pickLyrics() {
 func (a *App) openLyricFile(path string) { a.openLyricFileAs(path, "") }
 
 func (a *App) openLyricFileAs(path, encoding string) {
-	if path == "" || a.writing.Peek() || a.studio.Peek() != nil {
+	if path == "" || a.writing.Peek() || a.studio.Peek() != nil || a.openingLyric.Peek() {
 		return
 	}
+	a.openingLyric.Set(true)
 	go func() {
 		doc, err := lyrics.Open(path, encoding)
 		if err == nil && doc.Alternative == nil {
@@ -39,6 +40,7 @@ func (a *App) openLyricFileAs(path, encoding string) {
 			return
 		}
 		a.c.Post(func() {
+			a.openingLyric.Set(false)
 			if a.studio.Peek() != nil || a.writing.Peek() {
 				return
 			}
@@ -47,6 +49,7 @@ func (a *App) openLyricFileAs(path, encoding string) {
 				return
 			}
 			a.chooseLyricEncoding(doc, func(chosen lyrics.Document) {
+				a.openingLyric.Set(true)
 				go a.prepareLyricFile(path, chosen)
 			})
 		})
@@ -81,6 +84,7 @@ func (a *App) prepareLyricFile(path string, doc lyrics.Document) {
 		b, err = lyrics.OpenSheet(nil, 0, lyrics.Main)
 	}
 	a.c.Post(func() {
+		a.openingLyric.Set(false)
 		if a.studio.Peek() != nil || a.writing.Peek() {
 			return
 		}
@@ -140,40 +144,48 @@ func (d *lyricDesk) chooseAudio() {
 			d.file.reference.Set(&editor{record: media.Record{Summary: t}})
 			d.book.Duration = t.Millis
 			d.mark(false, false)
-			d.a.c.Toast("仅用于试听 · " + filepath.Base(path))
 		})
 	}()
 }
 
-func (d *lyricDesk) saveCopy(text, ext string) bool {
+func (d *lyricDesk) saveCopy(text, ext string, saved func()) {
 	if len(d.invalid) > 0 {
 		d.a.c.Toast("请先修正标红的时间")
-		return false
+		return
 	}
 	src := d.sourcePath()
 	stem := lyrics.Stem(src)
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: d.a.win, Title: "另存为 UTF-8 歌词", DefaultPath: stem + "-edited." + ext, Filters: []mygo.FileFilter{{Name: "歌词文件", Extensions: []string{ext}}}})
 	if err != nil || path == "" {
 		d.a.notice(err)
-		return false
+		return
 	}
-	if e := lyrics.Export(path, text); e != nil {
-		d.a.notice(e)
-		return false
-	}
-	d.a.c.Toast("歌词已另存 · " + filepath.Base(path))
-	return true
+	d.a.exportLyricFile(path, text, saved)
 }
-func (d *lyricDesk) saveSeparate() {
+func (d *lyricDesk) saveSeparate() { d.saveSeparateCopy(false) }
+
+func (d *lyricDesk) saveSeparateCopy(leave bool) {
 	if d.file == nil {
 		return
+	}
+	rev := d.revision
+	saved := func() {
+		if d.a.studio.Peek() != d || d.revision != rev || len(d.invalid) > 0 {
+			return
+		}
+		d.file.saved = rev
+		if leave {
+			d.leave()
+		} else {
+			d.clearSnapshot()
+		}
 	}
 	if d.revision == 0 {
 		ext := strings.TrimPrefix(d.file.path[len(lyrics.Stem(d.file.path)):], ".")
 		if !lyrics.Writable(d.file.path) {
 			ext = lyrics.Extension(lyrics.Detect(d.file.raw))
 		}
-		d.saveCopy(d.file.raw, ext)
+		d.saveCopy(d.file.raw, ext, saved)
 		return
 	}
 	kind := d.book.Mode
@@ -204,7 +216,7 @@ func (d *lyricDesk) saveSeparate() {
 		}
 	}
 	if kind == lyrics.EchoJSON {
-		d.confirmFormat(kind, func() { d.saveEcho(true) })
+		d.confirmFormat(kind, func() { d.saveEcho(saved) })
 		return
 	}
 	text, err := d.book.Render(kind)
@@ -214,10 +226,7 @@ func (d *lyricDesk) saveSeparate() {
 	}
 	ext := lyrics.Extension(kind)
 	d.confirmFormat(kind, func() {
-		if d.saveCopy(text, ext) {
-			d.file.saved = d.revision
-			d.clearSnapshot()
-		}
+		d.saveCopy(text, ext, saved)
 	})
 }
 
@@ -240,8 +249,10 @@ func (d *lyricDesk) sourceDialog(panel ui.Element) {
 		}
 	}
 	value := ui.NewSignal(raw)
-	ui.Text("可直接粘贴多行内容。载入后按原文重新生成时间轴，未对齐的附加轨会保留。").Style(caption)
-	ui.TextArea(value).Placeholder("输入或粘贴歌词…").Style(fieldStyle, grow, s.Height(s.Fill), s.FontSize(15), s.LineHeight(1.65), s.Padding(14)).Label("多行歌词源文")
+	if raw != "" {
+		ui.Text("载入后重建时间轴，保留未对齐的附加轨。").Style(caption)
+	}
+	ui.TextArea(value).Placeholder("输入或粘贴歌词…").Style(fieldStyle, grow, s.Height(s.Fill), s.FontSize(15), s.LineHeight(1.65), s.Padding(14)).Label("多行歌词源文").AutoFocus()
 	ui.Row().Style(s.NoShrink(true), s.Gap(9)).Children(func() {
 		ui.Text(func() string {
 			v := value.Get()
@@ -254,7 +265,7 @@ func (d *lyricDesk) sourceDialog(panel ui.Element) {
 			} else if d.file != nil {
 				ext = lyrics.Extension(lyrics.Detect(value.Peek()))
 			}
-			d.saveCopy(value.Peek(), ext)
+			d.saveCopy(value.Peek(), ext, nil)
 		})
 		action("", "取消", button, func() { d.sourceOpen.Set(false) })
 		dialogAction("", "载入时间轴", func() {

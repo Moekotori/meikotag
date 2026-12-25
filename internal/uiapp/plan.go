@@ -27,6 +27,9 @@ const (
 )
 
 type planOptions struct {
+	lyricList             *lyricsSelection
+	groups                []int
+	tone                  *toneRequest
 	gain                  *gainRequest
 	gallery               media.PictureList
 	textOp                func(int, media.Record) (media.Patch, string, error)
@@ -44,6 +47,8 @@ type planOptions struct {
 	text                  string
 	playlistDir           string
 	tracks                []organize.Track
+	works                 map[int][]media.Tags
+	workChoice            map[int]int
 	cover                 []byte
 	pattern               *organize.Template
 	byDisc, totals, empty bool
@@ -51,10 +56,12 @@ type planOptions struct {
 	batch                 *job
 }
 type planFile struct {
-	caution   string
-	coverInfo string
-	original  media.Record
-	before    draft
+	gainTargets map[string]string
+	tone        *toneResult
+	caution     string
+	coverInfo   string
+	original    media.Record
+	before      draft
 	// proposal is retained separately so a skipped field can be re-enabled.
 	proposal              media.Patch
 	omitted               map[string]bool
@@ -95,8 +102,14 @@ func (r *planFile) patch() media.Patch {
 			p.ChangeCover = false
 			p.Cover = nil
 			p.Pictures = nil
+			p.PictureBase = ""
 		} else {
 			delete(p.Tags, k)
+		}
+	}
+	for old, target := range r.gainTargets {
+		if r.omitted[target] {
+			delete(p.Tags, old)
 		}
 	}
 	return p
@@ -109,7 +122,7 @@ func (r *planFile) ready() bool {
 		return true
 	}
 	for k := range r.proposal.Tags {
-		if !r.omitted[k] {
+		if !r.omitted[k] && !r.omitted[r.gainTargets[k]] {
 			return true
 		}
 	}
@@ -137,9 +150,18 @@ func (p *reviewPlan) pairRow(i int) {
 			p.links[i].Trusted = false
 			return
 		}
+		if v := p.opt.works[link.Index]; len(v) > 1 {
+			resolved.Candidate.Tags = workFields(track.Tags, v, p.opt.workChoice[link.Index])
+			if p.opt.workChoice[link.Index] == 0 {
+				r.caution = "录音包含多部作品，选择对应乐章或仅保留作品列表"
+			}
+		}
 		r.proposal = resolved.ForTrack(match.All, local, p.opt.empty)
+		if why := local.Tags.CreditChange(r.proposal.Tags); why != "" && r.caution == "" {
+			r.caution = why
+		}
 	}
-	r.selected = link.Trusted && r.ready()
+	r.selected = link.Trusted && r.ready() && r.caution == ""
 }
 func (a *App) previewBatch(work job) {
 	mode := "批量编辑"
@@ -187,6 +209,17 @@ func (a *App) preparePlan(o planOptions) {
 		if ctx.Err() != nil && (plan == nil || o.transfer != nil || o.gain != nil) {
 			err = ctx.Err()
 		}
+		// Open on a concrete change if the first song was skipped. Do
+		// this once, keeping the focus when returning from a manual match.
+		focus := 0
+		if err == nil && o.batch != nil {
+			for i := range plan.rows {
+				if plan.rows[i].selected && plan.rows[i].ready() {
+					focus = i
+					break
+				}
+			}
+		}
 		a.c.Post(func() {
 			a.jobCancel = nil
 			a.status.Set("")
@@ -206,7 +239,7 @@ func (a *App) preparePlan(o planOptions) {
 				}
 				return
 			}
-			plan.focus = ui.NewSignal(0)
+			plan.focus = ui.NewSignal(focus)
 			plan.rev = ui.NewSignal(0)
 			plan.editing = ui.NewSignal(0)
 			plan.onlyProblems = ui.NewSignal(false)
@@ -217,7 +250,7 @@ func (a *App) preparePlan(o planOptions) {
 
 func (a *App) makePlan(ctx context.Context, o planOptions) (*reviewPlan, error) {
 	var err error
-	if o.transfer != nil || o.batch != nil && o.batch.completes() || o.mode == albumMode || o.textOp != nil || o.gain != nil || o.mode == albumCoverMode || o.mode == folderMode {
+	if o.lyricList != nil || o.tone != nil || o.transfer != nil || o.batch != nil && o.batch.completes() || o.mode == albumMode || o.textOp != nil || o.gain != nil || o.mode == albumCoverMode || o.mode == folderMode {
 		o.folders = &media.RhythmFolders{}
 	}
 	if o.mode == pasteMode && len(o.tracks) == 0 {
@@ -290,7 +323,16 @@ func (row *planFile) readOriginal(ctx context.Context, db *library.Store, o plan
 }
 
 func (a *App) acceptPlan(p *reviewPlan) {
+	a.commitPlan(p, false)
+}
+
+// A preview save commits the approved per-file patches. Re-running the
+// original batch would lose field exclusions and manual match choices.
+func (a *App) commitPlan(p *reviewPlan, saveBatch bool) {
 	if a.plan.Peek() != p || !a.canWrite() {
+		return
+	}
+	if saveBatch && (p.opt.batch == nil || p.opt.batch.drafts) {
 		return
 	}
 	if w := p.opt.returnTo; w != nil && w.grid != nil && (w.grid.order != a.querySeq || a.querying.Peek()) {
@@ -306,7 +348,7 @@ func (a *App) acceptPlan(p *reviewPlan) {
 			continue
 		}
 		r := row.original
-		if !sameDraft(a.drafts[r.ID], p.opt.pending[r.ID]) {
+		if !sameDraft(a.drafts[r.ID], p.opt.pending[r.ID]) || saveBatch && !row.before.patch.Empty() {
 			a.c.Toast("已有草稿发生变化，请重新预览")
 			return
 		}
@@ -318,6 +360,10 @@ func (a *App) acceptPlan(p *reviewPlan) {
 			work.pending[r.ID] = row.before
 		default:
 			d := patchOn(r, row.before.patch, row.patch())
+			if saveBatch && d.patch.Empty() {
+				a.c.Toast("差异已变化，请重新预览")
+				return
+			}
 			if err := d.patch.Validate(); err != nil {
 				a.notice(fmt.Errorf("%s · %w", r.DisplayTitle(), err))
 				return
@@ -349,10 +395,26 @@ func (a *App) acceptPlan(p *reviewPlan) {
 			}
 		}
 		a.publish(next, "")
+		if saveBatch {
+			// Flush these exact drafts before starting the queue. A failed
+			// or cancelled write leaves its draft and undo step intact.
+			work.drafts, work.pending = true, next
+			work.guardCompletion = p.opt.batch.completes()
+			a.runJobThen(work, p.nextBatch())
+			return
+		}
 		a.refreshDrafts(next)
-		a.c.Toast(fmt.Sprintf("已暂存 %d 首歌曲，Ctrl+Z 可撤销", len(next)))
+		a.c.Toast(fmt.Sprintf(keyText("%d 首已存为草稿  ·  Ctrl+Z 撤销"), len(next)))
 		if p.more() != 0 {
 			a.nextReviewPage(p)
+		} else if p.opt.lyricList != nil {
+			for id := range next {
+				p.opt.lyricList.list.staged[id] = true
+			}
+			a.organizer.Set(p.opt.returnTo)
+		} else if len(p.opt.groups) > 0 {
+			p.markGroups(next)
+			a.organizer.Set(p.opt.returnTo)
 		} else if p.opt.collection != nil {
 			a.showCollection(p.opt.collection)
 		}

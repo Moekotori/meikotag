@@ -5,12 +5,9 @@ package lyrics
 import (
 	"context"
 	"errors"
-	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"meikotag/internal/boundedfile"
 )
@@ -89,30 +86,4 @@ func Open(path, charset string) (Document, error) {
 		return importMIDI(data, charset)
 	}
 	return Decode(data, charset)
-}
-func Export(path, text string) error {
-	if !Writable(path) {
-		return errors.New("请选择歌词文件扩展名，避免覆盖其他类型文件")
-	}
-	text = UTF8Text(text)
-	if !utf8.ValidString(text) || len(text) > MaxBytes {
-		return errors.New("歌词超过 4 MiB 或编码异常")
-	}
-	tmp, e := os.CreateTemp(filepath.Dir(path), ".meikotag-lyrics-*")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(tmp.Name())
-	_, e = io.WriteString(tmp, text)
-	if e == nil {
-		e = tmp.Sync()
-	}
-	ce := tmp.Close()
-	if e != nil {
-		return e
-	}
-	if ce != nil {
-		return ce
-	}
-	return os.Rename(tmp.Name(), path)
 }

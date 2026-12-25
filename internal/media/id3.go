@@ -33,7 +33,7 @@ var id3Keys = map[string]string{
 	"TIT1": "GROUPING", "TIT3": "SUBTITLE", "TPE3": "CONDUCTOR", "TPE4": "REMIXER",
 	"TSOT": "TITLESORT", "TSOP": "ARTISTSORT", "TSOA": "ALBUMSORT", "TSO2": "ALBUMARTISTSORT",
 	"TLAN": "LANGUAGE", "TMOO": "MOOD", "TKEY": "INITIALKEY", "TENC": "ENCODEDBY",
-	"TSSE": "ENCODING", "TDOR": "ORIGINALDATE", "TDRL": "RELEASEDATE", "TOAL": "ORIGINALALBUM",
+	"TSSE": "ENCODING", "TDOR": "ORIGINALDATE", "TORY": "ORIGINALDATE", "TDRL": "RELEASEDATE", "TOAL": "ORIGINALALBUM",
 	"TOPE": "ORIGINALARTIST", "TSOC": "COMPOSERSORT", "TMED": "MEDIA", "USLT": "LYRICS", "COMM": "COMMENT",
 }
 
@@ -186,6 +186,12 @@ func (t *idTag) decodeFrame(id string, b []byte, r *Record, full bool) string {
 	if len(b) > 0 {
 		enc := b[0]
 		switch {
+		case id == "POPM":
+			r.popmCount++
+			if i := ratingOffset(b); i >= 0 {
+				key = "RATING"
+				r.Tags[key] = append(r.Tags[key], displayRating(b[i]))
+			}
 		case peopleFrame(id):
 			t.people(id, b, r)
 		case id == "TYER":
@@ -200,7 +206,7 @@ func (t *idTag) decodeFrame(id string, b []byte, r *Record, full bool) string {
 			} else {
 				t.clock = decodeText(enc, b[1:])
 			}
-		case id == "MVNM" || id == "MVIN" || id == "TCMP":
+		case id == "TORY" || id == "TDOR" || id == "MVNM" || id == "MVIN" || id == "TCMP":
 			r.Tags.addDistinct(key, decodeText(enc, b[1:]))
 		case id == "USLT" || id == "COMM":
 			if len(b) >= 4 {
@@ -244,10 +250,10 @@ func (t *idTag) decodeFrame(id string, b []byte, r *Record, full bool) string {
 			desc, rest := splitText(enc, b[1:])
 			key = id3CustomKey(desc)
 			if key != "" {
-				r.Tags.addID3Values(key, strings.Split(decodeText(enc, rest), "\x00")...)
+				r.Tags.addID3Values(key, decodeValues(enc, rest)...)
 			}
 		case strings.HasPrefix(id, "T") && key != "":
-			r.Tags[key] = append(r.Tags[key], strings.Split(decodeText(enc, b[1:]), "\x00")...)
+			r.Tags[key] = append(r.Tags[key], decodeValues(enc, b[1:])...)
 		case id == "SYLT":
 			if len(b) > 6 && b[4] == 2 {
 				enc = frameOrder(enc, b[6:])
@@ -310,6 +316,28 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 	}
 	replaced := make(map[string]bool)
 	for i, f := range t.frames {
+		if string(f.raw[:4]) == "POPM" {
+			payload := f.raw[10:]
+			if p.id3Target != 0 {
+				push("POPM", payload)
+				replaced["RATING"] = true
+				continue
+			}
+			if vs, ok := p.Tags["RATING"]; ok {
+				n, err := parseRating(vs)
+				i := ratingOffset(payload)
+				if err != nil || i < 0 || replaced["RATING"] {
+					return nil, errors.New("无法确定评分所有者，已停止改写 POPM")
+				}
+				b := bytes.Clone(payload)
+				b[i] = n
+				push("POPM", b)
+				replaced["RATING"] = true
+			} else {
+				out.add(f.raw)
+			}
+			continue
+		}
 		if p.id3Target != 0 && f.convertCustom(enc, push) {
 			replaced[f.key] = true
 			continue
@@ -393,7 +421,7 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 		}
 		id := "TXXX"
 		for frame, field := range id3Keys {
-			if field == key && frame != "TYER" {
+			if field == key && frame != "TYER" && frame != "TORY" {
 				id = frame
 				break
 			}
@@ -403,6 +431,9 @@ func (t idTag) apply(p Patch) (id3Parts, error) {
 		}
 		if key == "DATE" && t.version == 3 && len(vs[0]) == 4 {
 			id = "TYER"
+		}
+		if key == "ORIGINALDATE" && t.version == 3 && len(vs) == 1 && len(vs[0]) == 4 && strings.Trim(vs[0], "0123456789") == "" {
+			id = "TORY"
 		}
 		kind, desc, _ := strings.Cut(key, ":")
 		if kind == "SYLT" {

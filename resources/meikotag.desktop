@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=MeikoTag
+GenericName=Music Tag Editor
+GenericName[zh_CN]=音乐标签编辑器
+Comment=Edit audio tags, covers and lyrics
+Comment[zh_CN]=编辑音乐标签、封面与歌词
+Exec=meikotag --desktop -- %F
+Icon=meikotag
+Terminal=false
+Categories=AudioVideo;Audio;AudioVideoEditing;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-wav;audio/vnd.wave;audio/x-aiff;audio/x-m4a;audio/mp4;audio/aac;audio/x-opus+ogg;audio/x-ape;audio/x-wavpack;audio/x-ms-wma;audio/x-matroska;audio/x-tak;audio/x-dsf;audio/x-dff;application/ogg;text/x-lrc;application/x-krc;application/x-qrc;application/ttml+xml;application/x-subrip;text/vtt;

@@ -15,6 +15,32 @@ import (
 const cellsMode = "粘贴到标签列"
 const splitMode = "智能拆分署名与版本"
 
+func pastedRow(current media.Tags, keys, row []string, only, remove bool) (media.Patch, error) {
+	values := media.Tags{}
+	for j, key := range keys {
+		if key == "" {
+			continue
+		}
+		raw := row[j]
+		prior := current[key]
+		if len(prior) > 1 {
+			// A scalar control cannot reconstruct separate values from its
+			// display text. An unchanged copied cell needs no conversion.
+			if only || raw == fieldText(key, prior) {
+				continue
+			}
+			if !many(key) && (remove || strings.TrimSpace(raw) != "") {
+				return media.Patch{}, fmt.Errorf("%s 有多个值，请先逐项核对", fieldName(key))
+			}
+		}
+		cell := fieldValues(key, raw)
+		if len(cell) != 0 || remove && !only {
+			values[key] = cell
+		}
+	}
+	return organize.CellPatch(current, values, only)
+}
+
 type cellGrid struct {
 	rows                 [][]string
 	columns              []*ui.Signal[string]
@@ -189,17 +215,7 @@ func (a *App) gridDialog(w *organizer, panel ui.Element) {
 			}
 			only, remove := g.empty.Peek(), g.clear.Peek()
 			op := func(i int, r media.Record) (media.Patch, string, error) {
-				values := media.Tags{}
-				for j, key := range keys {
-					if key == "" {
-						continue
-					}
-					cell := fieldValues(key, input[i][j])
-					if len(cell) != 0 || remove && !only {
-						values[key] = cell
-					}
-				}
-				p, err := organize.CellPatch(r.Tags, values, only)
+				p, err := pastedRow(r.Tags, keys, input[i], only, remove)
 				return p, fmt.Sprintf("表格第 %d 行", i+1), err
 			}
 			a.organizer.Set(nil)

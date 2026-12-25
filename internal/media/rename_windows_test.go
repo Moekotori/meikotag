@@ -61,7 +61,7 @@ func TestSaveWhilePlaying(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, receipt, err := Save(t.Context(), old, Patch{Tags: Tags{"TITLE": {"新标题"}, "LYRICS": {"[00:00.00]新歌词"}}}, true)
+			saved, receipt, err := Save(t.Context(), old, Patch{Tags: Tags{"TITLE": {"新标题"}, "LYRICS": {"[00:00.00]新歌词"}}}, true)
 			if (err == nil) != tc.allow {
 				t.Fatalf("save: %v", err)
 			}
@@ -73,6 +73,9 @@ func TestSaveWhilePlaying(t *testing.T) {
 				current, e := Read(path)
 				if e != nil || current.Title != "新标题" {
 					t.Fatal("new title", e)
+				}
+				if saved.FileKey != current.FileKey || saved.Stamp != current.Stamp || saved.Revision != current.Revision {
+					t.Fatalf("published file identity differs from save result: saved=%x current=%x", saved.FileKey, current.FileKey)
 				}
 				second := openReader()
 				if _, e = Restore(receipt); e != nil {

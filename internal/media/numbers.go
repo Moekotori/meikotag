@@ -29,7 +29,7 @@ func (t Tags) addDistinct(k, v string) {
 
 func (t Tags) ConflictingValue(k string) bool {
 	switch k {
-	case "TRACKTOTAL", "DISCTOTAL", "TRACKNUMBER", "DISCNUMBER", "COMPILATION", "RELEASECOUNTRY", "DISCOGS_RELEASE_ID", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT":
+	case "RATING", "ACOUSTID_ID", "ORIGINALDATE", "RELEASESTATUS", "TRACKTOTAL", "DISCTOTAL", "TRACKNUMBER", "DISCNUMBER", "COMPILATION", "RELEASECOUNTRY", "DISCOGS_RELEASE_ID", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT":
 		return len(t[k]) > 1
 	}
 	return t.ConflictingID(k)
@@ -38,7 +38,7 @@ func (t Tags) ConflictingValue(k string) bool {
 // ConflictingMetadata covers fields with one logical value, including
 // cases where aliases from different tagging applications disagree.
 func (t Tags) ConflictingMetadata() bool {
-	return t.HasIDConflict() || t.ConflictingValue("TRACKNUMBER") || t.ConflictingValue("TRACKTOTAL") ||
+	return t.ConflictingValue("RATING") || t.ConflictingValue("ACOUSTID_ID") || t.ConflictingValue("ORIGINALDATE") || t.ConflictingValue("RELEASESTATUS") || t.HasIDConflict() || t.ConflictingValue("TRACKNUMBER") || t.ConflictingValue("TRACKTOTAL") ||
 		t.ConflictingValue("DISCNUMBER") || t.ConflictingValue("DISCTOTAL") ||
 		t.ConflictingValue("COMPILATION") || t.ConflictingValue("RELEASECOUNTRY") ||
 		t.ConflictingValue("MOVEMENT") || t.ConflictingValue("MOVEMENTNUMBER") || t.ConflictingValue("MOVEMENTTOTAL") || t.ConflictingValue("SHOWMOVEMENT")

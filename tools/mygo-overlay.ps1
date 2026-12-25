@@ -13,22 +13,9 @@ if ($LASTEXITCODE -or !$module) { throw 'Cannot locate MyGo. Run go mod download
 $folder = [IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $utf8 = [Text.UTF8Encoding]::new($false)
 $local = [IO.Directory]::CreateDirectory((Join-Path $folder 'mygo')).FullName
-# Use a separate modfile, so standard Go builds still work unmodified.
-# Take only the packages used by the Windows binary and keep their source
-# files beside the embedded assets. No links into the module cache.
-$files = go list -tags sqlite_fts5 -deps -f '{{if .Module}}{{if eq .Module.Path "github.com/egoist/mygo"}}{{.Dir}}|{{join .GoFiles "|"}}|{{join .SFiles "|"}}|{{join .HFiles "|"}}|{{join .EmbedFiles "|"}}{{end}}{{end}}' .
-if ($LASTEXITCODE) {throw 'Could not enumerate MyGo sources.'}
-foreach ($line in $files + @("$module|go.mod|go.sum|LICENSE")) {
-    $dir, $names = $line.Split('|')
-    if (!$dir.StartsWith($module, [StringComparison]::OrdinalIgnoreCase)) {throw 'Unexpected Go directory.'}
-    foreach ($name in $names) {
-        if (!$name) {continue}
-        $item = [IO.Path]::Combine($dir, $name)
-        $dest = [IO.Path]::Combine($local + $dir.Substring($module.Length), $name)
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
-        [IO.File]::WriteAllBytes($dest, [IO.File]::ReadAllBytes($item))
-    }
-}
+# Prepare the same indexed list, wallpaper and FLAC sources as macOS and Linux.
+go run ./tools/mygo $module $local windows (go env GOARCH)
+if ($LASTEXITCODE) {throw 'Could not prepare native MyGo sources.'}
 
 function Read-MyGoSource([string]$name, [string]$checksum) {
     $path = Join-Path $module $name
@@ -56,22 +43,6 @@ function Update-MyGoFragment([string]$source, [string]$file, [int]$expected, [st
     }
     $source.Replace($before, $after)
 }
-
-# A consumed FLAC output slice points at the end of its allocation. Keep
-# the base on this decoder only, so each block can reuse the same storage.
-$path = 'audio/flac/flac.go'
-$source = Read-MyGoSource $path '7868455471E089468E6FE4E87710DDEA00600F3F101137527A448C383F267E1E'
-$source = Update-MyGoFragment $source $path 1 'pend  []float32' @'
-block []float32 // base of the most recent decoded stereo block
-	pend  []float32
-'@
-$source = Update-MyGoFragment $source $path 1 'd.pend = stereo(d.pend[:0], f, int(drop))' @'
-if n := 2 * int(f.BlockSize); cap(d.block) < n {
-			d.block = make([]float32, 0, n)
-		}
-		d.pend = stereo(d.block[:0], f, int(drop))
-'@
-Write-MyGoSource $path $source
 
 # GDI cannot present to a hidden HWND. Move ownership of the already
 # rasterized first frame into the window, instead of an entire extra copy.
@@ -181,54 +152,12 @@ h.conn.Surface.PresentPixels(m.Pix, m.Stride, m.W, m.H)
 $source = Update-MyGoFragment $source $path 1 'case h.waitGPU():' 'case h.gpuDeferred || h.waitGPU():'
 Write-MyGoSource $path $source
 
-# The framework virtualizes rows but its standard data source requires
-# an eager slice. Bind the indexed order directly, including keyboard
-# activation and accessibility labels outside the current viewport.
-$path = 'ui/list.go'
-$source = Read-MyGoSource $path 'BEDDFDC6F6CE5E9880A48A066E3E6E38952319B8D5733701F0A5713CAD881F78'
-$source = Update-MyGoFragment $source $path 3 'fn(l.items[i])' 'fn(l.v.at(i))'
-$source += "`n" + [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mygo/indexed_list.go.txt'))
-Write-MyGoSource $path $source
-
-# Selection can jump across a million tracks on a filter change. Use
-# the inverse of the indexed snapshot instead of doing a linear series
-# of virtual calls on the UI thread. Other lists keep their usual lookup.
-$path = 'ui/virtual.go'
-$source = Read-MyGoSource $path '47663E688D9D4BEDCFF3873BAB970AC2C89110F0BBF951F0C706FD85A4A6F247'
-foreach ($type in 'type choice[K comparable] struct {','type virtual[T any, K comparable] struct {') {
-    $source = Update-MyGoFragment $source $path 1 $type "$type`n`tlookup func(K) int"
-}
-$source = Update-MyGoFragment $source $path 1 'return findKey(v.n,' @'
-if all && v.lookup != nil {
-		index := v.lookup(k)
-		return index, index >= 0
-	}
-	return findKey(v.n,
-'@
-$source = Update-MyGoFragment $source $path 1 "return ch.at, false`n`t}" @'
-return ch.at, false
-	}
-	if ch.lookup != nil {
-		i := ch.lookup(k)
-		ch.ok = i >= 0 && i < n
-		if ch.ok {
-			ch.at, ch.atKey = i, k
-		}
-		ch.miss = !ch.ok && ch.gen != nil
-		if ch.miss {
-			ch.missed, ch.missGen = k, ch.gen()
-		}
-		return ch.at, ch.ok
-	}
-'@
-Write-MyGoSource $path $source
-[IO.File]::Copy((Join-Path $PSScriptRoot 'mygo/wallpaper.go.txt'), (Join-Path $local 'ui/meiko_wallpaper.go'), $true)
 foreach ($test in 'windows/held_frame_test.go','raster/take_pixels_test.go','raster/frame_budget.go','raster/frame_budget_test.go') {
     [IO.File]::Copy((Join-Path $PSScriptRoot ('mygo/' + [IO.Path]::GetFileName($test) + '.txt')), (Join-Path $local ('internal/' + $test)), $true)
 }
 # Use the module's toolchain, which can be newer than the Go on PATH.
 $fmt = Join-Path (go env GOROOT) 'bin/gofmt.exe'
-& $fmt -w (Join-Path $local 'audio/flac/flac.go') (Join-Path $local 'ui/list.go') (Join-Path $local 'ui/virtual.go') (Join-Path $local 'ui/window.go') (Join-Path $local 'internal/windows/surface.go') (Join-Path $local 'internal/raster/damage.go')
+& $fmt -w (Join-Path $local 'ui/window.go') (Join-Path $local 'internal/windows/surface.go') (Join-Path $local 'internal/raster/damage.go')
 if ($LASTEXITCODE) {throw 'Could not format the MyGo sources.'}
 
 $modfile = Join-Path $folder 'native.mod'

@@ -14,6 +14,7 @@ import (
 )
 
 type Album struct {
+	discID string
 	// Direct ID lookups already contain the complete track list. Keep that
 	// immutable response only with its search result, never in a shared cache.
 	brainz                                           *mbRelease
@@ -23,6 +24,7 @@ type Album struct {
 	Count                                            int
 }
 type appleRecord struct {
+	Kind, WrapperType                                                                                         string
 	CollectionID, TrackID, TrackTimeMillis                                                                    int64
 	TrackCount, DiscCount, TrackNumber, DiscNumber                                                            int
 	CollectionName, ArtistName, TrackName, CollectionArtistName, ArtworkURL100, ReleaseDate, PrimaryGenreName string
@@ -114,10 +116,19 @@ func (c *Client) AlbumTracks(ctx context.Context, a Album) ([]Candidate, error) 
 			}
 			return cmp.Compare(x.TrackNumber, y.TrackNumber)
 		})
+		declared := a.Count
+		seen := make(map[int64]bool)
 		for _, v := range data.Results {
-			if v.TrackName == "" || v.CollectionID != id || v.TrackID <= 0 {
+			if v.CollectionID == id && v.TrackCount > 0 && (v.TrackID == 0 || v.DiscCount <= 1) {
+				declared = max(declared, v.TrackCount)
+			}
+			if seen[v.TrackID] {
 				continue
 			}
+			if v.Kind != "" && v.Kind != "song" || v.WrapperType != "" && v.WrapperType != "track" || v.TrackName == "" || v.CollectionID != id || v.TrackID <= 0 {
+				continue
+			}
+			seen[v.TrackID] = true
 			item := newCandidate(ITunes, strconv.FormatInt(v.TrackID, 10), v.TrackName, v.ArtistName, a.Title, v.TrackTimeMillis)
 			set(item.Tags, "GENRE", v.PrimaryGenreName)
 			total := v.TrackCount
@@ -125,6 +136,12 @@ func (c *Client) AlbumTracks(ctx context.Context, a Album) ([]Candidate, error) 
 				total = 0
 			}
 			add(item, v.TrackNumber, v.DiscNumber, total, v.DiscCount)
+		}
+		if declared > 0 && len(tracks) != declared {
+			return nil, fmt.Errorf("iTunes 曲目表不完整，取得 %d 首，声明 %d 首。请换用其他发行来源", len(tracks), declared)
+		}
+		if declared == 0 && len(tracks) >= 200 {
+			return nil, fmt.Errorf("iTunes 已取得 %d 首，达到查询上限，无法确认整专曲数", len(tracks))
 		}
 	case MusicBrainz, Discogs:
 		var err error

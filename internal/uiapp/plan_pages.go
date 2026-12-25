@@ -16,7 +16,7 @@ func newReviewPage(o planOptions) (*reviewPlan, error) {
 		n := min(len(o.ids), (previewLimit/4)/rowBytes)
 		o.ids, rest = o.ids[:n], o.ids[n:]
 	} else {
-		if len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
+		if len(o.groups) > 0 || len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
 			rowBytes += int(reflect.TypeFor[media.Record]().Size())
 		}
 		if len(o.ids) > previewLimit/rowBytes {
@@ -65,8 +65,18 @@ func (a *App) nextReviewPage(p *reviewPlan) {
 		a.previewTransfers(p.opt.collection, b.rows[len(p.rows):], b.reverse)
 		return
 	}
+	a.plan.Set(nil)
+	if next := p.nextBatch(); next != nil {
+		a.preparePlan(*next)
+	}
+}
+
+// Retain only the unreviewed IDs, not the previous page's artwork.
+func (p *reviewPlan) nextBatch() *planOptions {
+	if len(p.remaining) == 0 || p.opt.batch == nil {
+		return nil
+	}
 	work := *p.opt.batch
 	work.targets = sliceSet(p.remaining)
-	a.plan.Set(nil)
-	a.preparePlan(planOptions{mode: p.opt.mode, ids: p.remaining, batch: &work, empty: p.opt.empty})
+	return &planOptions{mode: p.opt.mode, ids: p.remaining, batch: &work, empty: p.opt.empty}
 }

@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
+
 	"time"
 
 	"meikotag/internal/echo"
@@ -72,7 +72,21 @@ func (s *Store) EchoRefs(ctx context.Context, id int64) ([]echo.Ref, error) {
 		}
 		refs = append(refs, r)
 	}
-	return refs, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	s.selectionMu.RLock()
+	session, ok := s.selection[id]
+	s.selectionMu.RUnlock()
+	if ok {
+		for _, ref := range refs {
+			if ref == session {
+				return refs, nil
+			}
+		}
+		refs = append(refs, session)
+	}
+	return refs, nil
 }
 
 // One worker owns one read-only connection at a time. Only handles are
@@ -155,7 +169,7 @@ func (s *Store) checkEcho(ctx context.Context, id int64, path string, completion
 		return e
 	}
 	for _, ref := range refs {
-		if !strings.EqualFold(filepath.Clean(echo.Canonical(ref.RawPath)), filepath.Clean(path)) {
+		if !echo.SamePath(filepath.Clean(echo.Canonical(ref.RawPath)), filepath.Clean(path)) {
 			return errors.New("关联的 ECHO 路径不匹配")
 		}
 		c, release, err := openLink(ctx, ref.Source)

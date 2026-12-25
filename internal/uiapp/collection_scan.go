@@ -20,17 +20,21 @@ const (
 )
 
 type collectionOptions struct {
-	mode, root, target string
-	selected, deep     bool
+	seed                      int64
+	allLibrary                bool
+	extract                   func(context.Context, string) ([]uint32, error)
+	mode, root, target        string
+	selected, deep, byRelease bool
 }
 type collectionReport struct {
-	songs      []organize.Song
-	targets    int
-	findings   []organize.Finding
-	groups     []string
-	rows       map[string][]int
-	skipped    int
-	firstError string
+	measured, cached int
+	songs            []organize.Song
+	targets          int
+	findings         []organize.Finding
+	groups           []string
+	rows             map[string][]int
+	skipped          int
+	firstError       string
 }
 type collectionView struct {
 	opts         collectionOptions
@@ -105,7 +109,14 @@ func (a *App) runCollection(v *collectionView) {
 
 func scanCollection(ctx context.Context, db *library.Store, reader *library.FieldReader, opt collectionOptions, set trackSet, tick func(string, int)) (*collectionReport, error) {
 	r := &collectionReport{rows: map[string][]int{}}
-	var h organize.Health
+	if opt.mode == localPrintMode && opt.allLibrary {
+		res, err := db.Query(ctx, library.Query{Filter: "all"})
+		if err != nil {
+			return nil, err
+		}
+		set = trackSet{res.IDs.Len(), res.IDs.Range(0, res.IDs.Len())}
+	}
+	h := organize.Health{ByRelease: opt.byRelease}
 	if opt.mode == healthMode && opt.deep {
 		h.CompareCovers = coverComparator(ctx, r)
 	}
@@ -161,7 +172,7 @@ func scanCollection(ctx context.Context, db *library.Store, reader *library.Fiel
 		}
 		// Bound both retained text and the per-song index/report overhead.
 		budget -= 1500 + len(t.Path) + len(rec.FileKey) + 4*(len(rec.Title)+len(rec.Artist)+len(rec.Album)) + len(rec.LibraryTitle)
-		for _, k := range []string{"ISRC", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_TRACKID", "ALBUMARTIST", "DATE"} {
+		for _, k := range []string{"ISRC", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_TRACKID", "MUSICBRAINZ_RELEASEGROUPID", "MUSICBRAINZ_RELEASETRACKID", "DISCOGS_RELEASE_ID", "ALBUMARTIST", "DATE"} {
 			for _, s := range rec.Tags[k] {
 				budget -= 4*len(s) + 16
 			}
@@ -213,7 +224,13 @@ func scanCollection(ctx context.Context, db *library.Store, reader *library.Fiel
 		return ctx.Err()
 	}
 	batch := make([]int64, 0, 128)
+	if opt.mode == localPrintMode && opt.seed > 0 {
+		batch = append(batch, opt.seed)
+	}
 	for id := range set.ids {
+		if opt.mode == localPrintMode && id == opt.seed {
+			continue
+		}
 		batch = append(batch, id)
 		if len(batch) == cap(batch) {
 			if err := readPage(batch); err != nil {
@@ -238,6 +255,8 @@ func scanCollection(ctx context.Context, db *library.Store, reader *library.Fiel
 	switch opt.mode {
 	case healthMode:
 		r.findings, err = h.Results(ctx)
+	case localPrintMode:
+		err = r.comparePrints(ctx, db, opt, budget, tick, skip)
 	case duplicateMode:
 		r.findings, err = organize.Duplicates(ctx, r.songs, hashes)
 	case transferMode:

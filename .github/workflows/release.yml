@@ -8,7 +8,16 @@ permissions:
   contents: write
 
 jobs:
+  desktop:
+    if: github.repository == 'Moekotori/meikotag'
+    uses: ./.github/workflows/desktop.yml
+    permissions:
+      contents: read
   windows:
+    needs: desktop
+    permissions:
+      actions: read
+      contents: write
     if: github.repository == 'Moekotori/meikotag'
     runs-on: windows-2025
     timeout-minutes: 15
@@ -30,6 +39,8 @@ jobs:
           if ($version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') { throw 'Invalid stable version' }
           if ((Get-Content internal/uiapp/style.go) -cnotcontains "const Version = `"$version`"") { throw 'Tag and app version differ' }
           .\build.ps1 -Test -Package
+          python tools/smoke-echo.py build/MeikoTag.exe
+          if ($LASTEXITCODE) { throw 'ECHO handoff failed' }
           $info = (Get-Item build/MeikoTag.exe).VersionInfo
           if ($info.FileVersion -ne $version -or $info.ProductVersion -ne $version) { throw 'Check resources/windows.rc' }
           $env:MEIKOTAG_UPDATE_ZIP = (Resolve-Path build/MeikoTag-windows-x64.zip).Path
@@ -45,4 +56,20 @@ jobs:
           $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
           $options = @('--generate-notes')
           if (Test-Path -LiteralPath $notes -PathType Leaf) { $options = @('--notes-file', $notes) }
-          gh release create "$env:GITHUB_REF_NAME" build/MeikoTag-windows-x64.zip --verify-tag --title "MeikoTag $env:GITHUB_REF_NAME" @options
+          $packages = @('build/MeikoTag-windows-x64.zip')
+          foreach ($asset in 'MeikoTag-linux-x64.tar.gz', 'MeikoTag-linux-arm64.tar.gz', 'MeikoTag-macos-universal.zip') {
+            gh run download "$env:GITHUB_RUN_ID" --name "desktop-$asset" --dir build
+            if ($LASTEXITCODE -or !(Test-Path -LiteralPath "build/$asset" -PathType Leaf)) { throw "Missing $asset" }
+            $packages += "build/$asset"
+            if ($asset.EndsWith('.tar.gz')) {
+              $deb = $asset.Replace('.tar.gz', '.deb')
+              if (!(Test-Path -LiteralPath "build/$deb" -PathType Leaf)) { throw "Missing $deb" }
+              $packages += "build/$deb"
+            }
+          }
+          $checksums = foreach ($package in $packages) {
+            $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($package))"
+          }
+          $checksums | Set-Content -LiteralPath build/SHA256SUMS.txt -Encoding ascii
+          gh release create "$env:GITHUB_REF_NAME" @packages build/SHA256SUMS.txt --verify-tag --title "MeikoTag $env:GITHUB_REF_NAME" @options

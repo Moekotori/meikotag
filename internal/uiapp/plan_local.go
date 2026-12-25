@@ -37,7 +37,7 @@ func (a *App) makeLocalPlan(ctx context.Context, p *reviewPlan) (*reviewPlan, er
 	defer closeDB()
 	o := p.opt
 	b := localPlan{reviewPlan: p, db: a.db, budget: previewLimit}
-	if len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
+	if len(o.groups) > 0 || len(o.tracks) > 0 || o.mode == numberMode || o.rules != nil {
 		b.files = make([]media.Record, len(o.ids))
 	}
 	var last time.Time
@@ -134,6 +134,9 @@ func (b *localPlan) prepareRow(ctx context.Context, i int, id int64) error {
 	if b.budget < 0 {
 		return errPreviewLimit
 	}
+	if row.caution == "" {
+		row.caution = local.Tags.CreditChange(row.proposal.Tags)
+	}
 	row.selected = row.ready() && row.caution == ""
 	return nil
 }
@@ -142,6 +145,15 @@ func (b *localPlan) propose(ctx context.Context, i int, r, local media.Record) e
 	row, o := &b.rows[i], b.opt
 	var err error
 	switch o.mode {
+	case sourceLyricsMode:
+		err = o.lyricList.propose(row, i, local)
+		b.budget -= previewTagBytes(row.proposal.Tags)
+	case toneMode:
+		err = o.tone.measureRow(ctx, row, local)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		b.budget -= previewTagBytes(row.proposal.Tags)
 	case gainMode:
 		err = b.measureGain(ctx, row, local)
 		if ctx.Err() != nil {
@@ -288,7 +300,9 @@ func (b *localPlan) finishSelection() {
 			}
 		}
 	}
-	if len(o.tracks) > 0 {
+	if len(o.groups) > 0 {
+		p.pairReleases(files)
+	} else if len(o.tracks) > 0 {
 		p.pairTracks(files)
 	}
 	if o.mode == numberMode {

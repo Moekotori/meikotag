@@ -43,6 +43,31 @@ func ignoredName(name string) bool {
 	return strings.HasPrefix(name, ".meikotag-") || strings.HasPrefix(name, ".echo-tags-")
 }
 
+// Finder creates AppleDouble records next to files on external disks.
+// Skip them and system trash only during discovery, never for an explicit path.
+func desktopMetadata(entry fs.DirEntry) bool {
+	name := entry.Name()
+	if !strings.HasPrefix(name, ".") {
+		return false
+	}
+	if !entry.IsDir() {
+		return strings.HasPrefix(name, "._")
+	}
+	switch name {
+	case ".Trashes", ".Trash", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".AppleDouble":
+		return true
+	}
+	if id, ok := strings.CutPrefix(name, ".Trash-"); ok && id != "" {
+		for _, r := range id {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // enumerate emits bounded batches even when a single directory holds a
 // million files. No sorting, following symlinks or list of all paths.
 func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- candidate, folders *media.RhythmFolders) error {
@@ -68,7 +93,7 @@ func enumerate(ctx context.Context, path string, entry fs.DirEntry, ch chan<- ca
 			return send(candidate{path: path, err: err})
 		}
 	}
-	if entry.Type()&os.ModeSymlink != 0 || ignoredName(entry.Name()) {
+	if entry.Type()&os.ModeSymlink != 0 || ignoredName(entry.Name()) || !explicit && desktopMetadata(entry) {
 		return nil
 	}
 	if !entry.IsDir() {
@@ -144,6 +169,9 @@ func (s *Store) Scan(ctx context.Context, paths []string, report func(Progress))
 // directly to the editor. Directories and files that only support a summary
 // still use Scan. No artwork or lyric data is stored in the library.
 func (s *Store) OpenForEdit(ctx context.Context, paths []string, report func(Progress)) (Progress, *media.Record, error) {
+	return s.openForEdit(ctx, paths, report, false)
+}
+func (s *Store) openForEdit(ctx context.Context, paths []string, report func(Progress), catalogGame bool) (Progress, *media.Record, error) {
 	if err := ctx.Err(); err != nil {
 		return Progress{}, nil, err
 	}
@@ -155,8 +183,8 @@ func (s *Store) OpenForEdit(ctx context.Context, paths []string, report func(Pro
 			return Progress{}, nil, err
 		}
 		if r, err := media.Read(path); err == nil {
-			return s.indexOpened(ctx, r, game)
-		} else if game {
+			return s.indexOpened(ctx, r, game || catalogGame)
+		} else if game || catalogGame {
 			return Progress{}, nil, err
 		}
 	}
@@ -183,7 +211,8 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record, game bool) (Pro
 	p := Progress{Seen: 1, Path: r.Path, ManualRhythm: game}
 	var stamp media.Stamp
 	var hidden, linked bool
-	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title,id IN rhythm_hidden,EXISTS(SELECT 1 FROM echo_links WHERE track_id=tracks.id) FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle, &hidden, &linked)
+	var key, companion string
+	err := s.db.QueryRowContext(ctx, "SELECT id,size,modified,echo_title,id IN rhythm_hidden,EXISTS(SELECT 1 FROM echo_links WHERE track_id=tracks.id),coalesce(file_key,''),coalesce((SELECT identity FROM track_companions WHERE track_id=tracks.id),'') FROM tracks WHERE path=?", r.Path).Scan(&r.ID, &stamp.Size, &stamp.Modified, &r.LibraryTitle, &hidden, &linked, &key, &companion)
 	if err == nil {
 		p.ManualRhythm = game || hidden || linked && errors.Is(s.checkEcho(ctx, r.ID, r.Path, true), media.ErrRhythmGame)
 		if p.ManualRhythm && !hidden {
@@ -192,7 +221,7 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record, game bool) (Pro
 			}
 		}
 	}
-	if err == nil && stamp == r.Stamp && !r.ExternalTags() && r.EmbeddedFields() == "" {
+	if err == nil && stamp == r.Stamp && r.FileKey == key && r.CompanionKey == companion && !r.ExternalTags() && r.EmbeddedFields() == "" {
 		if e := s.MarkMissing(ctx, []int64{r.ID}, false); e != nil {
 			return p, nil, e
 		}
@@ -208,6 +237,10 @@ func (s *Store) indexOpened(ctx context.Context, r media.Record, game bool) (Pro
 	if errors.Is(err, sql.ErrNoRows) && !p.ManualRhythm {
 		if moved, e := s.followMove(ctx, &r.Summary); e != nil {
 			return p, nil, e
+		} else if !moved && r.Path != p.Path {
+			// Resolve edit restrictions, ECHO links and saved metadata under
+			// the canonical row. A non-zero ID prevents a second move lookup.
+			return s.indexOpened(ctx, r, game)
 		} else if moved {
 			p.Moved = 1
 			p.Stored = 1
@@ -311,54 +344,62 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 		}
 	}()
 	var rechecked media.RhythmFolders
-	var workers sync.WaitGroup
-	for range min(6, max(2, runtime.GOMAXPROCS(0)/2)) {
-		workers.Go(func() {
-			for item := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				a := answer{candidate: item}
-				if item.listed {
-					a.track.ID = item.id
-					if errors.Is(rechecked.Check(ctx, filepath.Dir(item.path)), media.ErrRhythmGame) {
-						a.err = media.ErrRhythmGame
-					} else if item.stamp.Modified >= 0 {
-						current, e := media.FileStamp(item.path)
-						a.err = e
-						a.skipped = e == nil && current == item.stamp && (item.nativeDSF || !media.MayHaveCompanion(item.path))
-					}
-					if a.err == nil && !a.skipped {
-						a.track, a.err = media.Probe(item.path)
-					}
-				} else if a.err == nil && stat == nil {
-					a.track, a.err = media.Probe(item.path)
-				} else if a.err == nil {
-					var stamp media.Stamp
-					err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified, &a.nativeDSF)
-					switch {
-					case err == nil && item.stamp == stamp && (a.nativeDSF || !media.MayHaveCompanion(item.path)):
-						a.skipped = true
-					case err != nil && !errors.Is(err, sql.ErrNoRows):
-						a.err = err
-					default:
-						a.track, a.err = media.Probe(item.path)
-						if errors.Is(err, sql.ErrNoRows) && a.err == nil {
-							a.moved, a.err = s.followMove(ctx, &a.track)
-							a.skipped = a.moved
-						}
-					}
-				}
-				select {
-				case done <- a:
-				case <-ctx.Done():
-					return
+	probe := func(item candidate) answer {
+		a := answer{candidate: item}
+		if item.listed {
+			a.track.ID = item.id
+			if errors.Is(rechecked.Check(ctx, filepath.Dir(item.path)), media.ErrRhythmGame) {
+				a.err = media.ErrRhythmGame
+			} else if item.stamp.Modified >= 0 {
+				current, e := media.FileStamp(item.path)
+				a.err = e
+				a.skipped = e == nil && current == item.stamp && (item.nativeDSF || !media.MayHaveCompanion(item.path))
+			}
+			if a.err == nil && !a.skipped {
+				a.track, a.err = media.Probe(item.path)
+			}
+		} else if a.err == nil && stat == nil {
+			a.track, a.err = media.Probe(item.path)
+		} else if a.err == nil {
+			var stamp media.Stamp
+			err := stat.QueryRow(item.path).Scan(&a.track.ID, &stamp.Size, &stamp.Modified, &a.nativeDSF)
+			switch {
+			case err == nil && item.stamp == stamp && (a.nativeDSF || !media.MayHaveCompanion(item.path)):
+				a.skipped = true
+			case err != nil && !errors.Is(err, sql.ErrNoRows):
+				a.err = err
+			default:
+				a.track, a.err = media.Probe(item.path)
+				if errors.Is(err, sql.ErrNoRows) && a.err == nil {
+					a.moved, a.err = s.followMove(ctx, &a.track)
+					a.skipped = a.moved || a.track.ID != 0 && !media.MayHaveCompanion(a.track.Path)
 				}
 			}
-		})
+		}
+		return a
 	}
 	go func() {
-		workers.Wait()
+		n := min(6, max(2, runtime.GOMAXPROCS(0)/2))
+		if len(paths) > 1 {
+			probeInOrder(ctx, n, jobs, done, probe)
+		} else {
+			var workers sync.WaitGroup
+			for range n {
+				workers.Go(func() {
+					for item := range jobs {
+						if ctx.Err() != nil {
+							return
+						}
+						select {
+						case done <- probe(item):
+						case <-ctx.Done():
+							return
+						}
+					}
+				})
+			}
+			workers.Wait()
+		}
 		if stat != nil {
 			stat.Close()
 		}
@@ -446,7 +487,7 @@ func (s *Store) scan(ctx context.Context, paths []string, ids iter.Seq[int64], r
 				} else {
 					p.Skipped++
 				}
-				if p.FirstID == 0 {
+				if p.FirstID == 0 && len(batch) == 0 {
 					p.FirstID = a.track.ID
 				}
 			case a.err != nil:

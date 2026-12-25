@@ -4,7 +4,7 @@ Windows x64 包随附的许可文本位于 `licenses/`。依赖版本和检查�
 
 | 组件 | 用途和源码 |
 | --- | --- |
-| [MyGo v1.0.0-beta.14](https://github.com/egoist/mygo/tree/v1.0.0-beta.14) | 原生界面、窗口、系统对话框和试听。Windows 版由 `tools/mygo-overlay.ps1` 和 `tools/mygo` 在构建时调整首帧内存管理、按需渲染、文本输入缓存和按编号访问的虚拟列表。 |
+| [MyGo v1.0.0-beta.14](https://github.com/egoist/mygo/tree/v1.0.0-beta.14) | 原生界面、窗口、系统对话框和试听。三个桌面平台在构建副本中共用按编号访问的虚拟列表、壁纸缓存和 FLAC 解码缓冲。Windows 版另由 `tools/mygo-overlay.ps1` 调整首帧内存管理、按需渲染和文本输入缓存。 |
 | [go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55) | [SQLite](https://sqlite.org/) 本地存储、FTS5、只读 ECHO 连接 |
 | [go-taglib v0.15.1](https://github.com/sentriz/go-taglib/tree/v0.15.1) | 通用音频标签读写，内含 [TagLib 2.1.1](https://github.com/taglib/taglib/tree/v2.1.1) 的 Wasm 模块 |
 | [wazero](https://github.com/tetratelabs/wazero) | 在 Go 进程内按需运行标签模块 |

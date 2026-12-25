@@ -207,6 +207,34 @@ func TestCollectionWorkflow(t *testing.T) {
 	}
 }
 
+func TestContinueDuplicateCheck(t *testing.T) {
+	a, tt, _ := droppedSongs(t)
+	defer a.shutdown()
+	clickControl(t, tt, "选择歌曲")
+	clickControl(t, tt, "勾选 3 - 青空 - 归途")
+	a.c.Post(func() { a.openCollection(duplicateMode) })
+	tt.Advance(time.Second)
+	if !tt.HasText("查重至少需要两首歌曲") {
+		t.Fatal("a single track cannot be compared to itself")
+	}
+	clickControl(t, tt, "取消")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "勾选 2 - 青空 - 山谷")
+	a.c.Post(func() { a.openCollection(duplicateMode) })
+	tt.Advance(time.Second)
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	eventually(t, tt, func() bool { return !a.writing.Peek() && tt.HasExactText("逐文件校验") })
+	clickControl(t, tt, "逐文件校验")
+	eventually(t, tt, func() bool {
+		w := a.organizer.Peek()
+		return !a.writing.Peek() && w != nil && w.collection != nil && w.collection.report != nil && w.collection.opts.deep
+	})
+	v := a.organizer.Peek().collection
+	if !v.opts.selected || v.report.targets != 2 || len(v.report.findings) != 1 || tt.HasExactText("逐文件校验") {
+		t.Fatal("deep check changed the selected scope", v.opts, v.report.targets)
+	}
+}
+
 func TestCollectionDuplicates(t *testing.T) {
 	dir := t.TempDir()
 	path := collectionSample(t, dir, "旧收藏", true)

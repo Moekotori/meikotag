@@ -32,7 +32,7 @@ func TestShortcutCellSave(t *testing.T) {
 		t.Fatal("Escape should cancel only the active cell")
 	}
 	tt.Key(ui.Cmd, ui.KeyD)
-	if !tt.HasText("检查修改") {
+	if !tt.HasExactText("还原 曲名") {
 		t.Fatal("missing draft review")
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -142,12 +142,12 @@ func TestShortcutListAndDialogs(t *testing.T) {
 	if !tt.Focused("搜索快捷键") {
 		t.Fatal("help filter not focused")
 	}
-	tt.Type("ctrl+h")
+	tt.Type(ui.ShortcutText(rulesModifiers(), ui.KeyH))
 	if !tt.HasExactText("批量规则") || tt.HasExactText(actionsMode) {
 		t.Fatal("F1 must show the localized command", tt.Texts())
 	}
 	tt.Key(ui.Cmd, ui.KeyA)
-	tt.Type("ctrl+shift+b")
+	tt.Type(ui.ShortcutText(ui.Cmd|ui.Shift, ui.KeyB))
 	tt.Key(ui.Cmd, ui.KeyB)
 	if !tt.HasText("批量补全") || tt.HasText("重新读取文件") || a.batch.Peek() != nil {
 		t.Fatal("help filter or modal isolation failed", tt.Texts())
@@ -161,7 +161,7 @@ func TestShortcutTabsAndLyrics(t *testing.T) {
 	if a.tab.Peek() != "lyrics" {
 		t.Fatal("simple mode should skip extended fields", a.tab.Peek())
 	}
-	tt.Key(ui.Cmd|ui.Shift, ui.KeyTab)
+	tt.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
 	if a.tab.Peek() != "tags" {
 		t.Fatal("previous tab")
 	}

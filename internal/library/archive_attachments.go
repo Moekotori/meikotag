@@ -23,7 +23,7 @@ func folderImage(name string) bool {
 	return false
 }
 
-func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, rows []ArchiveImpact, dirs map[string][]int, lists listPaths, claimed map[string]int, parents map[string]error) error {
+func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, rows []ArchiveImpact, dirs map[string][]int, lists listPaths, claimed map[string]int, parents map[string]error, shared map[string][]string) error {
 	total := 0
 	for dir, indexes := range dirs {
 		byName := map[string][]int{}
@@ -44,14 +44,15 @@ func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, ro
 				return lists.add(path)
 			}
 			if folderImage(name) {
-				if len(pictures) < 32 {
-					pictures = append(pictures, path)
+				if len(pictures) >= 64 {
+					return errors.New("单目录中的共享图片超过 64 张，请先核对")
 				}
+				pictures = append(pictures, path)
 				return nil
 			}
 			bases := lyrics.SidecarBases(name)
 			for _, base := range bases {
-				for _, i := range byName[strings.ToLower(base)] {
+				for _, i := range byName[lyricBaseKey(base)] {
 					suffix := lyricSuffix(plans[i].From, name, base, bases)
 					if suffix == "" {
 						continue
@@ -61,7 +62,7 @@ func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, ro
 						continue
 					}
 					for _, key := range bases {
-						owners[strings.ToLower(key)] = 0
+						owners[lyricBaseKey(key)] = 0
 					}
 					total++
 					if total > 50000 {
@@ -76,9 +77,10 @@ func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, ro
 			return err
 		}
 		slices.Sort(pictures)
+		shared[dir] = pictures
 		for _, i := range indexes {
 			for _, pic := range pictures {
-				rows[i].note("共享图片 · " + pic)
+				rows[i].note("共享图片 · " + pic + " → " + filepath.Join(filepath.Dir(plans[i].To), filepath.Base(pic)))
 			}
 		}
 		if len(pairs) == 0 {
@@ -112,7 +114,7 @@ func archiveAttachments(ctx context.Context, root string, plans []RenamePlan, ro
 					row.issue(e.Error())
 				}
 			}
-			key := strings.ToLower(target)
+			key := pathKey(target)
 			if prev, ok := claimed[key]; ok {
 				rows[prev].issue("附件目标重名 · " + target)
 				row.issue("附件目标重名 · " + target)

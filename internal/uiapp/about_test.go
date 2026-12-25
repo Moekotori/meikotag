@@ -35,13 +35,19 @@ func TestAboutEchoVisibility(t *testing.T) {
 	if !tt.HasText("Moekotori") || !tt.HasText("ECHO 音乐播放器") || !tt.HasText("检查更新") {
 		t.Fatal(tt.Texts())
 	}
-	if !a.updates.auto.Peek() || !a.updates.autoInstall.Peek() {
+	if !a.updates.auto.Peek() || a.updates.autoInstall.Peek() != update.CanInstall {
 		t.Fatal("fresh install must check and install stable updates")
 	}
-	click("自动下载并安装，下次启动生效")
+	label := "浏览器下载"
+	if update.CanInstall {
+		click("自动下载并安装，下次启动生效")
+		label = "下载并安装"
+	} else if tt.HasText("更新下载源") || tt.HasText("自动下载并安装，下次启动生效") {
+		t.Fatal(tt.Texts())
+	}
 	a.c.Post(func() { a.updates.release.Set(&update.Release{Version: "0.2.0"}) })
 	tt.Frame()
-	if !tt.HasText("下载并安装") {
+	if !tt.HasText(label) {
 		t.Fatal(tt.Texts())
 	}
 	click("启动时自动检查更新")
@@ -68,6 +74,35 @@ func TestAboutEchoVisibility(t *testing.T) {
 	click("完成")
 	if !tt.HasText("ECHO 曲库") {
 		t.Fatal(tt.Texts())
+	}
+}
+
+func TestWorkshopUpdates(t *testing.T) {
+	db, err := library.Open(filepath.Join(t.TempDir(), "workshop.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := New(db, nil)
+	a.updates.workshop = true
+	tt := ui.NewTester(a.View, 1420, 888)
+	defer tt.Close()
+	eventually(t, tt, func() bool { return tt.HasText("偏好设置") })
+	a.checkUpdate(true)
+	a.checkUpdate(false)
+	a.updates.release.Set(&update.Release{Version: "9.0.0"})
+	a.installUpdate()
+	if a.updates.checked || a.updates.phase.Peek() != updateIdle || !a.updates.auto.Peek() || a.updates.autoInstall.Peek() != update.CanInstall {
+		t.Fatal("workshop build started a GitHub update or changed portable preferences")
+	}
+	for _, entry := range []string{"偏好设置", "关于 MeikoTag"} {
+		if err := tt.Click(entry); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if !tt.HasText(workshopUpdateNotice) || tt.HasText("更新下载源") || tt.HasText("下载并安装") {
+			t.Fatal(tt.Texts())
+		}
 	}
 }
 

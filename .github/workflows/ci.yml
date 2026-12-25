@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  desktop:
+    uses: ./.github/workflows/desktop.yml
   windows:
     name: Windows x64
     runs-on: windows-2025
@@ -45,6 +47,8 @@ jobs:
 
       - name: Test and package the native app
         run: .\build.ps1 -Test -Package
+      - name: Check ECHO handoff
+        run: python tools/smoke-echo.py build/MeikoTag.exe
 
       - name: Vet the native build
         run: go vet '-modfile=build/_meiko/native.mod' -tags 'sqlite_fts5,meiko_native' ./...

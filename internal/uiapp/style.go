@@ -11,11 +11,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed assets/icons/*.svg assets/sleeve.webp assets/logo.png assets/fonts/*.ttf
+//go:embed assets/icons/*.svg assets/sleeve.webp assets/logo.png assets/logo.svg assets/fonts/*.ttf
 var assets embed.FS
 
 const Name = "MeikoTag"
-const Version = "0.2.0"
+const Version = "0.3.0"
 
 var icons = make(map[string]*ui.SVG)
 

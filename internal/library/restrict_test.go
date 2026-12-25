@@ -80,7 +80,7 @@ func TestCachedFieldRecheck(t *testing.T) {
 	}
 	row := media.Summary{Path: path, Stamp: stamp}
 	r := NewFieldReader()
-	r.entries[fieldKey{path, stamp}] = media.Tags{"LABEL": {"test"}}
+	r.entries[fieldKey{path: path, stamp: stamp}] = media.Tags{"LABEL": {"test"}}
 	if _, fields, e := r.Checked(t.Context(), row); e != nil || fields.First("LABEL") != "test" {
 		t.Fatal(e)
 	}

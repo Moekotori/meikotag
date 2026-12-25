@@ -17,8 +17,9 @@ type FieldReader struct {
 	next    int
 }
 type fieldKey struct {
-	path  string
-	stamp media.Stamp
+	path      string
+	stamp     media.Stamp
+	companion string
 }
 
 func NewFieldReader() *FieldReader {
@@ -54,11 +55,17 @@ func (r *FieldReader) read(ctx context.Context, t media.Summary, verify bool) (m
 		rec.ID = t.ID
 		return rec.Summary, rec.Tags, ctx.Err()
 	}
-	key := fieldKey{t.Path, t.Stamp}
+	key := fieldKey{path: t.Path, stamp: t.Stamp}
+	cacheable := true
+	if media.MayHaveCompanion(t.Path) {
+		// The immutable source does not change on a sidecar save. Keep only
+		// entries with a verifiable companion token, including its absence.
+		key.companion, cacheable = media.CompanionToken(t.Path)
+	}
 	r.mu.Lock()
 	tags, ok := r.entries[key]
 	r.mu.Unlock()
-	if ok {
+	if ok && cacheable {
 		if verify {
 			stamp, err := media.FileStamp(t.Path)
 			if err != nil {
@@ -91,7 +98,7 @@ func (r *FieldReader) read(ctx context.Context, t media.Summary, verify bool) (m
 			total += len(s) + 16
 		}
 	}
-	if total <= 16<<10 && ctx.Err() == nil {
+	if cacheable && total <= 16<<10 && ctx.Err() == nil {
 		r.mu.Lock()
 		if _, exists := r.entries[key]; !exists {
 			if len(r.fifo) >= 512 {

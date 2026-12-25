@@ -51,6 +51,10 @@ func (d *lyricDesk) importMenu(m *ui.Menu) {
 	}
 }
 func (d *lyricDesk) loadSidecars(paths []string) {
+	if len(paths) == 1 {
+		d.loadFiles(paths, lyrics.CompanionIn(paths[0], d.e.sidecars.Peek()), "")
+		return
+	}
 	d.loadFiles(paths, "", "")
 }
 func (d *lyricDesk) choose(key, charset string) {
@@ -90,14 +94,29 @@ func (d *lyricDesk) loadFiles(paths []string, key, charset string) {
 					p.lanes[p.key] = chosen.Text
 					p.files[0] = lyricName(p.key) + "   ·   " + filepath.Base(paths[0]) + "   ·   " + chosen.Encoding
 					p.ambiguous = nil
-					d.importing.Set(p)
+					d.reviewImport(p)
 				})
 				return
 			}
-			d.importing.Set(p)
+			d.reviewImport(p)
 		})
 	}()
 }
+
+func (d *lyricDesk) reviewImport(p *lyricImport) {
+	// Only an empty song and a single original need no replacement or
+	// alignment decision. Loading still creates a normal undo step.
+	if d.file == nil && d.main() && !d.changed() && d.book.Source == "空白" &&
+		d.initial == d.e.fields.Peek() && len(d.e.values(d.e.initialLyricKey())) == 0 &&
+		len(p.files) == 1 && len(p.lanes) == 1 && p.lanes[lyrics.Main] != "" {
+		if err := d.loadLanes(p.lanes, false); err != nil {
+			d.a.notice(err)
+		}
+		return
+	}
+	d.importing.Set(p)
+}
+
 func (d *lyricDesk) importDialog(p *lyricImport, panel ui.Element) {
 	panel.Style(s.Width(510), s.Padding(23), s.Gap(14), s.Radius(14), enter)
 	dialogTitle("upload", "导入歌词", func() { d.importing.Set(nil) })
@@ -109,7 +128,9 @@ func (d *lyricDesk) importDialog(p *lyricImport, panel ui.Element) {
 		ui.Checkbox(byIndex, "按行号对齐，忽略附加轨的时间")
 		ui.Text("默认按相同时间对齐，纯文本按行号对齐。").Style(caption)
 	}
-	ui.Text("将替换对应轨道。可撤销，原文件保持不变。").Style(caption)
+	if d.file != nil || d.changed() || len(d.e.values(d.e.initialLyricKey())) > 0 {
+		ui.Text("将替换对应轨道，可撤销。").Style(caption)
+	}
 	ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
 		action("", "取消", button, func() { d.importing.Set(nil) })
 		dialogAction("", "载入编辑器", func() {
@@ -143,6 +164,7 @@ func (d *lyricDesk) loadLanes(lanes map[string]string, byIndex bool) error {
 		}
 	}
 	d.replaceSheet(next)
+	d.loaded = true
 	d.current.Set(0)
 	d.word.Set(0)
 	d.mark(true, true)
@@ -219,7 +241,7 @@ func (d *lyricDesk) confirmFormat(format string, fn func()) {
 }
 func (d *lyricDesk) exportAs(format string) {
 	if format == lyrics.EchoJSON {
-		d.saveEcho(false)
+		d.saveEcho(nil)
 		return
 	}
 	text, err := d.book.Render(format)
@@ -235,11 +257,7 @@ func (d *lyricDesk) exportAs(format string) {
 		d.a.notice(err)
 		return
 	}
-	if e := lyrics.Export(path, text); e != nil {
-		d.a.notice(e)
-		return
-	}
-	d.a.c.Toast("已导出 " + filepath.Base(path))
+	d.a.exportLyricFile(path, text, nil)
 }
 
 func (d *lyricDesk) replaceDialog(panel ui.Element) {

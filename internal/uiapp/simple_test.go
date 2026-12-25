@@ -67,7 +67,7 @@ func TestSimpleFilenameAndModes(t *testing.T) {
 		t.Fatal("file modified before saving", err)
 	}
 	tt.Key(0, ui.KeyEscape)
-	clickControl(t, tt, "保存标签")
+	clickControl(t, tt, "保存当前歌曲")
 	eventually(t, tt, func() bool {
 		return !a.writing.Peek() && a.current.Peek() != nil && a.current.Peek() != e && a.dirty.PeekLen() == 0
 	})
@@ -92,7 +92,7 @@ func TestSimpleFolderCover(t *testing.T) {
 		t.Fatal("folder preview created a draft")
 	}
 	clickControl(t, tt, "用这张封面")
-	if !e.patch.ChangeCover || !bytes.Equal(e.art(), Logo()) || !tt.HasText("尚未写入文件") {
+	if !e.patch.ChangeCover || !bytes.Equal(e.art(), Logo()) || !tt.HasText("1 项未保存") || tt.HasText("尚未写入文件") {
 		t.Fatal("folder cover not staged")
 	}
 	if got, err := media.Read(file); err != nil || got.HasCover {
@@ -110,8 +110,8 @@ func TestSimpleAddLyrics(t *testing.T) {
 	})
 	eventually(t, tt, func() bool { return tt.HasText("缺少歌词原文") })
 	clickControl(t, tt, "添加歌词")
-	if err := tt.Focus("歌词文本"); err != nil {
-		t.Fatal(err)
+	if !tt.Focused("歌词文本") {
+		t.Fatal("添加歌词应直接进入原文输入框")
 	}
 	tt.Type("原文")
 	if e.track().Tags.First("LYRICS") != "原文" || e.track().Tags.First("LYRICS:TRANSLATION") != "保留译文" {
@@ -125,9 +125,27 @@ func TestSimpleBatchOptions(t *testing.T) {
 	eventually(t, tt, func() bool { return a.ids.Peek().Len() == 2 && !a.scanning.Peek() && !a.querying.Peek() })
 	tt.Key(ui.Cmd, ui.KeyA)
 	clickControl(t, tt, "批量编辑")
+	if !tt.Focused("批量艺术家") {
+		t.Fatal("first batch input should be ready for typing")
+	}
+	tt.Type("  ")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if a.batch.Peek() == nil || tt.HasText("请填写需要修改的字段") || a.writing.Peek() {
+		t.Fatal("empty batch should not submit")
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(0, ui.KeyBackspace)
 	if !tt.HasExactText("批量艺术家") || tt.HasExactText("批量发行日期") {
 		t.Fatal("unexpected simple batch fields", tt.Texts())
 	}
+	if !tt.HasExactText("保存时备份上一版") || tt.HasText("允许覆盖已有内容") || tt.HasText("已有草稿") {
+		t.Fatal("unexpected routine warning", tt.Texts())
+	}
+	clickControl(t, tt, "只填入空字段")
+	if !tt.HasText("允许覆盖已有内容") {
+		t.Fatal("missing overwrite warning")
+	}
+	clickControl(t, tt, "只填入空字段")
 	clickControl(t, tt, "更多字段")
 	if err := tt.Focus("批量发行日期"); err != nil {
 		t.Fatal(err)

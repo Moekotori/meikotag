@@ -10,18 +10,12 @@ import (
 	"meikotag/internal/lyrics"
 )
 
-func (d *lyricDesk) saveEcho(markSaved bool) {
+func (d *lyricDesk) saveEcho(saved func()) {
 	if len(d.invalid) > 0 {
 		d.a.c.Toast("请先修正标红的时间")
 		return
 	}
-	rev := d.revision
-	d.a.saveEchoParts(d.sourcePath(), d.book, markSaved, func() {
-		if markSaved && d.file != nil && d.a.studio.Peek() == d && d.revision == rev {
-			d.file.saved = rev
-			d.clearSnapshot()
-		}
-	})
+	d.a.saveEchoParts(d.sourcePath(), d.book, saved != nil, saved)
 }
 func (a *App) saveEchoParts(src string, b *lyrics.Sheet, asCopy bool, saved func()) {
 	if !a.canWrite() {
@@ -58,6 +52,35 @@ func (a *App) saveEchoParts(src string, b *lyrics.Sheet, asCopy bool, saved func
 				saved()
 			}
 			a.c.Toast(fmt.Sprintf("已导出 %d 份 ECHO 歌词 · %s", n, filepath.Base(dest)))
+		})
+	}()
+}
+
+// The dialog runs on the window thread. File checks, sync and readback
+// share the cancellable write slot with the other exports.
+func (a *App) exportLyricFile(path, text string, saved func()) {
+	if !a.canWrite() {
+		return
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.jobCancel = cancel
+	a.writing.Set(true)
+	a.status.Set("正在导出歌词…")
+	go func() {
+		defer cancel()
+		err := lyrics.ExportContext(ctx, path, text)
+		a.c.Post(func() {
+			a.jobCancel = nil
+			a.writing.Set(false)
+			a.status.Set("")
+			if err != nil {
+				a.notice(err)
+				return
+			}
+			if saved != nil {
+				saved()
+			}
+			a.c.Toast("已导出 " + filepath.Base(path))
 		})
 	}()
 }

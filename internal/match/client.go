@@ -397,19 +397,15 @@ func (c *Client) brainz(ctx context.Context, q Query) ([]Candidate, error) {
 			release := s.Releases[i]
 			item := newCandidate(MusicBrainz, s.ID+"/"+release.ID, s.Title, credited(s.Credit), release.Title, s.Length)
 			set(item.Tags, "ALBUMARTIST", credited(release.Credit))
+			addArtists(item.Tags, "MUSICBRAINZ_ARTISTID", s.Credit)
+			addArtists(item.Tags, "MUSICBRAINZ_ALBUMARTISTID", release.Credit)
 			set(item.Tags, "DATE", release.Date)
 			set(item.Tags, "MUSICBRAINZ_TRACKID", s.ID)
 			set(item.Tags, "MUSICBRAINZ_ALBUMID", release.ID)
+			set(item.Tags, "MUSICBRAINZ_RELEASEGROUPID", release.Group.ID)
 			set(item.Tags, "RELEASECOUNTRY", release.Country)
-			if len(s.ISRCs) > 0 {
-				item.ISRC = s.ISRCs[0]
-				for _, isrc := range s.ISRCs {
-					if canonical(q.ISRC) == canonical(isrc) {
-						item.ISRC = isrc
-					}
-				}
-				set(item.Tags, "ISRC", item.ISRC)
-			}
+			item.ISRC = uniqueISRC(s.ISRCs, q.ISRC)
+			set(item.Tags, "ISRC", item.ISRC)
 			slots := positions(release.Media, q.IDs.Track)
 			if len(release.ID) == 36 {
 				item.ArtURL = "https://coverartarchive.org/release/" + release.ID + "/front-1200"

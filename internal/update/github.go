@@ -1,4 +1,4 @@
-// Package update handles stable GitHub releases of the Windows portable app.
+// Package update handles stable GitHub releases for each desktop platform.
 package update
 
 import (
@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -20,9 +22,42 @@ const (
 	Project    = "https://github.com/Moekotori/meikotag"
 	Releases   = Project + "/releases"
 	latest     = "https://api.github.com/repos/Moekotori/meikotag/releases/latest"
-	assetName  = "MeikoTag-windows-x64.zip"
+	CanInstall = runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
 	maxArchive = 128 << 20
 )
+
+func packageName(system, arch string) string {
+	if system == "darwin" {
+		return "MeikoTag-macos-universal.zip"
+	}
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	if system == "linux" {
+		return "MeikoTag-linux-" + arch + ".tar.gz"
+	}
+	return "MeikoTag-windows-x64.zip"
+}
+
+// The Debian launcher is a symlink to this package-private binary.
+// os.Executable on Linux reports the target even when launched from the menu.
+func installedPackage(system, arch, path string) string {
+	name := packageName(system, arch)
+	if system == "linux" && path == "/usr/lib/meikotag/meikotag" {
+		return strings.TrimSuffix(name, ".tar.gz") + ".deb"
+	}
+	return name
+}
+
+var assetName = func() string {
+	var exe string
+	if runtime.GOOS == "linux" {
+		exe, _ = os.Executable()
+	}
+	return installedPackage(runtime.GOOS, runtime.GOARCH, exe)
+}()
+
+func (r Release) PackageURL() string { return Releases + "/download/v" + r.Version + "/" + assetName }
 
 var ErrNoRelease = errors.New("GitHub 暂无正式版")
 
@@ -119,5 +154,5 @@ func parseRelease(body io.Reader, current string) (*Release, error) {
 		}
 		return &Release{Version: info.Tag[1:], size: asset.Size, digest: [sha256.Size]byte(sum)}, nil
 	}
-	return nil, errors.New("该版本缺少 Windows x64 更新包")
+	return nil, fmt.Errorf("该版本缺少 %s", assetName)
 }

@@ -83,7 +83,7 @@ func compareText(old, next string) (string, string) {
 // Use the exact artwork embedded when editing began, even if another
 // application has since replaced the file. Decode a cache miss off the UI.
 func (a *App) originalArtwork(e *editor) *ui.Signal[*ui.Bitmap] {
-	key := artKey{e.record.Path, e.record.Stamp}
+	key := artworkKey(e.record.Summary)
 	b, found := a.thumbs.lookup(key)
 	art := ui.NewSignal(b)
 	if found || len(e.record.Cover) == 0 {
@@ -124,13 +124,19 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 	ui.DialogFor(full, func(v *lyricComparison, panel ui.Element) {
 		v.show(panel, func() { full.Set(nil) })
 	})
-	dialogTitle("pen-line", "检查修改", close)
-	ui.Text(e.record.DisplayTitle() + "  ·  " + count(len(keys)) + " 项未保存").Style(label).Tooltip(e.record.Path)
+	dialogTitle("pen-line", "查看更改", close)
+	ui.Text(func() string {
+		if n := pending.Len(); n > 0 {
+			return e.record.DisplayTitle() + "  ·  将还原 " + count(n) + " 项，保留 " + count(len(keys)-n) + " 项"
+		}
+		return e.record.DisplayTitle() + "  ·  " + count(len(keys)) + " 项未保存"
+	}).Style(label).Tooltip(e.record.Path)
 	cols := s.Of(s.Padding(0, 10), s.Gap(14), s.NoShrink(true))
 	ui.Row().Style(cols, s.Height(32), rowline).Children(func() {
-		ui.Text("字段").Style(caption, s.Width(139))
+		ui.Text("字段").Style(caption, s.Width(108))
 		ui.Text("文件中的值").Style(caption, grow)
 		ui.Text("当前草稿").Style(caption, grow)
+		ui.Box().Style(s.Width(78))
 	})
 	ui.ScrollView().Style(grow).Children(func() {
 		for _, key := range keys {
@@ -150,19 +156,9 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 			} else {
 				old, next = compareText(fieldText(key, e.record.Tags[key]), fieldText(key, e.patch.Tags[key]))
 			}
-			checked := func() bool { return pending.Has(key) }
-			ui.Row().Style(cols, s.Height(70), s.Cursor(s.CursorPointer), s.Radius(5), s.Hover(s.Background(soft)), s.When(checked, s.Background(tint)), wash).
-				Role(ui.RoleCheckBox).Label("还原 " + name).Checked(checked).Focusable().OnClick(func() { pending.Toggle(key) }).Children(func() {
-				ui.Row().Style(s.Width(139), s.Gap(8)).Children(func() {
-					ui.DynamicOn(checked, func(on bool) {
-						if on {
-							icon("square-check", 17).Style(s.TextColor(blue), appear)
-						} else {
-							icon("square", 17).Style(s.TextColor(muted))
-						}
-					})
-					ui.Text(name).Style(label, grow).Tooltip(first(key, name))
-				})
+			restoring := func() bool { return pending.Has(key) }
+			ui.Row().Style(cols, s.Height(70), s.Radius(5), s.Hover(s.Background(soft)), wash).Children(func() {
+				ui.Text(name).Style(label, s.Width(108)).Tooltip(first(key, name))
 				cell := func(text string, color s.Color, image *ui.Signal[*ui.Bitmap]) {
 					ui.Row().Style(grow, s.Gap(9)).Children(func() {
 						if image != nil {
@@ -171,43 +167,39 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 						ui.Text(text).Style(grow, s.FontSize(13), s.TextColor(color), s.MaxLines(3), s.LineHeight(1.45)).Tooltip(text)
 					})
 				}
+				var original, edited *ui.Signal[*ui.Bitmap]
 				if key == coverChange {
-					cell(old, muted, a.originalArtwork(e))
-					cell(next, blue, e.cover)
-				} else {
-					cell(old, muted, nil)
-					cell(next, blue, nil)
+					original, edited = a.originalArtwork(e), e.cover
 				}
+				cell(old, muted, original)
+				ui.Show(restoring, func() {
+					ui.Text("将还原为原值").Style(caption, grow)
+					action("", "撤销还原", ghost, func() { pending.Delete(key) }).Label("撤销还原 "+name).Style(smallStyle, s.Width(78), s.TextColor(blue))
+				}, func() {
+					cell(next, blue, edited)
+					action("rotate-ccw", "还原", ghost, func() { pending.Add(key) }).Label("还原 "+name).Style(smallStyle, s.Width(78))
+				})
 			})
 			if lyric != nil {
-				ui.Row().Style(s.Padding(0, 10, 3, 163), s.NoShrink(true)).Children(func() {
+				ui.Row().Style(s.Padding(0, 10, 3, 132), s.NoShrink(true)).Children(func() {
 					action("file-text", "查看"+name+"全文", ghost, func() { full.Set(lyric) }).Style(smallStyle, s.TextColor(blue))
 				})
 			}
 		}
 	})
-	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {
-		ui.Text(func() string {
-			if pending.Len() == 0 {
-				if a.showTips() {
-					return "只勾选要还原的项。核对完点「继续编辑」，再保存。"
-				}
-				return "勾选要还原的字段，其他修改会保留。"
-			}
-			return "将还原 " + count(pending.Len()) + " 项，原文件保持不变。"
-		}).Style(caption, grow)
-		action("", "继续编辑", button, close)
-		action("rotate-ccw", "还原所选", primary, func() {
-			close()
-			if a.current.Peek() != e || e.fields.Peek() != revision || a.writing.Peek() {
-				a.c.Toast("草稿已变化，请重新检查修改")
-				return
-			}
+	finish := func(save bool) {
+		close()
+		if a.current.Peek() != e || e.fields.Peek() != revision || a.writing.Peek() {
+			a.c.Toast("草稿已变化，请重新查看更改")
+			return
+		}
+		if pending.PeekLen() != 0 {
 			for _, k := range pending.PeekKeys() {
 				if k == coverChange {
 					e.patch.ChangeCover = false
 					e.patch.Cover = nil
 					e.patch.Pictures = nil
+					e.patch.PictureBase = ""
 					a.thumbs.showActive(e)
 				} else {
 					delete(e.patch.Tags, k)
@@ -215,7 +207,34 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 			}
 			a.changed(e)
 			e.version.Update(inc)
-			a.afterRestore(e.record.ID)
-		}).Disabled(func() bool { return pending.Len() == 0 })
+			if !save {
+				a.afterRestore(e.record.ID)
+			}
+		}
+		if save {
+			a.save()
+		}
+	}
+	ui.Row().Style(s.Gap(10), before, s.Padding(13, 0, 0, 0), s.NoShrink(true)).Children(func() {
+		ui.Text("备份已关闭").Hidden(a.backup).Style(caption, s.TextColor(amber))
+		ui.Spacer()
+		ui.DynamicOn(pending.Len, func(n int) {
+			saveLabel := "保存当前歌曲"
+			if n == 0 {
+				action("", "继续编辑", button, close)
+			} else {
+				action("", "取消", ghost, close)
+				style := button
+				if n == len(keys) {
+					style = primary
+				}
+				action("", "还原 "+count(n)+" 项", style, func() { finish(false) })
+				saveLabel = "还原并保存其余 " + count(len(keys)-n) + " 项"
+			}
+			if n < len(keys) {
+				action("save", saveLabel, primary, func() { finish(true) }).
+					Disabled(func() bool { return e.stale || a.scanning.Get() || a.writing.Get() })
+			}
+		})
 	})
 }

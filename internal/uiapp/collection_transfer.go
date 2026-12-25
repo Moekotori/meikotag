@@ -145,6 +145,9 @@ func (b *transferBatch) propose(ctx context.Context, i int, row *planFile, folde
 		return nil
 	}
 	var warnings []string
+	if row.proposal.ChangeCover && row.local().CoverDowngrade(row.proposal.Cover) {
+		warnings = append(warnings, "来源封面分辨率较低，请核对")
+	}
 	if item.Kind != organize.Reliable {
 		warnings = append(warnings, item.Note)
 	}

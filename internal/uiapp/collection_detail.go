@@ -46,7 +46,7 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 	active := ui.NewSignal("")
 	ui.DynamicOn(reverse.Get, func(swap bool) {
 		dst, src := item.Members[0], item.Members[1]
-		if swap {
+		if swap || v.opts.mode == localPrintMode {
 			dst, src = src, dst
 		}
 		ui.ScrollView().Style(grow, s.Gap(9), s.When(compact, s.Gap(4))).Children(func() {
@@ -54,14 +54,18 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 				song := r.songs[n]
 				ui.Column().Style(s.Background(mist), s.Padding(11), s.Radius(7), s.Gap(5), s.NoShrink(true), s.When(compact, s.Padding(3, 8), s.Gap(1))).Children(func() {
 					ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-						tag([]string{"来源", "目标"}[i], blue, tint)
+						name := []string{"来源", "目标"}[i]
+						if v.opts.mode == localPrintMode {
+							name = []string{"参考", "相似"}[i]
+						}
+						tag(name, blue, tint)
 						ui.Text(filepath.Base(song.Path)).Style(subhead, grow).Tooltip(song.Path)
 						ui.DynamicOn(func() bool { return active.Get() == song.Path && (player.playing.Get() || player.busy.Get()) }, func(on bool) {
 							ico := "play-solid"
 							if on {
 								ico = "pause-solid"
 							}
-							tool(ico, "试听"+[]string{"来源", "目标"}[i], func() {
+							tool(ico, "试听"+name, func() {
 								if active.Peek() != song.Path {
 									pos := player.position()
 									a.player.reset()
@@ -75,7 +79,11 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 						})
 					})
 					ui.Show(func() bool { return !compact() }, func() {
-						ui.Text(song.DisplayTitle() + "  ·  " + first(song.Artist, "未知艺术家") + "  ·  " + first(song.Album, "未知专辑")).Style(label)
+						album := ""
+						if v.opts.mode != localPrintMode {
+							album = "  ·  " + first(song.Album, "未知专辑")
+						}
+						ui.Text(song.DisplayTitle() + "  ·  " + first(song.Artist, "未知艺术家") + album).Style(label)
 					})
 					facts := []string{song.Format, timeCode(song.Millis), bytesLabel(song.Size)}
 					if song.Rate > 0 {
@@ -88,6 +96,16 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 						facts = append(facts, fmt.Sprintf("%d kbps", song.Kbps))
 					}
 					ui.Text(strings.Join(facts, "  ·  ")).Style(caption).Tooltip(strings.Join(facts, "  ·  "))
+					if v.opts.mode == localPrintMode {
+						release := first(song.Album, "未知专辑")
+						if song.Release != "" {
+							release += " · MB " + song.Release
+						}
+						if song.Discogs != "" {
+							release += " · Discogs " + song.Discogs
+						}
+						ui.Text(release).Style(caption).Tooltip(release + "\n" + song.Path)
+					}
 					text := "标签中无歌词"
 					if song.HasLyrics {
 						text = "标签中有歌词"
@@ -111,7 +129,11 @@ func (a *App) collectionDetail(v *collectionView, item organize.Finding) {
 		}
 		ui.Show(func() bool { return active.Get() != "" }, func() { ui.Text(func() string { return timeCode(player.ms.Get()) }).Style(caption) })
 		ui.Spacer()
-		action("", "预览这一对", gentle, func() { a.previewTransfers(v, []int{r.rows[item.Kind][v.focus]}, reverse.Peek()) }).Disabled(item.Kind == organize.Editions).Tooltip("将来源中选定的内容带到目标。版本冲突不迁移")
+		if v.opts.mode == localPrintMode {
+			action("list-filter", "选中这两首", gentle, func() { a.collectionScope(v, []int{r.rows[item.Kind][v.focus]}) })
+			return
+		}
+		action("", "预览这一对", gentle, func() { a.previewTransfers(v, []int{r.rows[item.Kind][v.focus]}, reverse.Peek()) }).Disabled(item.Kind == organize.Editions || item.Kind == organize.Releases).Tooltip("将来源中选定的内容带到目标。版本冲突不迁移")
 	})
 }
 

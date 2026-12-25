@@ -20,7 +20,7 @@ func (d *lyricDesk) view() {
 		ui.Column().Style(grow, d.a.wallFill(wallPage, paper), s.Padding(0, 19, 0, 20)).Children(func() {
 			d.searchBar()
 			if d.file == nil && d.main() {
-				sidecarNotice(d.e, d.loadSidecars)
+				ui.Show(func() bool { d.tick.Get(); return !d.loaded }, func() { sidecarNotice(d.e, d.loadSidecars) })
 			}
 			d.rows()
 			d.timeline()
@@ -60,47 +60,73 @@ func (d *lyricDesk) top() {
 				return
 			}
 			ui.Text(e.track().DisplayTitle()).Style(subhead, s.FontSize(17)).Tooltip(e.record.Path)
-			ui.Text(byline(e.track().Artist, e.track().Album)).Style(caption)
+			ui.DynamicOn(d.a.backup.Get, func(backup bool) {
+				if !backup {
+					ui.Text("备份已关闭").Style(caption, s.TextColor(amber))
+					return
+				}
+				ui.Text(byline(e.track().Artist, e.track().Album)).Style(caption)
+			})
 		})
-		tool("undo-2", "撤销上一步  ·  Ctrl+Z", func() { d.history(false) }).Disabled(func() bool { d.tick.Get(); return len(d.before) == 0 })
-		tool("redo-2", "重做  ·  Ctrl+Y", func() { d.history(true) }).Disabled(func() bool { d.tick.Get(); return len(d.after) == 0 })
+		tool("undo-2", keyText("撤销上一步  ·  Ctrl+Z"), func() { d.history(false) }).Disabled(func() bool { d.tick.Get(); return len(d.before) == 0 })
+		tool("redo-2", keyText("重做  ·  Ctrl+Y"), func() { d.history(true) }).Disabled(func() bool { d.tick.Get(); return len(d.after) == 0 })
 		vline(18)
-		if d.file == nil && d.main() {
-			action("cloud-download", "补全歌词", ghost, func() { d.a.startMatch(match.OnlyLyrics) }).Style(smallStyle, s.TextColor(blue)).Tooltip("从网络匹配歌词  ·  Ctrl+M")
-		}
-		tool("file-pen-line", "编辑源文或粘贴多行歌词", func() { d.sourceOpen.Set(true) }).Tooltip("编辑歌词源文  ·  Ctrl+E")
-		action("upload", "导入", ghost, nil).Menu(d.importMenu)
-		action("download", "导出", ghost, nil).Menu(d.exportMenu)
+		ui.DynamicOn(func() bool { return d.file == nil && d.a.c.Size().Get().Width < 1100 }, func(compact bool) {
+			control := func(name, label string, click func()) ui.Element {
+				if compact {
+					return tool(name, label, click)
+				}
+				return action(name, label, ghost, click).Style(smallStyle)
+			}
+			if d.file == nil && d.main() {
+				control("cloud-download", "补全歌词", func() { d.a.startMatch(match.OnlyLyrics) }).Style(s.TextColor(blue)).Tooltip(keyText("从网络匹配歌词  ·  Ctrl+M"))
+			}
+			tool("file-pen-line", "编辑源文或粘贴多行歌词", func() { d.sourceOpen.Set(true) }).Tooltip(keyText("编辑歌词源文  ·  Ctrl+E"))
+			control("upload", "导入", nil).Menu(d.importMenu)
+			control("download", "导出", nil).Menu(d.exportMenu)
+		})
 		if d.file != nil {
-			action("", "另存为…", primary, d.saveSeparate).Tooltip("另存歌词文件  ·  Ctrl+S")
+			action("", "另存为…", primary, d.saveSeparate).Tooltip(keyText("另存歌词文件  ·  Ctrl+S"))
 			return
 		}
+		hint := "回到歌曲并保留更改  ·  Ctrl+Enter"
 		if strings.HasPrefix(d.book.Key, "SYLT:") {
 			tag("ID3 · SYLT", blue, soft)
-			action("", "应用到草稿", primary, func() { d.apply(false) }).Tooltip("保存各行或各字的开始时间，SYLT 不记录结束时间  ·  Ctrl+Enter")
-			return
+			hint = "SYLT 只保留各行或各字的开始时间  ·  Ctrl+Enter"
+		} else {
+			d.formatPicker()
 		}
-		ui.Button("").Style(button, s.Gap(7)).Label("歌词保存格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
-			ui.Text(func() string { d.tick.Get(); return d.a.formatName(d.book.Mode) }).Style(s.NoWrap(true))
-			icon("chevron-down", 14)
-		}).Menu(func(m *ui.Menu) {
-			for _, kind := range []string{lyrics.Separated, "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT"} {
-				if kind == lyrics.EchoJSON && d.a.hideEcho.Peek() {
-					continue
-				}
-				hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "多轨合为 JSON，其他播放器可能显示源码", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
-				m.Item(kind).Subtitle(hint).Radio(kind == d.book.Mode).OnClick(func() {
-					if kind == d.book.Mode {
-						return
-					}
-					next := d.book.Clone()
-					next.Mode = kind
-					d.replaceSheet(next)
-					d.mark(false, true)
-				})
+		action("", "应用到草稿", button, func() { d.apply(false) }).Tooltip(keyText(hint)).
+			Disabled(func() bool { d.tick.Get(); return !d.changed() || d.a.writing.Get() })
+		action("", "保存当前歌曲", primary, func() { d.apply(true) }).Tooltip(keyText("同时保存这首歌的其他更改  ·  Ctrl+S")).
+			Disabled(func() bool {
+				d.tick.Get()
+				e.fields.Get()
+				return !d.changed() && e.patch.Empty() || d.a.writing.Get() || d.a.scanning.Get()
+			})
+	})
+}
+
+func (d *lyricDesk) formatPicker() {
+	ui.Button("").Style(button, s.Gap(7)).Label("歌词保存格式").Tooltip("选择应用到歌曲的歌词格式").Children(func() {
+		ui.Text(func() string { d.tick.Get(); return d.a.formatName(d.book.Mode) }).Style(s.NoWrap(true))
+		icon("chevron-down", 14)
+	}).Menu(func(m *ui.Menu) {
+		for _, kind := range []string{lyrics.Separated, "增强 LRC", lyrics.EchoJSON, "TTML", "YRC", "QRC", "KRC", "SRT", "VTT"} {
+			if kind == lyrics.EchoJSON && d.a.hideEcho.Peek() {
+				continue
 			}
-		})
-		action("", "应用到草稿", primary, func() { d.apply(false) }).Tooltip("回到歌曲并保留更改  ·  Ctrl+Enter")
+			hint := map[string]string{lyrics.Separated: "原文、翻译与其他轨道分开存储", "增强 LRC": "原文中带逐字时间", lyrics.EchoJSON: "多轨合为 JSON，其他播放器可能显示源码", "TTML": "按时间行和逐字信息重新生成", "QRC": "明文", "KRC": "明文"}[kind]
+			m.Item(kind).Subtitle(hint).Radio(kind == d.book.Mode).OnClick(func() {
+				if kind == d.book.Mode {
+					return
+				}
+				next := d.book.Clone()
+				next.Mode = kind
+				d.replaceSheet(next)
+				d.mark(false, true)
+			})
+		}
 	})
 }
 func (d *lyricDesk) searchBar() {
@@ -144,8 +170,8 @@ func (d *lyricDesk) searchBar() {
 				tool("x", "清空歌词查找", func() { d.search.Set(""); d.searchInput.Focus() }).Style(s.Width(23), s.Height(26)).KeepFocus()
 			})
 		})
-		tool("replace", "查找和替换  ·  Ctrl+H", func() { d.replace.Set(true) })
-		tool("timer", "调整多行时间", func() { d.adjust.Set(true) }).Tooltip("调整多行时间  ·  Ctrl+Shift+J")
+		tool("replace", keyText("查找和替换  ·  Ctrl+H"), func() { d.replace.Set(true) })
+		tool("timer", "调整多行时间", func() { d.adjust.Set(true) }).Tooltip(keyText("调整多行时间  ·  Ctrl+Shift+J"))
 		tool("plus", "在当前行后插入", d.insert)
 		tool("ellipsis", "歌词操作", nil).Menu(func(m *ui.Menu) {
 			m.Item("插入空行").OnClick(d.insert)
@@ -269,21 +295,21 @@ func (d *lyricDesk) bottom() {
 	p := d.a.player
 	ui.Row().Style(before, s.NoShrink(true), d.a.wallFill(wallPlayer, mist), d.a.wallBorder(), s.Height(59), s.Gap(11), s.Padding(0, 19), s.Enter(s.Y(7)), glide).Children(func() {
 		if d.file != nil {
-			tool("music-2", "选择试听文件", d.chooseAudio)
 			ui.DynamicOn(d.file.reference.Get, func(e *editor) {
 				if e == nil {
-					action("", "选择音乐试听", ghost, d.chooseAudio).Style(s.TextColor(blue))
-					ui.Text("仅编辑歌词文件").Style(caption, grow)
+					action("music-2", "选择音乐试听", ghost, d.chooseAudio).Style(s.TextColor(blue)).Tooltip(keyText("选择音乐试听  ·  Ctrl+Shift+O"))
+					ui.Spacer()
 					return
 				}
+				tool("music-2", "更换试听文件", d.chooseAudio).Tooltip(keyText("更换试听文件  ·  Ctrl+Shift+O"))
 				p.transport(e, true)
 			})
 		} else {
 			p.transport(d.e, true)
 		}
 		vline(18)
-		tool("crosshair", "跳到当前行", d.jumpToRow).Tooltip("跳到当前行  ·  Ctrl+J")
-		tool("repeat-1", "循环当前行", d.toggleLoop).Tooltip("循环当前行  ·  Ctrl+L").Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
+		tool("crosshair", "跳到当前行", d.jumpToRow).Tooltip(keyText("跳到当前行  ·  Ctrl+J"))
+		tool("repeat-1", "循环当前行", d.toggleLoop).Tooltip(keyText("循环当前行  ·  Ctrl+L")).Style(s.When(d.loop, s.Background(tint), s.TextColor(blue)))
 		ui.Checkbox(d.follow, "跟随播放").OnChange(func() {
 			d.a.choices.Follow = d.follow.Peek()
 			d.a.savePrefsSoon()
@@ -291,8 +317,8 @@ func (d *lyricDesk) bottom() {
 				d.loop.Set(false)
 			}
 		})
-		action("clock-3", "打轴并前进", primary, func() { d.stamp(false) }).Tooltip("在当前位置标记当前行或当前字，再移至下一项  ·  Ctrl+T")
-		action("", "标记行尾", button, func() { d.stamp(true) }).Tooltip("以播放位置作为本行的结束时间  ·  Ctrl+Shift+T")
+		action("clock-3", "打轴并前进", primary, func() { d.stamp(false) }).Tooltip(keyText("在当前位置标记当前行或当前字，再移至下一项  ·  Ctrl+T"))
+		action("", "标记行尾", button, func() { d.stamp(true) }).Tooltip(keyText("以播放位置作为本行的结束时间  ·  Ctrl+Shift+T"))
 	})
 }
 

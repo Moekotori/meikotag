@@ -98,10 +98,10 @@ func TestOrganizeClipboardWorkflow(t *testing.T) {
 	if err := tt.Click("勾选文件 02.wav"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("写入所选"); err != nil {
+	if err := tt.Click("保存所选 1 首"); err != nil {
 		t.Fatal(err, tt.Texts())
 	}
-	eventually(t, tt, func() bool { return a.report.Peek() != nil })
+	openSuccessfulReport(t, a, tt)
 	if len(a.drafts) != 1 || a.report.Peek().Written != 1 {
 		t.Fatal(a.report.Peek(), len(a.drafts))
 	}

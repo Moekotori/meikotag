@@ -72,6 +72,11 @@ func checkRevision(old Record) error {
 	if err != nil {
 		return err
 	}
+	// A same-size copy can have identical tags and a restored mtime but
+	// different audio. Hard-linked backups deliberately lack a unique key.
+	if old.FileKey != "" && current.FileKey != "" && old.FileKey != current.FileKey {
+		return ErrChanged
+	}
 	if old.Revision == current.Revision && old.Stamp == current.Stamp && old.companion == current.companion && old.Format == current.Format {
 		return nil
 	}
@@ -114,26 +119,33 @@ func (r Record) SameCover(b []byte) bool {
 // file IDs are encoded before saving as JSON. Empty means that only a live
 // os.SameFile comparison is safe on this volume.
 func MoveIdentity(path string, observed os.FileInfo) (string, error) {
+	_, version, err := MoveKeys(path, observed)
+	return version, err
+}
+
+// MoveKeys also returns the stable file key. An intra-volume rename can
+// change the version on Windows, but preserves the underlying file key.
+func MoveKeys(path string, observed os.FileInfo) (string, string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer f.Close()
 	// Lstat on Windows obtains the file ID lazily. Materialize and verify it
 	// before the old pathname goes away so rollback can compare the moved file.
 	info, e := f.Stat()
 	if e != nil {
-		return "", e
+		return "", "", e
 	}
 	if !os.SameFile(info, observed) || observed.Size() != info.Size() || !observed.ModTime().Equal(info.ModTime()) {
-		return "", ErrChanged
+		return "", "", ErrChanged
 	}
 	key, token := keyAndToken(f)
 	if token != "" {
-		return hex.EncodeToString([]byte(token)), nil
+		return key, hex.EncodeToString([]byte(token)), nil
 	}
 	if key == "" {
-		return "", nil
+		return "", "", nil
 	}
-	return fmt.Sprintf("%x/%d/%d", key, info.Size(), info.ModTime().UnixNano()), nil
+	return key, fmt.Sprintf("%x/%d/%d", key, info.Size(), info.ModTime().UnixNano()), nil
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"meikotag/internal/filemove"
 )
 
 const BackupFolder = ".meikotag-backups"
@@ -179,14 +181,24 @@ func SaveGuarded(ctx context.Context, old Record, p Patch, backup bool, guard fu
 	if p.Empty() {
 		return old, Receipt{}, nil
 	}
-	if old.nativeMP3 || isChunked(old.Format) || isMP4(old.Format) {
+	if old.nativeMP3 || isChunked(old.Format) || isMP4(old.Format) || vorbisComments(old.Format) {
 		var e error
 		p, e = normalizeNumberEdits(p)
 		if e == nil && isMP4(old.Format) {
-			p, e = normalizeMP4Numbers(old.Tags, p)
+			p.Tags, e = normalizeMP4Fields(p.Tags)
+			if e == nil {
+				p, e = normalizeMP4Numbers(old.Tags, p)
+			}
 		}
 		if e != nil {
 			return fail(e)
+		}
+	}
+	if old.popmCount > 0 {
+		var err error
+		p, err = normalizeRating(old, p)
+		if err != nil {
+			return fail(err)
 		}
 	}
 	if err := p.Validate(); err != nil {
@@ -242,6 +254,16 @@ func saveTo(ctx context.Context, old Record, p Patch, backup bool, guard func() 
 	if err = checkRevision(old); err != nil {
 		return fail(err)
 	}
+	var galleryBase string
+	if p.Pictures != nil {
+		if p.PictureBase == "" && old.token != "" && !SameToken(path, old.token) {
+			return fail(ErrChanged)
+		}
+		galleryBase, err = checkGallery(ctx, old, p.PictureBase)
+		if err != nil {
+			return fail(err)
+		}
+	}
 	src, err := os.Open(path)
 	if err != nil {
 		return fail(err)
@@ -295,23 +317,48 @@ func saveTo(ctx context.Context, old Record, p Patch, backup bool, guard func() 
 	} else {
 		err = copySections(ctx, tmp, src, old.Size, parts)
 	}
-	src.Close()
-	closeErr := tmp.Close()
 	if err != nil {
+		tmp.Close()
 		return fail(err)
 	}
-	if closeErr != nil {
-		return fail(closeErr)
-	}
 	if !native {
+		// The external backend may replace the temporary file. Sync the
+		// resulting file, never the old descriptor, in that case.
+		if err = tmp.Close(); err != nil {
+			return fail(err)
+		}
 		if err = genericWrite(ctx, name, old, p); err != nil {
 			return fail(err)
 		}
+		tmp, err = os.OpenFile(name, os.O_RDWR, 0)
+		if err != nil {
+			return fail(err)
+		}
 	}
-	if err = os.Chmod(name, fi.Mode().Perm()); err != nil {
+	if err = tmp.Chmod(fi.Mode().Perm()); err == nil {
+		err = filemove.CopyAttributes(src, tmp)
+	}
+	src.Close()
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return fail(err)
 	}
-	after, err := Read(name)
+	// Hold the verified file itself from the first read through publication.
+	pin, err := pinStaged(name)
+	if err != nil {
+		return fail(err)
+	}
+	defer pin.Close()
+	check, err := stagedCheck(pin, name)
+	if err != nil {
+		return fail(err)
+	}
+	after, err := readSource(name, name, true, pin)
 	if err != nil {
 		return fail(fmt.Errorf("回读失败 · %w", err))
 	}
@@ -333,17 +380,8 @@ func saveTo(ctx context.Context, old Record, p Patch, backup bool, guard func() 
 			return fail(errors.New("图片顺序、类型、描述或内容回读不一致，已取消替换"))
 		}
 	}
-	ready, err := os.OpenFile(name, os.O_RDWR, 0)
-	if err != nil {
-		return fail(err)
-	}
-	err = ready.Sync()
-	ready.Close()
-	if err != nil {
-		return fail(err)
-	}
-	if err = sameFile(path, old.Stamp); err != nil {
-		return fail(err)
+	if current, e := os.Lstat(path); e != nil || !filemove.Unchanged(fi, current) || current.Size() != old.Size || current.ModTime().UnixNano() != old.Modified {
+		return fail(ErrChanged)
 	}
 	receipt := Receipt{Path: path, Before: old.Stamp, After: after.Stamp, BeforeRevision: old.Revision, AfterRevision: after.Revision}
 	if backup {
@@ -353,30 +391,80 @@ func saveTo(ctx context.Context, old Record, p Patch, backup bool, guard func() 
 	// after that wait and after staging the backup, not just before copying.
 	if err = replaceVerified(ctx, name, receipt, guard, func() error {
 		current, e := os.Lstat(path)
-		if e != nil || !os.SameFile(fi, current) || !current.Mode().IsRegular() {
+		if e != nil || !os.SameFile(fi, current) || !current.Mode().IsRegular() || current.Mode().Perm() != fi.Mode().Perm() {
 			return ErrChanged
 		}
-		return checkRevision(old)
-	}); err != nil {
+		if err := checkRevision(old); err != nil {
+			return err
+		}
+		if galleryBase != "" && !SameToken(path, old.token) {
+			_, err := checkGallery(ctx, old, galleryBase)
+			return err
+		}
+		return nil
+	}, check); err != nil {
 		return fail(err)
 	}
-	if after.discID == "" {
-		after.token = fileToken(path)
+	// A replacement can inherit creation metadata from the old pathname.
+	// Read the final identity from the very same handle, without reopening.
+	after.FileKey, after.token = keyAndToken(pin)
+	if after.discID != "" {
+		after.token = ""
 	}
 	after.Path, after.ID, after.LibraryTitle = path, old.ID, old.LibraryTitle
 	return after, receipt, nil
 }
 
-// Keep the last successful undo available if the file is locked at the
-// final rename or a cancellation arrives during a large backup copy.
-func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func() error) (err error) {
-	if r.Backup != "" {
-		dir := filepath.Dir(r.Backup)
+// A retry only repeats the final checks, never the audio copy.
+func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func() error) error {
+	return withBackup(ctx, r.Backup, func() error { return makeBackup(ctx, r.Path, r.Backup, r.Before.Size) }, func() error {
+		return renameVerified(ctx, name, r.Path, r.After, r.Before, renameMedia, guards...)
+	})
+}
+
+func stagedCheck(f *os.File, path string) (func() error, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrChanged
+	}
+	// Unix stat already includes the inode change time. A writer can set
+	// mtime back after modifying the pinned file in place.
+	var token string
+	if runtime.GOOS == "windows" {
+		_, token = keyAndToken(f)
+	}
+	return func() error {
+		current, err := os.Lstat(path)
+		if err != nil || !filemove.Unchanged(info, current) {
+			return ErrChanged
+		}
+		if token != "" {
+			if _, now := keyAndToken(f); now != token {
+				return ErrChanged
+			}
+		}
+		return nil
+	}, nil
+}
+
+func sameRegular(before, after os.FileInfo) bool {
+	return before != nil && after != nil && after.Mode().IsRegular() &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) && os.SameFile(before, after)
+}
+
+// Stage the previous undo for both replacement and first-sidecar markers.
+// A failed publication must leave the previous backup available.
+func withBackup(ctx context.Context, backup string, stage, publish func() error) (err error) {
+	if backup != "" {
+		dir := filepath.Dir(backup)
 		if err = checkBackupFolder(dir); err != nil {
 			return fmt.Errorf("未能创建备份目录 · %w", err)
 		}
 		previous := ""
-		if info, statErr := os.Lstat(r.Backup); statErr == nil {
+		if info, statErr := os.Lstat(backup); statErr == nil {
 			if !info.Mode().IsRegular() {
 				return errors.New("备份路径已被占用，原文件未替换")
 			}
@@ -395,14 +483,14 @@ func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func
 			// sequence of saves. Guard both stamps throughout the retry.
 			prevStamp := Stamp{info.Size(), info.ModTime().UnixNano()}
 			slotStamp := Stamp{slot.Size(), slot.ModTime().UnixNano()}
-			if err = renameVerified(ctx, r.Backup, previous, prevStamp, slotStamp, os.Rename); err != nil {
+			if err = renameVerified(ctx, backup, previous, prevStamp, slotStamp, os.Rename); err != nil {
 				os.Remove(previous)
 				return fmt.Errorf("无法保留上一版备份 · %w", err)
 			}
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
 		}
-		created := false
+		var created os.FileInfo
 		defer func() {
 			if err == nil {
 				if previous != "" {
@@ -410,20 +498,35 @@ func replaceVerified(ctx context.Context, name string, r Receipt, guards ...func
 				}
 				return
 			}
+			if current, e := os.Lstat(backup); e == nil && !sameRegular(created, current) || e != nil && !errors.Is(e, os.ErrNotExist) {
+				if previous != "" {
+					err = fmt.Errorf("%w，备份位置已变化，上一版保留在 %s", err, previous)
+				}
+				return
+			}
 			if previous != "" {
-				if restoreErr := os.Rename(previous, r.Backup); restoreErr != nil {
+				if restoreErr := os.Rename(previous, backup); restoreErr != nil {
 					err = fmt.Errorf("%w，上一版备份保留在 %s · %v", err, previous, restoreErr)
 				}
-			} else if created {
-				os.Remove(r.Backup)
+			} else if created != nil {
+				os.Remove(backup)
 			}
 		}()
-		if err = makeBackup(ctx, r.Path, r.Backup, r.Before.Size); err != nil {
+		if err = stage(); err != nil {
 			return fmt.Errorf("未能创建备份 · %w", err)
 		}
-		created = true
+		created, err = os.Lstat(backup)
+		if err != nil {
+			return err
+		}
+		// Windows Lstat resolves file identity lazily. Resolve it now, while
+		// the path still belongs to this write, not at rollback time.
+		if !sameRegular(created, created) {
+			created = nil
+			return ErrChanged
+		}
 	}
-	return renameVerified(ctx, name, r.Path, r.After, r.Before, renameMedia, guards...)
+	return publish()
 }
 
 // A scanner may briefly open either file without FILE_SHARE_DELETE.
@@ -435,17 +538,22 @@ func renameVerified(ctx context.Context, name, path string, source, target Stamp
 			return err
 		}
 		if attempt > 0 {
-			if err := sameFile(name, source); err != nil {
-				return err
-			}
 			for _, p := range []string{name, path} {
 				if fi, e := os.Lstat(p); e != nil || !fi.Mode().IsRegular() {
 					return ErrChanged
 				}
 			}
 		}
-		if err := sameFile(path, target); err != nil {
+		// Take this snapshot after the backup link (which updates ctime).
+		// Recheck after the external guard so a Finder tag edited during
+		// the wait is never silently replaced by the staged older value.
+		before, err := os.Lstat(path)
+		if err != nil {
 			return err
+		}
+		stamp, err := regularStamp(before, nil)
+		if err != nil || stamp != target {
+			return ErrChanged
 		}
 		for _, check := range guards {
 			if check != nil {
@@ -457,7 +565,15 @@ func renameVerified(ctx context.Context, name, path string, source, target Stamp
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := rename(name, path)
+		if err := sameFile(name, source); err != nil {
+			return err
+		}
+		if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && len(guards) > 0 {
+			if current, e := os.Lstat(path); e != nil || !filemove.Unchanged(before, current) {
+				return ErrChanged
+			}
+		}
+		err = rename(name, path)
 		if err == nil {
 			return nil
 		}
@@ -493,41 +609,86 @@ func makeBackup(ctx context.Context, path, dest string, size int64) error {
 	if err := os.Link(path, dest); err == nil || errors.Is(err, os.ErrExist) {
 		return err
 	}
-	// On filesystems without hard links, publish only a complete synced copy.
+	return copyBackup(ctx, path, dest, size)
+}
+
+// On filesystems without hard links, publish only a complete synced copy.
+// Keep the original stamp and permissions so that undo can restore it.
+func copyBackup(ctx context.Context, path, dest string, size int64) error {
 	orig, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer orig.Close()
+	fi, err := orig.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != size {
+		return ErrChanged
+	}
 	dst, err := os.CreateTemp(filepath.Dir(dest), "backup-*")
 	if err != nil {
 		return err
 	}
 	temp := dst.Name()
-	defer os.Remove(temp)
+	defer func() {
+		if temp != "" {
+			_ = os.Remove(temp)
+		}
+	}()
 	err = copySections(ctx, dst, orig, size, nil)
+	if err == nil && runtime.GOOS != "windows" {
+		err = dst.Chmod(fi.Mode().Perm())
+		if err == nil {
+			err = filemove.CopyAttributes(orig, dst)
+		}
+		if err == nil {
+			err = os.Chtimes(temp, fi.ModTime(), fi.ModTime())
+		}
+	}
 	if err == nil {
 		err = dst.Sync()
 	}
-	closeErr := dst.Close()
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	if runtime.GOOS == "windows" {
+		if err = os.Chtimes(temp, fi.ModTime(), fi.ModTime()); err != nil {
+			return err
+		}
 	}
-	fi, err := orig.Stat()
-	if err != nil {
+	if current, e := os.Lstat(path); e != nil || !filemove.Unchanged(fi, current) {
+		return ErrChanged
+	}
+	if copyInfo, e := os.Lstat(temp); e != nil || !copyInfo.Mode().IsRegular() || copyInfo.Size() != size || !copyInfo.ModTime().Equal(fi.ModTime()) {
+		return ErrChanged
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err = os.Chtimes(temp, fi.ModTime(), fi.ModTime()); err != nil {
-		return err
+	if err = publishNew(temp, dest); err == nil {
+		temp = ""
 	}
-	return os.Rename(temp, dest)
+	return err
 }
 
 func Restore(receipt Receipt) (Record, error) { return RestoreGuarded(receipt, nil) }
 func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
+	return restoreGuarded(receipt, guard, nil)
+}
+
+// Compare the two verified files while restoring, even if the editor has
+// since selected another song. No additional audio read is needed.
+func RestoreWithBPM(receipt Receipt, guard func() error) (Record, bool, error) {
+	var changed bool
+	r, err := restoreGuarded(receipt, guard, &changed)
+	return r, changed, err
+}
+func restoreGuarded(receipt Receipt, guard func() error, bpmChanged *bool) (Record, error) {
 	sidecar := receipt.SidecarBackup()
 	// An old or malformed receipt must never replace a read-only source.
 	// A .dsd can also be a native DSF/DFF with an ordinary audio backup.
@@ -544,7 +705,7 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 	}
 	defer writes.release(claim)
 	if sidecar {
-		return restoreSidecar(receipt, guard)
+		return restoreSidecar(receipt, guard, bpmChanged)
 	}
 	if err := sameFile(receipt.Path, receipt.After); err != nil {
 		return Record{}, err
@@ -561,16 +722,23 @@ func RestoreGuarded(receipt Receipt, guard func() error) (Record, error) {
 				return err
 			}
 		}
-		var format string
+		var format, bpm string
 		for _, v := range []struct{ path, rev string }{{receipt.Path, receipt.AfterRevision}, {receipt.Backup, receipt.BeforeRevision}} {
 			// A .dsf may also contain a Dreamcast sound program. Check
 			// both files even if a legacy receipt has no revision.
-			if v.rev == "" && !extra && extension(receipt.Path) != "dsf" {
+			if bpmChanged == nil && v.rev == "" && !extra && extension(receipt.Path) != "dsf" {
 				continue
 			}
 			record, e := readAs(v.path, receipt.Path, true)
 			if e != nil || record.ExternalTags() || (extra || record.SoundProgram()) && v.rev == "" || format != "" && format != record.Format || v.rev != "" && record.Revision != v.rev {
 				return ErrChanged
+			}
+			if bpmChanged != nil {
+				if v.path == receipt.Path {
+					bpm = record.Tags.First("BPM")
+				} else {
+					*bpmChanged = bpm != record.Tags.First("BPM")
+				}
 			}
 			format = record.Format
 		}

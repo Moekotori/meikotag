@@ -8,6 +8,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,23 +21,32 @@ type Progress struct {
 	LastError                                                  string
 }
 
+// AnalysisOptions limits both decoding and writeback to the requested metrics.
+type AnalysisOptions struct {
+	BPM, Loudness bool
+	Workers       int // zero selects the CPU-based default
+}
+
 type target struct {
 	id, raw        string
 	size, modified int64
+	seconds        float64
 	bpm, loud      bool
 }
 
 func (t *target) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&t.id, &t.raw, &t.size, &t.modified, &t.bpm, &t.loud)
+	return row.Scan(&t.id, &t.raw, &t.size, &t.modified, &t.seconds, &t.bpm, &t.loud)
 }
 
 type analyzer struct {
 	*Catalog
 	folders media.RhythmFolders
 	query   string
+	byID    string
 	args    []any
+	workers int
 	dbFile  os.FileInfo
-	measure func(context.Context, string, bool, bool) (analysis.Result, error)
+	measure func(context.Context, string, target) (analysis.Result, error)
 }
 
 // On Windows os.Stat may defer the file ID lookup until SameFile is called.
@@ -50,7 +60,10 @@ func identity(path string) (os.FileInfo, error) {
 	return f.Stat()
 }
 
-func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
+func newAnalyzer(src Source, scope Scope, opts AnalysisOptions) (*analyzer, error) {
+	if !opts.BPM && !opts.Loudness {
+		return nil, errors.New("请至少选择一项 ECHO 分析")
+	}
 	dbFile, err := identity(src.Path)
 	if err != nil {
 		return nil, err
@@ -70,103 +83,78 @@ func newAnalyzer(src Source, scope Scope) (*analyzer, error) {
 		c.Close()
 		return nil, err
 	}
-	if !c.tables["local_track_loudness"] || !c.tables["local_track_loudness_cache"] || !c.columns["tagged_integrated_lufs"] || !c.columns["bpm"] {
+	if !c.columns["cue_file"] || !c.columns["cue_start"] || !c.columns["cue_end"] ||
+		opts.BPM && !c.columns["bpm"] ||
+		opts.Loudness && (!c.tables["local_track_loudness"] || !c.tables["local_track_loudness_cache"] || !c.columns["tagged_integrated_lufs"]) {
 		c.Close()
-		return nil, errors.New("此曲库缺少分析表，请先在 Steam 更新 ECHO 并打开曲库")
+		return nil, errors.New("此曲库缺少所选分析需要的字段或表，请先在 Steam 更新 ECHO 并打开曲库")
 	}
-	fields := "coalesce(t.file_size,0),coalesce(t.modified_ms,0),coalesce(t.bpm,0)<=0,t.tagged_integrated_lufs IS NULL AND NOT EXISTS(SELECT 1 FROM local_track_loudness l WHERE l.track_id=t.id)"
+	// Use the same projection for enumeration, the transaction's conflict
+	// check and readback. Disabled metrics stay false even when missing.
+	bpm, loud := "0", "0"
+	if opts.BPM {
+		bpm = "coalesce(t.bpm,0)<=0"
+	}
+	if opts.Loudness {
+		loud = "t.tagged_integrated_lufs IS NULL AND NOT EXISTS(SELECT 1 FROM local_track_loudness l WHERE l.track_id=t.id)"
+	}
 	remote, _, hidden := c.statusColumns()
 	eligible := "NOT (" + hidden + ") AND t.cue_file IS NULL AND t.cue_start IS NULL AND t.cue_end IS NULL AND NOT (" + remote + ")"
-	q := "SELECT t.id,t.path," + fields + " FROM tracks t WHERE (" + filter + ") AND " + eligible
-	return &analyzer{Catalog: c, query: q, args: args, dbFile: dbFile}, nil
+	q := "SELECT t.id,t.path,coalesce(t.file_size,0),coalesce(t.modified_ms,0),coalesce(t.duration,0)," + bpm + "," + loud + " FROM tracks t WHERE (" + filter + ") AND " + eligible
+	// Page reads and worker lookups append different parameters concurrently.
+	return &analyzer{
+		Catalog: c, dbFile: dbFile, workers: opts.WorkerCount(),
+		query: q, byID: q + " AND t.id=?", args: slices.Clip(args),
+	}, nil
 }
 
 // Analyze is the only write-enabled entry. A nil selection uses the picker
 // scope, otherwise every ID and raw path must match the chosen database.
-func Analyze(ctx context.Context, src Source, scope Scope, selection iter.Seq2[Ref, error], notify func(Progress)) (Progress, error) {
+func Analyze(ctx context.Context, src Source, scope Scope, opts AnalysisOptions, selection iter.Seq2[Ref, error], notify func(Progress)) (Progress, error) {
 	var p Progress
-	decoder, err := analysis.Decoder()
-	if err != nil {
-		return p, err
-	}
-	a, err := newAnalyzer(src, scope)
+	a, err := newAnalyzer(src, scope, opts)
 	if err != nil {
 		return p, err
 	}
 	defer a.Close()
-	a.measure = func(ctx context.Context, path string, bpm, loud bool) (analysis.Result, error) {
-		return analysis.Measure(ctx, decoder, path, bpm, loud)
+	decoder, err := analysis.Decoder()
+	if err != nil {
+		return p, err
 	}
-	var last time.Time
-	visit := func(t target) error {
+	a.measure = newTrackDecoder(decoder, a.workers).measure
+	return a.run(ctx, selection, notify)
+}
+
+func (a *analyzer) targets(ctx context.Context, selection iter.Seq2[Ref, error], visit func(target) error) error {
+	if selection == nil {
+		return a.pages(ctx, visit)
+	}
+	for ref, err := range selection {
+		if err != nil {
+			return err
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if notify != nil && time.Since(last) > 180*time.Millisecond {
-			notify(p)
-			last = time.Now()
-		}
-		bpm, loud, uncertain, e := a.one(ctx, t)
-		if ctx.Err() != nil && !bpm && !loud {
-			return ctx.Err()
-		}
-		p.Seen++
-		if e != nil {
-			p.Failed++
-			p.LastError = filepath.Base(t.raw) + " · " + e.Error()
-		} else {
-			if bpm {
-				p.BPM++
-			}
-			if loud {
-				p.Loudness++
-			}
-			if uncertain {
-				p.Uncertain++
-			}
-			if !bpm && !loud && !uncertain {
-				p.Skipped++
+		var t target // An empty ID counts as unmatched, never a decoder job.
+		if ref.Source == a.Path && ref.ID != "" {
+			t, err = a.lookup(ctx, a.db, ref.ID)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && t.raw != ref.RawPath {
+				t = target{}
+			} else if err != nil {
+				return err
 			}
 		}
-		return nil
+		if err = visit(t); err != nil {
+			return err
+		}
 	}
-	if selection != nil {
-		for ref, e := range selection {
-			if e != nil {
-				return p, e
-			}
-			if ctx.Err() != nil {
-				return p, ctx.Err()
-			}
-			if ref.Source != src.Path || ref.ID == "" {
-				p.Seen++
-				p.Unmatched++
-				p.Skipped++
-				continue
-			}
-			t, e := a.lookup(ctx, a.db, ref.ID)
-			if errors.Is(e, sql.ErrNoRows) || e == nil && t.raw != ref.RawPath {
-				p.Seen++
-				p.Unmatched++
-				p.Skipped++
-				continue
-			}
-			if e != nil {
-				return p, e
-			}
-			if e = visit(t); e != nil {
-				return p, e
-			}
-		}
-	} else {
-		err = a.pages(ctx, visit)
-	}
-	return p, err
+	return ctx.Err()
 }
 
 func (a *analyzer) lookup(ctx context.Context, db queryer, id string) (target, error) {
 	var t target
-	err := t.scan(db.QueryRowContext(ctx, a.query+" AND t.id=?", append(a.args, id)...))
+	err := t.scan(db.QueryRowContext(ctx, a.byID, append(a.args, id)...))
 	return t, err
 }
 
@@ -236,7 +224,7 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	if !fi.Mode().IsRegular() || fi.Size() != t.size || t.size <= 0 || m.Round(time.Millisecond).UnixMilli() != t.modified {
 		return skip(errors.New("文件与 ECHO 索引不一致，请先增量扫描"))
 	}
-	r, err := a.measure(ctx, path, t.bpm, t.loud)
+	r, err := a.measure(ctx, path, t)
 	if err != nil {
 		return skip(err)
 	}
@@ -246,15 +234,24 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	if r.BPM == 0 && r.Loudness == nil {
 		return false, false, true, nil
 	}
-	current, err := os.Stat(a.Path)
-	if err != nil || !os.SameFile(a.dbFile, current) {
-		return skip(errors.New("ECHO 曲库已替换"))
+	// Build the cache in parallel before queuing for the single writer.
+	var histogram string
+	if t.loud && r.Loudness != nil {
+		histogram, err = encodeHistogram(r.Loudness)
+		if err != nil {
+			return skip(err)
+		}
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return skip(err)
 	}
 	defer tx.Rollback()
+	// Another track may have held the connection while we waited to write.
+	current, err := os.Stat(a.Path)
+	if err != nil || !os.SameFile(a.dbFile, current) {
+		return skip(errors.New("ECHO 曲库已替换"))
+	}
 	// A migration during decoding may introduce new pending-write tables.
 	var valid bool
 	if err = tx.QueryRowContext(ctx, "SELECT application_id=? AND schema_version=? FROM pragma_application_id,pragma_schema_version", applicationID, a.schema).Scan(&valid); err != nil {
@@ -276,7 +273,7 @@ func (a *analyzer) one(ctx context.Context, t target) (bool, bool, bool, error) 
 	if !bpm && !loud {
 		return false, false, uncertain, nil
 	}
-	err = saveMeasurement(ctx, tx, t.id, fi, r, bpm, loud)
+	err = saveMeasurement(ctx, tx, t.id, fi, r, histogram, bpm, loud)
 	if err != nil {
 		return skip(fmt.Errorf("回传失败 · %w", err))
 	}

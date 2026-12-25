@@ -4,7 +4,7 @@ import "testing"
 
 func TestDownloadSources(t *testing.T) {
 	r := Release{Version: "1.2.3"}
-	original := "https://github.com/Moekotori/meikotag/releases/download/v1.2.3/MeikoTag-windows-x64.zip"
+	original := "https://github.com/Moekotori/meikotag/releases/download/v1.2.3/" + assetName
 	for src, prefix := range map[Source]string{
 		{ID: Direct}:   "",
 		{ID: ProxyCom}: "https://gh-proxy.com/",

@@ -48,6 +48,12 @@ func (a *App) conflictDialog(e *editor, panel ui.Element) {
 				}
 				if e.patch.Pictures != nil {
 					right = gallerySummary(e.patch.Pictures)
+					if e.galleryLabel != "" {
+						left = e.galleryLabel
+						if e.patch.PictureBase != e.diskGallery {
+							left += "（图集已变更）"
+						}
+					}
 				}
 				show("", "封面", left, right)
 			}
@@ -68,6 +74,7 @@ func (a *App) conflictDialog(e *editor, panel ui.Element) {
 					p.ChangeCover = true
 					p.Cover = e.patch.Cover
 					p.Pictures = e.patch.Pictures
+					p.PictureBase = e.diskGallery
 					continue
 				}
 				if !slices.Equal(e.patch.Tags[k], e.record.Tags[k]) {

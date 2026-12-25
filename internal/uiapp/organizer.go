@@ -11,9 +11,13 @@ import (
 )
 
 type organizer struct {
+	disc          *discReview
+	sourceLyrics  *sourceLyrics
+	board         *releaseBoard
 	archive       *archiveDisplay
 	split         *organize.SplitOptions
 	gain          *gainRequest
+	tone          *toneRequest
 	acoustic      *fingerprintState
 	art           *artPicker
 	grid          *cellGrid
@@ -36,7 +40,7 @@ func (a *App) organizeMenu(m *ui.Menu) {
 	m.Separator()
 	off := a.organizeDisabled()
 	a.quickTagMenu(m, off)
-	m.Item(modeLabel(actionsMode)+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(ui.Cmd, ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
+	m.Item(modeLabel(actionsMode)+"…").Subtitle("按条件复制、替换、清除字段或修复乱码").Shortcut(rulesModifiers(), ui.KeyH).Disabled(off).OnClick(func() { a.openSheet(actionsMode) })
 	m.Item(modeLabel(artworkMode)+"…").Shortcut(ui.Cmd|ui.Shift, ui.KeyP).Subtitle("选择同一张图片，或批量调整已有封面").Disabled(off).OnClick(func() { a.openSheet(artworkMode) })
 	m.Separator()
 	a.organizeGroups(m, off)
@@ -81,7 +85,7 @@ func (a *App) organize(mode string) {
 		a.organizer.Set(&organizer{mode: mode, exportTargets: selection})
 		return
 	}
-	if (mode == pasteMode || mode == albumMode) && selection.n > 2000 {
+	if (mode == pasteMode || mode == albumMode || mode == discMode) && selection.n > 2000 {
 		a.c.Toast("整专配对每次至多 2,000 首")
 		return
 	}
@@ -90,6 +94,18 @@ func (a *App) organize(mode string) {
 }
 
 func (a *App) organizeDialog(w *organizer, panel ui.Element) {
+	if w.mode == discMode {
+		a.discDialog(w, panel)
+		return
+	}
+	if w.mode == sourceLyricsMode {
+		a.sourceLyricsDialog(w, panel)
+		return
+	}
+	if w.mode == releasesMode {
+		a.releasesDialog(w, panel)
+		return
+	}
 	if w.collection != nil {
 		a.collectionDialog(w.collection, panel)
 		return
@@ -119,6 +135,8 @@ func (a *App) trackTools(w *organizer, panel ui.Element) {
 	switch w.mode {
 	case gainMode:
 		a.gainDialog(w)
+	case toneMode:
+		a.toneDialog(w)
 	case splitMode:
 		a.splitDialog(w)
 	case albumMode:

@@ -137,6 +137,16 @@ func TestLibrarySearchSelectionAndStep(t *testing.T) {
 	if a.ids.Peek().Len() != 4 || a.filter.Peek() != "lyrics" || !tt.Focused("搜索曲库") {
 		t.Fatal("clear should preserve filter and focus")
 	}
+	clickControl(t, tt, "未保存")
+	eventually(t, tt, func() bool { return !a.querying.Peek() && a.ids.Peek().Len() == 0 })
+	tt.Key(ui.Cmd, ui.KeyF)
+	tt.Type("海港")
+	eventually(t, tt, func() bool { return !a.querying.Peek() && tt.HasText("在全部曲目中搜索") })
+	clickControl(t, tt, "在全部曲目中搜索")
+	eventually(t, tt, func() bool { return !a.querying.Peek() && a.ids.Peek().Len() == 1 })
+	if a.search.Peek() != "海港" || a.filter.Peek() != "all" || tt.HasText("在全部曲目中搜索") {
+		t.Fatal("expanded search dropped the keyword or retained the filter")
+	}
 	if issues := tt.Untracked(); len(issues) > 0 {
 		t.Fatalf("untracked: %.420s", issues)
 	}
@@ -168,7 +178,7 @@ func TestReviewFullLyrics(t *testing.T) {
 	e := a.current.Peek()
 	a.c.Post(func() { a.apply(e, media.Patch{Tags: media.Tags{"LYRICS": {body}, "TITLE": {"归途"}}}) })
 	tt.Advance(time.Second)
-	clickControl(t, tt, "查看修改")
+	clickControl(t, tt, "查看更改")
 	tt.Advance(time.Second)
 	if !tt.HasText("第一行 山风") {
 		t.Fatal("missing body excerpt", tt.Texts())
@@ -186,9 +196,9 @@ func TestReviewFullLyrics(t *testing.T) {
 	if tt.Clipboard() != pages[1] {
 		t.Fatal("missing final page", len(tt.Clipboard()), tt.Texts())
 	}
-	clickControl(t, tt, "返回检查修改")
+	clickControl(t, tt, "返回更改列表")
 	tt.Advance(time.Second)
-	if !tt.Checked("还原 曲名") || tt.Checked("还原 歌词") || e.patch.Tags.First("LYRICS") != body {
+	if !tt.HasExactText("撤销还原 曲名") || !tt.HasExactText("还原 歌词") || e.patch.Tags.First("LYRICS") != body {
 		t.Fatal("viewing lyrics changed the draft or restore choices")
 	}
 }
@@ -212,12 +222,12 @@ func TestReviewRestoresOnlyChosenFields(t *testing.T) {
 	a.c.Post(func() { a.apply(e, media.Patch{ChangeCover: true, Cover: Logo()}) })
 	eventually(t, tt, func() bool { return e.cover.Peek() != nil })
 	for _, cancel := range []bool{true, false} {
-		clickControl(t, tt, "查看修改")
+		clickControl(t, tt, "查看更改")
 		tt.Advance(time.Second)
 		clickControl(t, tt, "还原 曲名")
 		clickControl(t, tt, "还原 封面")
-		if !tt.Checked("还原 曲名") || !tt.Checked("还原 封面") {
-			t.Fatal("no field checked")
+		if !tt.HasExactText("撤销还原 曲名") || !tt.HasExactText("撤销还原 封面") {
+			t.Fatal("missing per-field undo")
 		}
 		if cancel {
 			tt.Key(0, ui.KeyEscape)
@@ -227,7 +237,12 @@ func TestReviewRestoresOnlyChosenFields(t *testing.T) {
 			}
 			continue
 		}
-		clickControl(t, tt, "还原所选")
+		clickControl(t, tt, "撤销还原 曲名")
+		if !tt.HasExactText("还原 1 项") {
+			t.Fatal("undo did not update pending changes")
+		}
+		clickControl(t, tt, "还原 曲名")
+		clickControl(t, tt, "还原 2 项")
 		tt.Advance(time.Second)
 	}
 	if e.track().Title != "" || e.track().Artist != "青空" || len(e.patch.Tags) != 1 || e.patch.ChangeCover || e.cover.Peek() != nil {

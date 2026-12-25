@@ -3,7 +3,6 @@ package library
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,11 +18,10 @@ INSERT OR IGNORE INTO prefs(k,v) SELECT 'rhythmVisibility','1' WHERE NOT EXISTS(
 `
 
 func (s *Store) hideRhythmPath(ctx context.Context, path string) error {
-	prefix := strings.TrimRight(path, string(os.PathSeparator)) + string(os.PathSeparator)
-	pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(prefix) + "%"
+	where, args := descendantPaths(path)
 	s.write.Lock()
 	defer s.write.Unlock()
-	_, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO rhythm_hidden SELECT id FROM tracks WHERE path=? OR path LIKE ? ESCAPE '!'", path, pattern)
+	_, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO rhythm_hidden SELECT id FROM tracks WHERE path=? OR "+where, append([]any{path}, args...)...)
 	return err
 }
 

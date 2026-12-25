@@ -3,6 +3,7 @@ package library
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"meikotag/internal/media"
@@ -89,6 +90,63 @@ func (s *Store) DraftViews(ctx context.Context, ids []int64) (map[int64]*DraftVi
 			}
 		}
 		out[t.ID] = ProjectDraft(t, tags, lyrics, cover)
+	}
+	return out, rows.Err()
+}
+
+// DraftText contains only the fields needed by filters and custom sorts.
+// A bad draft affects just its own row. Cover and gallery BLOBs stay in SQLite.
+type DraftText struct {
+	Stamp media.Stamp
+	Tags  media.Tags
+	Err   error
+}
+
+func (s *Store) DraftTexts(ctx context.Context, ids []int64, details bool) (map[int64]DraftText, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) > 1024 {
+		return nil, fmt.Errorf("一次最多读取 1024 行草稿")
+	}
+	// Copy expected versions before opening the reader. Never take the
+	// writer lock while another operation might be waiting for this cursor.
+	s.write.Lock()
+	var versions map[int64]int64
+	if s.edits != nil {
+		versions = make(map[int64]int64, len(ids))
+		for _, id := range ids {
+			versions[id] = s.edits[id]
+		}
+	}
+	s.write.Unlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT track_id,size,modified,coalesce(v.version,1),
+	 CASE WHEN ? THEN fields END FROM drafts d LEFT JOIN edit_versions v ON v.id=d.track_id
+	 WHERE d.track_id IN (SELECT value FROM json_each(?))`, details, idList(ids, '[', ']'))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64]DraftText, len(ids))
+	for rows.Next() {
+		var id, version int64
+		var d DraftText
+		var raw []byte
+		if err := rows.Scan(&id, &d.Stamp.Size, &d.Stamp.Modified, &version, &raw); err != nil {
+			return nil, err
+		}
+		if versions != nil && versions[id] != version {
+			d.Err = ErrEditChanged
+		} else if details {
+			d.Err = json.Unmarshal(raw, &d.Tags)
+			// Match the field cache: lyrics are projected as a presence flag.
+			for k := range d.Tags {
+				if media.IsLyrics(k) {
+					delete(d.Tags, k)
+				}
+			}
+		}
+		out[id] = d
 	}
 	return out, rows.Err()
 }

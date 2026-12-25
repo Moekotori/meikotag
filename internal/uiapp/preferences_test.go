@@ -109,11 +109,11 @@ func TestStableRecipeModes(t *testing.T) {
 }
 
 func TestJobOptionsRoundTrip(t *testing.T) {
-	for flags := range 64 {
+	for flags := range 128 {
 		enabled := func(bit uint) bool { return flags&(1<<bit) != 0 }
 		j := job{batchPanel: batchPanel{scope: match.OnlyTags, drafts: enabled(0)}, source: webSource,
 			threshold: 87, emptyOnly: enabled(1), backup: enabled(2), force: enabled(3), exportArt: enabled(4),
-			skipInstrumental: enabled(5), options: match.Options{Smart: true}, output: "folder",
+			skipInstrumental: enabled(5), guardCompletion: enabled(6), options: match.Options{Smart: true}, output: "folder",
 			values: media.Tags{"ARTIST": {"A"}}, exportFormat: "TTML"}
 		raw := j.encodeOptions()
 		var saved jobOptions
@@ -123,7 +123,7 @@ func TestJobOptionsRoundTrip(t *testing.T) {
 		got := saved.resume(library.BatchStats{}, true, false, true, 4)
 		if got.encodeOptions() != raw || !got.retry || got.parallel != 4 || !got.hideEcho ||
 			got.drafts != j.drafts || got.emptyOnly != j.emptyOnly || got.backup != j.backup || got.force != j.force ||
-			got.exportArt != j.exportArt || got.exportFormat != j.exportFormat || got.skipInstrumental != j.skipInstrumental {
+			got.exportArt != j.exportArt || got.exportFormat != j.exportFormat || got.skipInstrumental != j.skipInstrumental || got.guardCompletion != j.guardCompletion {
 			t.Fatal(raw, got)
 		}
 	}

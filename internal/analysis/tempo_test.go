@@ -27,3 +27,20 @@ func TestPulse(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkPulse90s(b *testing.B) {
+	pcm := make([]byte, 90*8000*2)
+	for i := 0; i < len(pcm)/2; i++ {
+		phase := float64(i%4000) / 8000
+		s := math.Sin(2*math.Pi*98*phase) * math.Exp(-phase*35)
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(int16(s*30000)))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var p pulse
+		p.Write(pcm)
+		if bpm, _, _ := p.estimate(); bpm != 120 {
+			b.Fatal(bpm)
+		}
+	}
+}

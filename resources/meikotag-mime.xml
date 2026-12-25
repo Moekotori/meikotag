@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-lrc">
+    <comment>Timed lyrics</comment>
+    <comment xml:lang="zh_CN">时间轴歌词</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.lrc"/>
+    <glob pattern="*.tlrc"/>
+    <glob pattern="*.rlrc"/>
+    <glob pattern="*.elrc"/>
+    <glob pattern="*.yrc"/>
+  </mime-type>
+  <mime-type type="application/x-krc">
+    <comment>KRC lyrics</comment>
+    <comment xml:lang="zh_CN">KRC 歌词</comment>
+    <glob pattern="*.krc"/>
+  </mime-type>
+  <mime-type type="application/x-qrc">
+    <comment>QRC lyrics</comment>
+    <comment xml:lang="zh_CN">QRC 歌词</comment>
+    <glob pattern="*.qrc"/>
+  </mime-type>
+  <mime-type type="application/ttml+xml">
+    <comment>Timed text</comment>
+    <comment xml:lang="zh_CN">TTML 歌词与字幕</comment>
+    <sub-class-of type="application/xml"/>
+    <glob pattern="*.ttml"/>
+  </mime-type>
+</mime-info>

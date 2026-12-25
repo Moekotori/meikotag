@@ -13,7 +13,8 @@ import (
 // lyric bodies in a library-wide report.
 type Song struct {
 	media.Summary
-	Recording, Release, ISRC   string
+	match.EditionIDs
+	ISRC                       string
 	title, artist, album, base string
 	disc, track                string
 	conflict                   bool
@@ -29,17 +30,18 @@ func (s Song) Matches(r media.Record) bool {
 		return false
 	}
 	now := Identify(r.Summary, r.Tags)
-	return s.Recording == now.Recording && s.ISRC == now.ISRC && s.Release == now.Release && s.conflict == now.conflict && s.disc == now.disc && s.track == now.track
+	return s.EditionIDs == now.EditionIDs && s.ISRC == now.ISRC && s.conflict == now.conflict && s.disc == now.disc && s.track == now.track
 }
 
 func Identify(s media.Summary, t media.Tags) Song {
 	q := match.FromTrack(media.Record{Summary: s, Tags: t})
 	v := Song{
 		Summary: s, title: compact(q.Title), artist: compact(q.Artist), album: compact(q.Album),
-		ISRC: compact(q.ISRC), Recording: fold(t.First("MUSICBRAINZ_TRACKID")), Release: fold(t.First("MUSICBRAINZ_ALBUMID")),
+		ISRC: compact(q.ISRC), EditionIDs: q.IDs,
 		disc: number(t.First("DISCNUMBER")), track: number(t.First("TRACKNUMBER")),
 		conflict: t.HasIDConflict() || len(t["ISRC"]) > 1,
 	}
+	v.Recording, v.Release = fold(v.Recording), fold(v.Release)
 	v.base = v.title
 	if title := match.VersionBase(q.Title); title != q.Title {
 		if base := compact(title); base != "" {
@@ -130,7 +132,7 @@ func Duplicates(ctx context.Context, songs []Song, digests []media.ContentID) ([
 			switch {
 			case mismatch(a, b) != "":
 				kind, why = Editions, mismatch(a, b)
-			case different(a.Release, b.Release) || different(a.album, b.album):
+			case a.EditionIDs.Conflict(b.EditionIDs, false) != "" || different(a.album, b.album):
 				kind, why = Releases, "专辑或发行标识不同，建议分别保留"
 			case n < 2:
 				kind, why = LikelyCopies, "录音标识相同，仍需核对音源"
@@ -148,6 +150,11 @@ func Duplicates(ctx context.Context, songs []Song, digests []media.ContentID) ([
 		}
 	}
 	return out, nil
+}
+
+func (s Song) releaseUnknown(b Song) bool {
+	pinned := s.Release != "" || b.Release != "" || s.Discogs != "" || b.Discogs != "" || s.Track != "" || b.Track != "" || s.Group != "" || b.Group != ""
+	return pinned && !identical(s.Release, b.Release) && !identical(s.Discogs, b.Discogs) && !(s.Track != "" && strings.EqualFold(s.Track, b.Track))
 }
 
 func (s Song) matchingKeys() [5]string {
@@ -206,7 +213,7 @@ func Transfers(ctx context.Context, songs []Song, targets int) ([]Finding, error
 				}
 				seen[j-targets] = i + 1
 				b := songs[j]
-				if strings.EqualFold(filepath.Clean(a.Path), filepath.Clean(b.Path)) || identical(a.FileKey, b.FileKey) {
+				if media.SamePath(filepath.Clean(a.Path), filepath.Clean(b.Path)) || identical(a.FileKey, b.FileKey) {
 					continue
 				}
 				both := identical(a.Recording, b.Recording) || identical(a.ISRC, b.ISRC)
@@ -262,8 +269,10 @@ func Transfers(ctx context.Context, songs []Song, targets int) ([]Finding, error
 			kind, why = Editions, mismatch(a, b)
 		case c.score-c.second < 8 || rev.index != i || rev.score-rev.second < 8:
 			kind, why = Verify, "候选不唯一，请逐首确认"
-		case different(a.Release, b.Release) || different(a.album, b.album):
+		case a.EditionIDs.Conflict(b.EditionIDs, false) != "" || different(a.album, b.album):
 			kind, why = Releases, "发行版本不同，核对专辑和曲序"
+		case a.releaseUnknown(b):
+			kind, why = Verify, "无法核对双方的发行标识，请逐首确认"
 		case different(a.disc, b.disc) || different(a.track, b.track):
 			kind, why = Verify, "碟号或轨号不一致，请核对"
 		case a.Title == "" || b.Title == "" || !identical(a.title, b.title) || !identical(a.artist, b.artist):

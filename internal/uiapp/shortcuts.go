@@ -23,6 +23,9 @@ type keyGroup struct {
 }
 
 func (a *App) bindKeys(groups []keyGroup) {
+	if ui.Cmd == ui.Super && a.win != nil {
+		a.installMacMenu(groups)
+	}
 	for _, group := range groups {
 		for _, k := range group.keys {
 			ui.Shortcut(k.mods, k.key, func() {
@@ -38,16 +41,20 @@ func (a *App) bindKeys(groups []keyGroup) {
 						return
 					}
 				}
-				// An inline field owns a local value until it is submitted.
-				// Stage it before moving focus or opening a modal.
-				if a.submitCell != nil && !(k.mods == ui.Cmd && (k.key == ui.KeyP || k.key == ui.KeyLeft || k.key == ui.KeyRight)) {
-					a.submitCell(k.run)
-					return
-				}
-				k.run()
+				a.runKey(k)
 			})
 		}
 	}
+}
+
+func (a *App) runKey(k hotkey) {
+	// An inline field owns a local value until it is submitted.
+	// Stage it before moving focus or opening a modal.
+	if a.submitCell != nil && !(k.mods == ui.Cmd && (k.key == ui.KeyP || k.key == ui.KeyLeft || k.key == ui.KeyRight)) {
+		a.submitCell(k.run)
+		return
+	}
+	k.run()
 }
 
 func (a *App) workspaceKeys(d *lyricDesk) []keyGroup {
@@ -97,7 +104,7 @@ func (a *App) libraryKeys() []keyGroup {
 			{"撤销草稿修改", ui.Cmd, ui.KeyZ, func() { a.draftHistory(false) }},
 			{"重做草稿修改", ui.Cmd, ui.KeyY, func() { a.draftHistory(true) }},
 			{"重做草稿修改", ui.Cmd | ui.Shift, ui.KeyZ, func() { a.draftHistory(true) }},
-			{"联网补全", ui.Cmd, ui.KeyM, a.matchCurrentTab},
+			{"联网补全", ui.Cmd, matchKey(), a.matchCurrentTab},
 			{"详细编辑歌词", ui.Cmd, ui.KeyL, a.editLyrics},
 			{"重新读取文件", 0, ui.KeyF5, a.reload},
 		}},
@@ -105,7 +112,7 @@ func (a *App) libraryKeys() []keyGroup {
 		{"批量与整理", []hotkey{
 			{"批量编辑", ui.Cmd, ui.KeyB, func() { a.batchShortcut(false) }},
 			{"批量补全", ui.Cmd | ui.Shift, ui.KeyB, func() { a.batchShortcut(true) }},
-			{modeLabel(actionsMode), ui.Cmd, ui.KeyH, func() { a.openSheet(actionsMode) }},
+			{modeLabel(actionsMode), rulesModifiers(), ui.KeyH, func() { a.openSheet(actionsMode) }},
 			{modeLabel(artworkMode), ui.Cmd | ui.Shift, ui.KeyP, func() { a.openSheet(artworkMode) }},
 		}},
 	}
@@ -119,12 +126,18 @@ func (a *App) organizeKeyGroups() []keyGroup {
 			{cellsMode, ui.Cmd | ui.Shift, ui.KeyV, func() { a.pasteCells(cellTarget{}) }},
 			{"复制所选标签列", ui.Cmd | ui.Alt, ui.KeyC, a.copyCells},
 			{splitMode, ui.Cmd | ui.Alt, ui.KeyS, func() { a.organize(splitMode) }},
+			{"查看物理标签", ui.Cmd | ui.Alt, ui.KeyI, a.currentPhysical},
 		}},
 		{"专辑、指纹与响度", []hotkey{
-			{fingerprintMode, ui.Cmd | ui.Alt, ui.KeyM, func() { a.organize(fingerprintMode) }},
+			{fingerprintMode, ui.Cmd | ui.Alt, matchKey(), func() { a.organize(fingerprintMode) }},
+			{localPrintMode, ui.Cmd | ui.Alt, ui.KeyF, func() { a.openCollection(localPrintMode) }},
 			{albumMode, ui.Cmd | ui.Shift, ui.KeyM, func() { a.organize(albumMode) }},
+			{releasesMode, ui.Cmd | ui.Alt, ui.KeyA, func() { a.organize(releasesMode) }},
+			{sourceLyricsMode, ui.Cmd | ui.Alt, ui.KeyL, func() { a.organize(sourceLyricsMode) }},
+			{discMode, discModifiers(), ui.KeyD, func() { a.organize(discMode) }},
 			{folderMode, ui.Cmd | ui.Shift, ui.KeyG, func() { a.organize(folderMode) }},
 			{gainMode, ui.Cmd | ui.Alt, ui.KeyG, func() { a.organize(gainMode) }},
+			{toneMode, ui.Cmd | ui.Alt, ui.KeyB, func() { a.organize(toneMode) }},
 		}},
 		{"编号与命名", []hotkey{
 			{numberMode, ui.Cmd, ui.KeyN, func() { a.organize(numberMode) }},
@@ -173,7 +186,6 @@ func (a *App) batchShortcut(online bool) {
 	if ui.Untrack(a.numChecked) == 0 {
 		a.multi.Set(true)
 		a.openResults()
-		a.c.Toast("用 Ctrl+空格 勾选曲目，再按一次快捷键")
 		return
 	}
 	if online {
@@ -208,8 +220,8 @@ func editorTabStrip(items []scopeChoice, active func() string, set func(string),
 	for i := range items {
 		ui.Shortcut(ui.Cmd, ui.Key1+ui.Key(i), func() { selectTab(i) })
 	}
-	ui.Shortcut(ui.Cmd, ui.KeyTab, func() { cycle(1) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyTab, func() { cycle(-1) })
+	ui.Shortcut(ui.Ctrl, ui.KeyTab, func() { cycle(1) })
+	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { cycle(-1) })
 	tabStrip(items, active, set, width)
 }
 
@@ -226,7 +238,7 @@ func dialogSubmit(run func(), disabled func() bool) {
 
 func dialogAction(icon, title string, run func(), disabled func() bool) ui.Element {
 	dialogSubmit(run, disabled)
-	b := action(icon, title, primary, run).Tooltip(title + "  ·  Ctrl+Enter")
+	b := action(icon, title, primary, run).Tooltip(title + keyText("  ·  Ctrl+Enter"))
 	if disabled != nil {
 		b.Disabled(disabled)
 	}
@@ -256,7 +268,7 @@ func (d *lyricDesk) deskKeys() []keyGroup {
 		{"导入原文", ui.Cmd, ui.KeyO, func() { d.choose(lyrics.Main, "") }},
 		{"编辑歌词源文", ui.Cmd, ui.KeyE, func() { d.sourceOpen.Set(true) }},
 		{"查找歌词", ui.Cmd, ui.KeyF, func() { focusSearch(d.searchInput, d.search) }},
-		{"替换歌词", ui.Cmd, ui.KeyH, func() { d.replace.Set(true) }},
+		{"替换歌词", rulesModifiers(), ui.KeyH, func() { d.replace.Set(true) }},
 		{"下一个匹配行", 0, ui.KeyF3, func() { d.find(1) }},
 		{"上一个匹配行", ui.Shift, ui.KeyF3, func() { d.find(-1) }},
 		{"撤销", ui.Cmd, ui.KeyZ, func() { d.history(false) }},
@@ -275,7 +287,7 @@ func (d *lyricDesk) deskKeys() []keyGroup {
 			hotkey{"选择试听文件", ui.Cmd | ui.Shift, ui.KeyO, d.chooseAudio})
 	} else {
 		if d.main() {
-			edit = append(edit, hotkey{"联网补全歌词", ui.Cmd, ui.KeyM, func() { d.a.startMatch(match.OnlyLyrics) }})
+			edit = append(edit, hotkey{"联网补全歌词", ui.Cmd, matchKey(), func() { d.a.startMatch(match.OnlyLyrics) }})
 		}
 		edit = append(edit, hotkey{"应用到歌曲草稿", ui.Cmd, ui.KeyEnter, func() { d.apply(false) }},
 			hotkey{"保存当前歌曲", ui.Cmd, ui.KeyS, func() { d.apply(true) }})

@@ -3,8 +3,6 @@ package uiapp
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +14,7 @@ import (
 )
 
 var fields = map[string]string{
+	"ARTISTS": "独立艺人列表", "ALBUMARTISTS": "独立专辑艺人列表", "MUSICBRAINZ_PARENTWORKID": "父作品 ID", "MUSICBRAINZ_MOVEMENTID": "乐章 ID", "ORIGINALDATE": "原始发行日期", "RELEASETYPE": "发行类型", "RELEASESTATUS": "发行状态",
 	"MUSICBRAINZ_RELEASETRACKID": "MusicBrainz 发行曲目 ID",
 	"TAGS":                       "个人标签", "REPLAYGAIN_TRACK_GAIN": "单曲增益", "REPLAYGAIN_ALBUM_GAIN": "整专增益", "REPLAYGAIN_TRACK_PEAK": "单曲峰值", "REPLAYGAIN_ALBUM_PEAK": "整专峰值", "R128_TRACK_GAIN": "单曲 R128 增益", "R128_ALBUM_GAIN": "整专 R128 增益",
 	"FEATURING": "合作艺人", "VERSION": "版本", "WORK": "作品", "MOVEMENT": "乐章", "MOVEMENTNUMBER": "乐章号", "MOVEMENTTOTAL": "总乐章数", "SHOWMOVEMENT": "显示乐章", "MUSICBRAINZ_WORKID": "作品 ID", "DISCOGS_RELEASE_ID": "Discogs 发行 ID", "DISCOGS_POSITION": "原始曲序", "DISCOGS_SUBTRACKS": "原始分段", "MEDIA": "介质", "DISCSUBTITLE": "碟片副标题", "PRODUCER": "制作人", "ENGINEER": "录音师", "ACOUSTID_ID": "AcoustID 标识",
@@ -24,7 +23,7 @@ var fields = map[string]string{
 	"TITLE": "曲名", "ARTIST": "艺术家", "ALBUM": "专辑", "ALBUMARTIST": "专辑艺术家", "TRACKNUMBER": "音轨号", "DISCNUMBER": "碟号", "DATE": "发行日期", "GENRE": "流派", "COMPOSER": "作曲", "BPM": "BPM", "COMMENT": "备注", "LYRICIST": "作词", "LABEL": "发行厂牌", "ISRC": "ISRC", "COPYRIGHT": "版权", "RELEASEDATE": "发布日", "TITLESORT": "曲名排序", "ARTISTSORT": "艺术家排序", "ALBUMSORT": "专辑排序", "ALBUMARTISTSORT": "专辑艺术家排序", "LYRICS": "歌词", "LANGUAGE": "语言", "CONDUCTOR": "指挥", "ARRANGER": "编曲", "MOOD": "情绪", "INITIALKEY": "调性", "GROUPING": "分组", "CATALOGNUMBER": "目录编号", "BARCODE": "条形码", "TRACKTOTAL": "总音轨数", "DISCTOTAL": "总碟数", "ENCODEDBY": "编码者", "SUBTITLE": "副标题", "ENCODING": "编码工具", "RELEASECOUNTRY": "发行地", "MUSICBRAINZ_TRACKID": "MusicBrainz 录音 ID", "MUSICBRAINZ_ALBUMID": "MusicBrainz 专辑 ID", "MUSICBRAINZ_ARTISTID": "艺人 ID", "MUSICBRAINZ_ALBUMARTISTID": "专辑艺人 ID", "MUSICBRAINZ_RELEASEGROUPID": "发行组 ID", "COMPILATION": "合辑", "PERFORMER": "演奏者",
 }
 var mainFields = strings.Fields("TITLE ARTIST ALBUM ALBUMARTIST DATE GENRE TRACKNUMBER DISCNUMBER COMPOSER LYRICIST COMMENT")
-var classicalFields = strings.Fields("WORK MOVEMENT MOVEMENTNUMBER MOVEMENTTOTAL SHOWMOVEMENT MUSICBRAINZ_WORKID CONDUCTOR PERFORMER ARRANGER PRODUCER ENGINEER FEATURING VERSION MEDIA DISCSUBTITLE DISCOGS_RELEASE_ID DISCOGS_POSITION DISCOGS_SUBTRACKS")
+var classicalFields = strings.Fields("WORK MOVEMENT MOVEMENTNUMBER MOVEMENTTOTAL SHOWMOVEMENT MUSICBRAINZ_WORKID MUSICBRAINZ_PARENTWORKID MUSICBRAINZ_MOVEMENTID CONDUCTOR PERFORMER ARRANGER PRODUCER ENGINEER FEATURING VERSION MEDIA DISCSUBTITLE DISCOGS_RELEASE_ID DISCOGS_POSITION DISCOGS_SUBTRACKS")
 var extraFields = strings.Fields("BPM INITIALKEY TRACKTOTAL DISCTOTAL ISRC LABEL LANGUAGE MOOD TAGS ARRANGER CONDUCTOR COPYRIGHT CATALOGNUMBER GROUPING BARCODE TITLESORT ARTISTSORT ALBUMSORT ALBUMARTISTSORT")
 
 func fieldName(k string) string {
@@ -37,7 +36,7 @@ func fieldName(k string) string {
 	return k
 }
 func many(k string) bool {
-	return k == "MOOD" || k == "TAGS" || k == "PERFORMER" || k == "ARRANGER" || k == "COMPOSER" || k == "CONDUCTOR" || k == "WORK" || k == "PRODUCER" || k == "ENGINEER" || k == "FEATURING" || k == "MUSICBRAINZ_WORKID" || k == "ARTIST" || k == "ALBUMARTIST" || k == "GENRE" || k == "MUSICBRAINZ_ARTISTID" || k == "MUSICBRAINZ_ALBUMARTISTID" || fields[k] == "" && !media.IsLyrics(k)
+	return k == "ARTISTS" || k == "ALBUMARTISTS" || k == "LYRICIST" || k == "LABEL" || k == "LANGUAGE" || k == "ISRC" || k == "MOOD" || k == "TAGS" || k == "PERFORMER" || k == "ARRANGER" || k == "COMPOSER" || k == "CONDUCTOR" || k == "WORK" || k == "PRODUCER" || k == "ENGINEER" || k == "FEATURING" || k == "MUSICBRAINZ_WORKID" || k == "ARTIST" || k == "ALBUMARTIST" || k == "GENRE" || k == "MUSICBRAINZ_ARTISTID" || k == "MUSICBRAINZ_ALBUMARTISTID" || fields[k] == "" && !media.IsLyrics(k)
 }
 func fieldText(k string, vs []string) string {
 	if many(k) || len(vs) > 1 {
@@ -94,7 +93,6 @@ func (a *App) readArt(e *editor, path string) {
 				return
 			}
 			a.apply(e, media.Patch{ChangeCover: true, Cover: b})
-			a.c.Toast("已更换封面，保存后写入文件")
 		})
 	}()
 }
@@ -123,11 +121,27 @@ func (a *App) exportPicture(e *editor, b []byte, stem string) {
 		a.notice(errors.New("请保留图片的原始扩展名"))
 		return
 	}
-	if err = os.WriteFile(path, b, 0644); err != nil {
-		a.notice(err)
-	} else {
-		a.c.Toast("封面已导出")
+	if !a.canWrite() {
+		return
 	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.writing.Set(true)
+	a.status.Set("正在导出封面…")
+	a.jobCancel = cancel
+	go func() {
+		defer cancel()
+		err := media.ExportCover(ctx, path, b)
+		a.c.Post(func() {
+			a.jobCancel = nil
+			a.status.Set("")
+			a.writing.Set(false)
+			if err != nil {
+				a.notice(err)
+			} else {
+				a.c.Toast("封面已导出")
+			}
+		})
+	}()
 }
 
 // Remove a completed draft from the filtered list only after an explicit
@@ -188,7 +202,11 @@ func (a *App) savePrepared(e *editor, p media.Patch, forceBackup bool) {
 	a.jobCancel = cancel
 	p.Tags = p.Tags.Copy()
 	backup := forceBackup || a.backup.Peek()
+	var related []int64
 	plain := a.filter.Peek() == "all" && a.search.Peek() == "" && !a.querying.Peek()
+	if plain {
+		related = a.affectedTitles(e.record, p)
+	}
 	seq := a.querySeq
 	cover := e.cover.Peek()
 	filled := a.drafts[e.record.ID].filled
@@ -198,23 +216,36 @@ func (a *App) savePrepared(e *editor, p media.Patch, forceBackup bool) {
 		defer closeSession()
 		id := e.record.ID
 		err := a.journal.flush()
+		edit := a.db.EditVersion(id)
+		if err == nil {
+			err = a.db.CheckEdit(ctx, id, edit)
+		}
 		if err == nil {
 			err = a.db.CheckEcho(ctx, id, e.record.Path)
 		}
 		var after media.Record
 		var rec media.Receipt
 		if err == nil {
-			after, rec, err = media.SaveGuarded(ctx, e.record, p, backup, func() error { return a.db.CheckEcho(ctx, id, e.record.Path) })
+			after, rec, err = media.SaveGuarded(ctx, e.record, p, backup, func() error {
+				if err := a.db.CheckEcho(ctx, id, e.record.Path); err != nil {
+					return err
+				}
+				return a.db.CheckEdit(ctx, id, edit)
+			})
 		}
 		var ix error
 		var counts library.Counts
 		var snapshots, counted bool
+		var peers map[int64]string
 		if err == nil {
-			a.notifyEchoSaved(after.Path)
-			ix = a.db.RecordFill(after, rec, filled)
+			a.notifyEchoSaved(after.Path, rec.Before, rec.After, e.record.Tags.First("BPM") != after.Tags.First("BPM"))
+			ix = a.db.RecordFill(after, rec, filled, edit)
 			if ix == nil && plain {
 				var statErr error
 				counts, snapshots, statErr = a.db.Statistics(ctx)
+				if statErr == nil {
+					peers, statErr = a.refreshPeerPaths(ctx, related)
+				}
 				counted = statErr == nil
 			}
 		}
@@ -234,7 +265,7 @@ func (a *App) savePrepared(e *editor, p media.Patch, forceBackup bool) {
 			a.replaceDraft(id, draft{})
 			if ix == nil && cover != nil && len(after.Cover) > 0 {
 				// Save verified the artwork bytes, even for a text-only edit.
-				a.thumbs.remember(artKey{after.Path, after.Stamp}, cover)
+				a.thumbs.remember(artworkKey(after.Summary), cover)
 			}
 			a.draftSeq++
 			if a.active.Peek() == id {
@@ -245,11 +276,16 @@ func (a *App) savePrepared(e *editor, p media.Patch, forceBackup bool) {
 				}
 				a.load(id)
 			}
-			if !counted || seq != a.querySeq || !a.updateSavedRow(after.Summary, counts, snapshots) {
+			if !counted || seq != a.querySeq || !a.updateSavedRow(after.Summary, counts, snapshots, peers) {
 				a.refresh(0, false)
 			}
 			if ix != nil {
-				a.notice(fmt.Errorf("标签已保存，索引更新失败 · %w", ix))
+				if errors.Is(ix, library.ErrRepairUnrecorded) {
+					a.c.Toast(library.IndexRescanPrefix + ix.Error())
+					return
+				}
+				a.repairCount++
+				a.c.ToastAction("标签已保存，索引更新失败 · "+ix.Error(), "修复索引", a.repairIndexes)
 				return
 			}
 			if a.mode.Peek() == simpleMode {
@@ -293,9 +329,15 @@ func (a *App) undo(id int64, receipt media.Receipt) {
 		defer closeSession()
 		err := a.db.CheckEcho(ctx, id, receipt.Path)
 		if err == nil {
-			r, err = media.RestoreGuarded(receipt, func() error { return a.db.CheckEcho(ctx, id, receipt.Path) })
+			var bpmChanged bool
+			r, bpmChanged, err = media.RestoreWithBPM(receipt, func() error {
+				if err := a.db.CheckEcho(ctx, id, receipt.Path); err != nil {
+					return err
+				}
+				return a.db.CheckEdit(ctx, id, 0)
+			})
 			if err == nil {
-				a.notifyEchoSaved(r.Path)
+				a.notifyEchoSaved(r.Path, receipt.After, r.Stamp, bpmChanged)
 				err = a.db.RecordSave(r.Summary, media.Receipt{})
 			}
 		}

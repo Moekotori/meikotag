@@ -13,8 +13,8 @@ import (
 	"meikotag/internal/media"
 )
 
-// ArchiveImpact is deliberately separate from RenamePlan. A report about
-// cross-directory dependencies must never be passed to the move journal.
+// ArchiveTarget is a request, never a grant to move a file. Only a fresh
+// preflight matching the inspected plan can be committed.
 type ArchiveTarget struct {
 	Track       media.Summary
 	To, Problem string
@@ -34,7 +34,7 @@ func (a *ArchiveImpact) note(s string) {
 	if len(a.Notes) < 256 {
 		a.Notes = append(a.Notes, s)
 	} else if len(a.Notes) == 256 {
-		a.Notes = append(a.Notes, "还有更多关联项，请缩小选区后核对")
+		a.issue("此曲目的关联项超出可核对范围，请分开归档")
 	}
 }
 
@@ -73,7 +73,7 @@ func archiveParent(root, to string, checked map[string]error) error {
 	return nil
 }
 
-func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImpact, root string, parents map[string]error) error {
+func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImpact, root string, parents map[string]error, move bool) error {
 	orig, dest := t.Track.Path, t.To
 	r.From, r.To = orig, dest
 	r.issue(t.Problem)
@@ -95,12 +95,16 @@ func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImp
 		r.note("ECHO · " + ref.Source + "  #" + ref.ID)
 	}
 	if len(refs) > 0 {
-		r.issue("已关联 ECHO，改变路径会影响源库")
+		if move {
+			r.issue("已关联 ECHO，请改用复制以保留源库路径")
+		} else {
+			r.note("只复制，ECHO 仍指向原件")
+		}
 	}
 	if len(refs) == 0 {
 		r.note("ECHO · 无关联")
 	}
-	valid := dest != "" && filepath.IsAbs(dest) && filepath.Clean(dest) == dest && filepath.Ext(dest) == filepath.Ext(orig)
+	valid := validArchiveTarget(root, dest) && filepath.Ext(dest) == filepath.Ext(orig)
 	if valid {
 		if err := archiveParent(root, dest, parents); err != nil {
 			r.issue(err.Error())
@@ -115,7 +119,7 @@ func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImp
 				r.issue(err.Error())
 			}
 			var used bool
-			if e := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks WHERE path=?) OR EXISTS(SELECT 1 FROM history WHERE path=? COLLATE NOCASE)", dest, dest).Scan(&used); e != nil {
+			if e := s.db.QueryRowContext(ctx, occupiedPathSQL(), dest, dest).Scan(&used); e != nil {
 				return e
 			}
 			if used {
@@ -135,10 +139,10 @@ func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImp
 	registered := e == nil && receipt.Backup != ""
 	if registered {
 		r.note("已登记备份 · " + receipt.Backup)
-		if receipt.After != t.Track.Stamp {
+		if move && (receipt.After != t.Track.Stamp || receipt.Backup != backupOf(orig) && receipt.Backup != backupOf(media.TagPath(orig))) {
 			r.issue("恢复记录已过期")
 		}
-		if st, err := os.Lstat(receipt.Backup); err != nil || !st.Mode().IsRegular() {
+		if st, err := os.Lstat(receipt.Backup); move && (err != nil || !st.Mode().IsRegular()) {
 			r.issue("登记的备份缺失或无效")
 		}
 	}
@@ -161,7 +165,11 @@ func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImp
 			}
 		}
 		if _, err := os.Lstat(backupOf(old)); err == nil && (!registered || pathKey(backupOf(old)) != pathKey(receipt.Backup)) {
-			r.issue("发现未登记备份 · " + backupOf(old))
+			if move {
+				r.issue("发现未登记备份 · " + backupOf(old))
+			} else {
+				r.note("未登记备份留在原处 · " + backupOf(old))
+			}
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			r.issue(err.Error())
 		}
@@ -178,14 +186,26 @@ func (s *Store) archiveTrack(ctx context.Context, t ArchiveTarget, r *ArchiveImp
 }
 
 func (s *Store) InspectArchive(ctx context.Context, root, extra string, targets []ArchiveTarget) ([]ArchiveImpact, error) {
+	plan, e := s.PlanArchive(ctx, root, extra, targets, true)
+	if e != nil {
+		return nil, e
+	}
+	return plan.Rows, nil
+}
+
+func (s *Store) PlanArchive(ctx context.Context, root, extra string, targets []ArchiveTarget, move bool) (*ArchivePlan, error) {
+	if len(targets) == 0 || len(targets) > 10000 {
+		return nil, errors.New("一次归档需要选择 1 至 10,000 首")
+	}
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return nil, errors.New("请选择完整的归档根目录")
 	}
-	st, err := os.Lstat(root)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+	st, err := archiveDir(root)
+	if err != nil {
 		return nil, errors.New("请选择存在且不是链接的归档根目录")
 	}
 	reports := make([]ArchiveImpact, len(targets))
+	a := &ArchivePlan{Rows: reports, root: root, extra: extra, move: move, targets: slices.Clone(targets), rootInfo: st, store: s}
 	sources := map[string][]int{}
 	claimed := map[string]int{}
 	parents := map[string]error{}
@@ -195,11 +215,11 @@ func (s *Store) InspectArchive(ctx context.Context, root, extra string, targets 
 			return nil, err
 		}
 		r := &reports[i]
-		if err := s.archiveTrack(ctx, t, r, root, parents); err != nil {
+		if err := s.archiveTrack(ctx, t, r, root, parents, move); err != nil {
 			return nil, err
 		}
 		if t.To != "" {
-			k := strings.ToLower(t.To)
+			k := pathKey(t.To)
 			if prev, ok := claimed[k]; ok {
 				r.issue("选区内目标重名")
 				reports[prev].issue("选区内目标重名")
@@ -219,13 +239,14 @@ func (s *Store) InspectArchive(ctx context.Context, root, extra string, targets 
 		}
 	}
 	lists := make(listPaths)
-	if err := archiveAttachments(ctx, root, plans, reports, sources, lists, claimed, parents); err != nil {
+	pictures := make(map[string][]string)
+	if err := archiveAttachments(ctx, root, plans, reports, sources, lists, claimed, parents, pictures); err != nil {
 		return nil, err
 	}
 	if err := lists.discover(ctx, sources, extra); err != nil {
 		return nil, err
 	}
-	if err := lists.match(ctx, plans, nil); err != nil {
+	if err := lists.checkLists(ctx, plans, nil, !move); err != nil {
 		return nil, err
 	}
 	for i, p := range plans {
@@ -241,5 +262,8 @@ func (s *Store) InspectArchive(ctx context.Context, root, extra string, targets 
 			r.note("歌单 · 检查范围内未找到引用")
 		}
 	}
-	return reports, ctx.Err()
+	if err := a.gather(ctx, plans, pictures); err != nil {
+		return nil, err
+	}
+	return a, ctx.Err()
 }

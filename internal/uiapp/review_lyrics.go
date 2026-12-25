@@ -92,6 +92,6 @@ func (v *lyricComparison) show(panel ui.Element, close func()) {
 		lyricReviewPane("当前草稿", v.next)
 	})
 	ui.Row().Style(s.Justify(s.End), s.NoShrink(true)).Children(func() {
-		action("", "返回检查修改", button, close)
+		action("", "返回更改列表", button, close)
 	})
 }

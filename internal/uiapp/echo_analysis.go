@@ -33,60 +33,74 @@ func (a *App) analyzeSelected() {
 	a.openEcho.Set(true)
 }
 
-func (a *App) confirmAnalysis(src echo.Source, scope echo.Scope, ids []int64) {
+func (a *App) runEchoAnalysis(req *echoAnalysisRequest, opts echo.AnalysisOptions) {
 	if a.hideEcho.Peek() || !a.canWrite() {
 		return
 	}
-	detail := scope.Name + "\n" + src.Path + "\n\n"
-	if len(ids) > 0 {
-		detail += "未关联的歌曲将按完整路径匹配，关联保存在 MeikoTag。\n"
+	if len(req.ids) != 1 && a.choices.EchoAnalysisWorkers != opts.Workers {
+		a.choices.EchoAnalysisWorkers = opts.Workers
+		a.savePrefsSoon()
 	}
-	a.ask("分析并回传 ECHO？", detail+"仅补全缺失的 BPM 和响度，不修改音乐文件。节拍不可靠时留空。已回传的结果在停止后保留。", "开始分析", func() {
-		if a.hideEcho.Peek() || !a.canWrite() {
-			return
+	opts.Workers = opts.WorkerCount()
+	if req.ids != nil {
+		opts.Workers = min(opts.Workers, len(req.ids))
+	}
+	status := "ECHO 分析"
+	if opts.Workers > 1 {
+		status += " · 最多 " + count(opts.Workers) + " 首并发"
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.scanCancel = cancel
+	a.scanning.Set(true)
+	a.status.Set(status + " · 正在准备…")
+	go func() {
+		defer cancel()
+		var selection iter.Seq2[echo.Ref, error]
+		if req.ids != nil {
+			selection = a.db.LinkEchoSelection(ctx, req.src.Path, req.ids, false)
 		}
-		ctx, cancel := context.WithCancel(a.ctx)
-		a.scanCancel = cancel
-		a.scanning.Set(true)
-		a.status.Set("正在准备 ECHO 分析…")
-		go func() {
-			defer cancel()
-			var selection iter.Seq2[echo.Ref, error]
-			if len(ids) > 0 {
-				selection = a.db.LinkEchoSelection(ctx, src.Path, ids, false)
+		p, err := echo.Analyze(ctx, req.src, req.scope, opts, selection, func(p echo.Progress) {
+			msg := fmt.Sprintf("%s · 已检查 %s 首 · %s · 失败 %s", status, count(p.Seen), analysisCounts(opts, p), count(p.Failed))
+			a.c.Post(func() { a.status.Set(msg) })
+		})
+		a.c.Post(func() {
+			a.scanning.Set(false)
+			a.status.Set("")
+			title := "ECHO 分析完成"
+			if errors.Is(err, context.Canceled) {
+				title = "已停止 ECHO 分析"
+			} else if err != nil {
+				title = "ECHO 分析中断"
+				p.LastError = err.Error()
 			}
-			p, err := echo.Analyze(ctx, src, scope, selection, func(p echo.Progress) {
-				msg := fmt.Sprintf("ECHO 分析 · 已检查 %s 首 · BPM %s · 响度 %s · 失败 %s", count(p.Seen), count(p.BPM), count(p.Loudness), count(p.Failed))
-				a.c.Post(func() { a.status.Set(msg) })
-			})
-			a.c.Post(func() {
-				a.scanning.Set(false)
-				a.status.Set("")
-				title := "ECHO 分析完成"
-				if errors.Is(err, context.Canceled) {
-					title = "已停止 ECHO 分析"
-				} else if err != nil {
-					title = "ECHO 分析中断"
-					p.LastError = err.Error()
-				}
-				msg := fmt.Sprintf("回传 BPM %d 首、响度 %d 首 · 跳过 %d · 未测全 %d · 失败 %d", p.BPM, p.Loudness, p.Skipped, p.Uncertain, p.Failed)
-				if p.LastError != "" {
-					msg += "\n" + p.LastError
-				} else if p.Uncertain > 0 {
-					msg += "\n节拍不可靠或响度无效的字段已留空"
-				}
-				if p.Unmatched > 0 {
-					msg += fmt.Sprintf("\n%d 首未匹配，请核对曲库、增量扫描后重新关联", p.Unmatched)
-				} else if p.Seen > 0 && p.Skipped == p.Seen {
-					msg += "\n已有结果或没有符合条件的关联曲目"
-				}
-				a.c.AddToast(ui.Toast{Title: title, Description: msg, Timeout: 10 * time.Second})
-				if len(ids) > 0 || p.BPM+p.Loudness > 0 {
-					a.refreshEchoDetail()
-				}
-			})
-		}()
-	})
+			msg := fmt.Sprintf("%s · 跳过 %d · 未测全 %d · 失败 %d", analysisCounts(opts, p), p.Skipped, p.Uncertain, p.Failed)
+			if p.LastError != "" {
+				msg += "\n" + p.LastError
+			} else if p.Uncertain > 0 {
+				msg += "\n未取得可靠结果的字段已留空"
+			}
+			if p.Unmatched > 0 {
+				msg += fmt.Sprintf("\n%d 首未匹配，请核对曲库、增量扫描后重新关联", p.Unmatched)
+			} else if err == nil && p.Skipped == p.Seen {
+				msg += "\n所选项目已有结果，或曲库中没有符合条件的本地歌曲"
+			}
+			a.c.AddToast(ui.Toast{Title: title, Description: msg, Timeout: 10 * time.Second})
+			if req.ids != nil || p.BPM+p.Loudness > 0 {
+				a.refreshEchoDetail()
+			}
+		})
+	}()
+}
+
+func analysisCounts(fields echo.AnalysisOptions, p echo.Progress) string {
+	switch {
+	case fields.BPM && fields.Loudness:
+		return "已写回 BPM " + count(p.BPM) + " 首、响度 " + count(p.Loudness) + " 首"
+	case fields.BPM:
+		return "已写回 BPM " + count(p.BPM) + " 首"
+	default:
+		return "已写回响度 " + count(p.Loudness) + " 首"
+	}
 }
 
 // Refresh only ECHO data, preserving the current draft and playback position.

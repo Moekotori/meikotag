@@ -76,7 +76,7 @@ func (a *App) renameCompanions(playlistDir *ui.Signal[string]) {
 			tool("x", "移除额外歌单目录", func() { playlistDir.Set("") })
 		})
 	})
-	ui.Text("跳过重名、已有草稿和外部曲库关联文件。预览后确认才会改名。").Style(caption, s.TextColor(amber), s.MaxLines(2))
+	ui.Text("跳过重名、已有草稿或已关联外部曲库的文件。").Style(caption, s.MaxLines(2))
 }
 
 type numberRange struct{ min, max int }

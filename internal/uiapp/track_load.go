@@ -46,6 +46,8 @@ type trackLoad struct {
 	record                                      media.Record
 	receipt                                     media.Receipt
 	details                                     []echo.Detail
+	diskGallery, galleryLabel                   string
+	galleryChanged                              bool
 	counts                                      library.Counts
 	updated, refreshed, provisional, reappeared bool
 }
@@ -63,6 +65,9 @@ func (a *App) load(id int64) {
 	}
 	complete := a.completion != nil && a.completion.single == id && id != 0
 	if a.completion != nil && a.completion.single != 0 {
+		if !complete {
+			a.answerEcho(false)
+		}
 		a.completion = nil
 	}
 
@@ -140,6 +145,19 @@ func (l *trackLoad) read(ctx context.Context, db *library.Store, cached *media.R
 	}
 	r := &l.record
 	r.ID, r.LibraryTitle = l.id, t.LibraryTitle
+	if pending := l.pending.patch; pending.Pictures != nil && r.CanManagePictures() {
+		// Only a full-gallery draft needs to compare the other frames. Do
+		// this on the loader and retain just the digest and the label.
+		pictures, err := media.ReadPictures(ctx, *r)
+		if err != nil {
+			return err
+		}
+		l.diskGallery = pictures.Origin()
+		l.galleryChanged = l.diskGallery != pending.PictureBase
+		if len(pictures) > 0 {
+			l.galleryLabel = gallerySummary(pictures)
+		}
+	}
 	if db.IsMissing(ctx, l.id) {
 		l.reappeared = db.MarkMissing(ctx, []int64{l.id}, false) == nil
 	}
@@ -149,7 +167,7 @@ func (l *trackLoad) read(ctx context.Context, db *library.Store, cached *media.R
 	if ctx.Err() == nil && l.withEcho {
 		l.details = db.EchoDetails(ctx, l.id)
 	}
-	if ctx.Err() == nil && (t.Stamp != r.Stamp || t.HasLyrics != r.HasLyrics || t.Title != r.Title || t.Artist != r.Artist || t.Album != r.Album || t.HasCover != r.HasCover) {
+	if ctx.Err() == nil && (t.Stamp != r.Stamp || t.FileKey != r.FileKey || t.CompanionKey != r.CompanionKey || t.HasLyrics != r.HasLyrics || t.Title != r.Title || t.Artist != r.Artist || t.Album != r.Album || t.HasCover != r.HasCover) {
 		l.updated = db.UpdateProbe(ctx, t, r.Summary) == nil
 		if l.updated {
 			l.refreshCounts(ctx, db)
@@ -168,7 +186,7 @@ func (l *trackLoad) refreshCounts(ctx context.Context, db *library.Store) {
 func readSelectedTrack(t media.Summary, cached *media.Record) (media.Record, error) {
 	if cached != nil && cached.ID == t.ID && cached.Path == t.Path && cached.Stamp == t.Stamp {
 		if stamp, err := media.FileStamp(t.Path); err == nil && stamp == cached.Stamp {
-			if token := cached.CacheToken(); token == "" || media.SameToken(t.Path, token) {
+			if token := cached.CacheToken(); !media.MayHaveCompanion(t.Path) && (token == "" || media.SameToken(t.Path, token)) {
 				return *cached, nil
 			}
 		}
@@ -179,6 +197,9 @@ func readSelectedTrack(t media.Summary, cached *media.Record) (media.Record, err
 func (a *App) finishLoad(ctx context.Context, result *trackLoad, complete bool, err error) {
 	id := result.id
 	if err != nil {
+		if complete {
+			a.answerEcho(false)
+		}
 		if result.refreshed {
 			a.setCounts(result.counts)
 		}
@@ -193,8 +214,11 @@ func (a *App) finishLoad(ctx context.Context, result *trackLoad, complete bool, 
 		a.refresh(0, false)
 	}
 	e := a.installEditor(ctx, result)
-	if complete && !e.stale {
-		a.startMatch(match.All)
+	if complete {
+		if !e.stale {
+			a.startMatch(match.All)
+		}
+		a.answerEcho(!e.stale && a.popMatch.Peek() != nil)
 	}
 	if !result.withEcho && !a.hideEcho.Peek() {
 		a.reloadEchoDetails(e)
@@ -240,10 +264,17 @@ func (a *App) installEditor(ctx context.Context, result *trackLoad) *editor {
 	}
 	mutable := d.patch
 	mutable.Tags = d.patch.Tags.Copy()
-	e := &editor{record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0), cover: ui.NewSignal[*ui.Bitmap](nil), receipt: result.receipt, sidecars: ui.NewSignalFunc([]string(nil), nil), stale: result.edited && (d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision)}
+	replaced := d.view != nil && (d.view.Track.Path != r.Path ||
+		d.view.Track.FileKey != "" && d.view.Track.FileKey != r.FileKey)
+	e := &editor{
+		record: r, patch: mutable, version: ui.NewSignal(0), fields: ui.NewSignal(0),
+		cover: ui.NewSignal[*ui.Bitmap](nil), receipt: result.receipt, sidecars: ui.NewSignalFunc([]string(nil), nil),
+		diskGallery: result.diskGallery, galleryLabel: result.galleryLabel,
+		stale: result.edited && (replaced || result.galleryChanged || d.stamp != r.Stamp || d.revision != "" && d.revision != r.Revision),
+	}
 	e.lyricsOnly = id == a.rhythmID
 	e.sidecarCtx = ctx
-	e.lyricKey = ui.NewSignal(e.lyricLane(a.mode.Peek() == simpleMode))
+	e.lyricKey = ui.NewSignal(e.lyricLane(a.mode.Peek() == simpleMode || a.focusLyrics.Peek() == id))
 	if !a.hideEcho.Peek() {
 		e.echo = result.details
 	}

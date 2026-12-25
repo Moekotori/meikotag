@@ -22,6 +22,7 @@ const (
 // Store only the user's batch choices. Credentials, fetched results, audio
 // and artwork never enter the queue. A restart always requires confirmation.
 type jobOptions struct {
+	GuardCompletion               bool `json:",omitempty"`
 	Source, Scope                 string
 	Threshold                     int
 	Drafts, Empty, Backup         bool
@@ -36,7 +37,8 @@ type jobOptions struct {
 
 func (j job) encodeOptions() string {
 	b, _ := json.Marshal(jobOptions{
-		Source: j.source, Scope: j.scope, Threshold: j.threshold,
+		GuardCompletion: j.guardCompletion,
+		Source:          j.source, Scope: j.scope, Threshold: j.threshold,
 		Drafts: j.drafts, Empty: j.emptyOnly, Backup: j.backup, Force: j.force,
 		Values: j.values, Search: j.options, Output: j.output,
 		ExportArt: j.exportArt, ExportWords: j.exportFormat != "", ExportFormat: j.exportFormat,
@@ -52,8 +54,9 @@ func (opt jobOptions) resume(previous library.BatchStats, retry, backup, hideEch
 		opt.ExportFormat = "原文"
 	}
 	return job{
-		batchPanel: batchPanel{scope: opt.Scope, drafts: opt.Drafts},
-		source:     opt.Source, threshold: match.Threshold(opt.Threshold),
+		guardCompletion: opt.GuardCompletion,
+		batchPanel:      batchPanel{scope: opt.Scope, drafts: opt.Drafts},
+		source:          opt.Source, threshold: match.Threshold(opt.Threshold),
 		emptyOnly: opt.Empty, backup: opt.Backup || backup, force: opt.Force,
 		values: opt.Values, options: opt.Search, output: opt.Output,
 		exportArt: opt.ExportArt, exportFormat: opt.ExportFormat, renames: opt.Renames,
@@ -111,7 +114,7 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 	}
 	desc := "批量标签"
 	if opt.Drafts {
-		desc = "当前保留的草稿"
+		desc = "上次确认且未变化的草稿"
 	}
 	for _, s := range scopes {
 		if s.id == opt.Scope {
@@ -144,11 +147,15 @@ func (a *App) resumeJob(r *jobReport, retry bool) {
 			return
 		}
 		a.report.Set(nil)
-		a.runJob(opt.resume(r.BatchStats, retry, a.backup.Peek(), a.hideEcho.Peek(), a.parallel.Peek()))
+		a.runJobThen(opt.resume(r.BatchStats, retry, a.backup.Peek(), a.hideEcho.Peek(), a.parallel.Peek()), r.next)
 	})
 }
 
 func (a *App) runJob(work job) {
+	a.runJobThen(work, nil)
+}
+
+func (a *App) runJobThen(work job, next *planOptions) {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.jobCancel = func() { cancel(); a.status.Set("正在停止，等待当前文件处理完毕…") }
 	a.writing.Set(true)
@@ -166,7 +173,15 @@ func (a *App) runJob(work job) {
 		// every ID. Only drafts and undo entries need to be visited on the UI thread.
 		saved := selection{blocks: make(map[int64]*selectionBlock)}
 		if err := a.journal.flush(); err != nil {
-			a.c.Post(func() { a.jobCancel = nil; a.writing.Set(false); a.status.Set(""); a.notice(err) })
+			a.c.Post(func() {
+				a.jobCancel = nil
+				a.writing.Set(false)
+				a.status.Set("")
+				if work.drafts && len(work.pending) != 0 {
+					a.refreshDrafts(work.pending)
+				}
+				a.notice(err)
+			})
 			return
 		}
 		report := a.execute(ctx, work, func(status string) { a.c.Post(func() { a.status.Set(status) }) }, saved.recordID)
@@ -186,6 +201,9 @@ func (a *App) runJob(work job) {
 				}
 			}
 			if report.Started == 0 {
+				if work.drafts && len(work.pending) != 0 {
+					a.refreshDrafts(work.pending)
+				}
 				if report.Issue != "" {
 					a.c.Toast(report.Issue)
 				} else {
@@ -198,6 +216,18 @@ func (a *App) runJob(work job) {
 				a.load(a.active.Peek())
 			}
 			a.refresh(0, false)
+			a.repairCount = max(a.repairCount, report.ToRepair)
+			if report.Issue == "" && report.ToRepair == 0 && report.Total > 0 && report.Written == report.Total && report.Done == report.Total &&
+				work.output == "" && len(work.linked) == 0 && work.renames == nil && work.previous.Started == 0 {
+				if next != nil {
+					a.c.Toast("本批已保存 " + count(report.Written) + " 首")
+					a.preparePlan(*next)
+				} else {
+					a.c.ToastAction("已保存 "+count(report.Written)+" 首", "查看报告", func() { a.openReport(report.Started) })
+				}
+				return
+			}
+			report.next = next
 			a.report.Set(&report)
 		})
 	}()
@@ -277,7 +307,7 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 	last := time.Time{}
 	committed := time.Now()
 	start := committed
-	processed := 0
+	processed, rescan := 0, 0
 	flush := func() {
 		if len(pending) == 0 || report.Issue != "" {
 			return
@@ -302,6 +332,11 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 		switch c.result.State {
 		case library.Written:
 			report.Written++
+			if strings.HasPrefix(c.result.Note, library.IndexRepairPrefix) {
+				report.ToRepair++
+			} else if strings.HasPrefix(c.result.Note, library.IndexRescanPrefix) {
+				rescan++
+			}
 		case library.Failed:
 			report.Failed++
 		case library.Skipped:
@@ -330,27 +365,22 @@ func (a *App) execute(parent context.Context, j job, progress func(string), save
 	if e := <-feedErr; e != nil && ctx.Err() == nil {
 		report.Issue = "读取队列失败 · " + e.Error()
 	}
+	if rescan > 0 && report.Issue == "" {
+		report.Issue = count(rescan) + " 首歌曲已写入，但未能记录修复信息。请重新扫描这些文件。"
+	}
 	return report
 }
 
 func (a *App) feed(ctx context.Context, started int64, state int, profile string, tasks chan<- task) error {
 	var cursor int64
-	var ids [128]int64
 	for {
 		items, err := a.db.WorkPage(ctx, started, cursor, state, profile)
 		if err != nil || len(items) == 0 {
 			return err
 		}
-		for i, v := range items {
-			ids[i] = v.ID
-		}
-		page, err := a.db.Page(ctx, ids[:len(items)])
-		if err != nil {
-			return err
-		}
 		for _, w := range items {
 			select {
-			case tasks <- task{w, page[w.ID]}:
+			case tasks <- task{w.WorkItem, w.Track}:
 				cursor = w.Seq
 			case <-ctx.Done():
 				return ctx.Err()
@@ -365,6 +395,10 @@ func (a *App) doTask(ctx context.Context, t task, j job) completed {
 	var err error
 	if t.track.ID == 0 {
 		note = "已移出曲库"
+	} else if t.item.InputChanged || (j.previous.Started != 0 && t.track.Modified < 0 && t.item.FileKey == "") {
+		note = "文件、草稿已变化或旧任务缺少版本，请重新选曲确认"
+	} else if j.drafts && a.journal != nil && a.db.EditVersion(t.track.ID) != t.item.Edit {
+		note = "另一窗口已更改草稿，请重新核对"
 	} else {
 		note, wrote, err = a.process(ctx, t.track, j)
 	}

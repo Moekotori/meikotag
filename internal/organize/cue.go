@@ -46,6 +46,9 @@ func isCue(lines []string) bool {
 }
 
 func cueTracks(lines []string) ([]Track, error) {
+	return cueTrackTable(lines, false)
+}
+func cueTrackTable(lines []string, allowUntitled bool) ([]Track, error) {
 	common := media.Tags{}
 	var tracks []Track
 	var current media.Tags
@@ -139,6 +142,9 @@ func cueTracks(lines []string) ([]Track, error) {
 	}
 	for _, track := range tracks {
 		if track.Tags.First("TITLE") == "" {
+			if allowUntitled {
+				continue
+			}
 			return nil, fmt.Errorf("CUE 第 %s 轨缺少曲名，请补全后预览", track.Tags.First("TRACKNUMBER"))
 		}
 	}

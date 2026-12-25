@@ -14,6 +14,16 @@ import (
 // MatchLocal uses the unique path index. Never guess from a basename, tags
 // or duration. Two different catalog entries for one file are ambiguous.
 func (c *Catalog) MatchLocal(ctx context.Context, path string) (Ref, error) {
+	return c.matchFile(ctx, path, false)
+}
+
+// MatchSelection also accepts a single manually opened rhythm track.
+// The normal completion and write guards still enforce its restrictions.
+func (c *Catalog) MatchSelection(ctx context.Context, path string) (Ref, error) {
+	return c.matchFile(ctx, path, true)
+}
+
+func (c *Catalog) matchFile(ctx context.Context, path string, manual bool) (Ref, error) {
 	if !filepath.IsAbs(path) || !media.Supported(path) || isCue(path, false) || isRemote(path, false) {
 		return Ref{}, nil
 	}
@@ -27,7 +37,11 @@ func (c *Catalog) MatchLocal(ctx context.Context, path string) (Ref, error) {
 	}
 	remote, cue, hidden := c.statusColumns()
 	q := `SELECT t.id,t.path,coalesce(t.file_size,0),coalesce(t.modified_ms,0) FROM tracks t
-  WHERE t.path IN (?,?,?) AND NOT (` + remote + ") AND NOT (" + cue + ") AND NOT (" + hidden + ") AND NOT (" + c.gameFlag() + ") LIMIT 2"
+  WHERE t.path IN (?,?,?) AND NOT (` + remote + ") AND NOT (" + cue + ") AND NOT (" + hidden + ")"
+	if !manual {
+		q += " AND NOT (" + c.gameFlag() + ")"
+	}
+	q += " LIMIT 2"
 	rows, err := c.db.QueryContext(ctx, q, path, filepath.ToSlash(path), extended)
 	if err != nil {
 		return Ref{}, err

@@ -14,7 +14,7 @@ import (
 )
 
 func TestStableRelease(t *testing.T) {
-	const data = `{"tag_name":"v0.10.0","assets":[{"name":"MeikoTag-windows-x64.zip","size":32,"digest":"sha256:%064x"}]}`
+	data := `{"tag_name":"v0.10.0","assets":[{"name":"` + assetName + `","size":32,"digest":"sha256:%064x"}]}`
 	raw := fmt.Sprintf(data, 1)
 	r, err := parseRelease(strings.NewReader(raw), "0.9.9")
 	if err != nil || r == nil || r.Version != "0.10.0" || r.digest[31] != 1 || r.Page() != Releases+"/tag/v0.10.0" {

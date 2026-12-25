@@ -21,6 +21,7 @@ type cueChange struct {
 }
 
 type deskState struct {
+	loaded    bool
 	book      *lyrics.Sheet
 	change    *cueChange
 	row, word int
@@ -37,6 +38,7 @@ type lyricDesk struct {
 	book                                      *lyrics.Sheet
 	file                                      *lyricFile
 	before, after                             []deskState
+	loaded                                    bool
 	revision, serial                          uint64
 	group                                     string
 	last                                      time.Time
@@ -120,7 +122,7 @@ func (d *lyricDesk) changed() bool {
 	return d.revision != 0 || len(d.invalid) > 0
 }
 func (d *lyricDesk) state(index int) deskState {
-	state := deskState{row: d.current.Peek(), word: d.word.Peek(), revision: d.revision}
+	state := deskState{row: d.current.Peek(), word: d.word.Peek(), revision: d.revision, loaded: d.loaded}
 	if index >= 0 {
 		// Words are copy-on-write. Retain just the edited cue and keep
 		// the edit target independent of subsequent cursor movement.
@@ -240,6 +242,7 @@ func (d *lyricDesk) history(redo bool) {
 		d.book = state.book
 	}
 	d.revision = state.revision
+	d.loaded = state.loaded
 	d.group = ""
 	d.current.Set(state.row)
 	d.word.Set(state.word)
@@ -282,14 +285,25 @@ func (d *lyricDesk) selectWord(j int, seek bool) {
 	}
 }
 func (d *lyricDesk) back() {
-	leave := d.leave
-	if d.changed() {
-		d.a.ask("放弃这次歌词编辑？", "之前已经存在的标签和歌词草稿会保留。", "放弃更改", leave)
-	} else {
-		leave()
+	if !d.changed() {
+		d.leave()
+		return
 	}
+	q := &question{
+		title: "保留这次歌词编辑？", detail: "应用到草稿后，可以回到歌曲继续编辑。",
+		alternative: "放弃更改", chooseAlternative: d.leave,
+		confirm: "应用到草稿", run: func() { d.apply(false) },
+	}
+	if d.file != nil {
+		q.detail, q.confirm = "另存为新文件后返回曲库。", "另存为…"
+		q.run = func() { d.saveSeparateCopy(true) }
+	}
+	d.a.prompt.Set(q)
 }
 func (d *lyricDesk) apply(save bool) {
+	if d.file == nil && !d.changed() && (!save || d.e.patch.Empty()) {
+		return
+	}
 	if d.file == nil && d.changed() && d.book.RebuildsTTML(d.book.Mode) {
 		rev := d.revision
 		d.a.ask("确认转换 TTML？", "本次结构或格式变化需要重建歌词，可能失去原布局、样式与专用标记。可以取消并先导出原文。", "继续应用", func() {
@@ -307,6 +321,9 @@ func (d *lyricDesk) applyConfirmed(save bool) {
 		d.saveSeparate()
 		return
 	}
+	if save && !a.canWrite() {
+		return
+	}
 	if d.e != a.current.Peek() || a.writing.Peek() || d.e.fields.Peek() != d.initial {
 		a.c.Toast("歌曲或草稿已更改，请先导出当前歌词")
 		return
@@ -315,7 +332,6 @@ func (d *lyricDesk) applyConfirmed(save bool) {
 		a.c.Toast("请检查标红的时间")
 		return
 	}
-	applied := false
 	if d.changed() {
 		if loss := d.book.NamedLoss(); loss != "" {
 			if strings.HasPrefix(d.book.Key, "SYLT:") {
@@ -351,7 +367,6 @@ func (d *lyricDesk) applyConfirmed(save bool) {
 			return
 		}
 		a.apply(d.e, patch)
-		applied = !d.e.patch.Empty()
 	}
 	if d.main() {
 		d.e.lyricKey.Set(lyrics.Main)
@@ -360,8 +375,6 @@ func (d *lyricDesk) applyConfirmed(save bool) {
 	d.leave()
 	if save {
 		a.save()
-	} else if applied {
-		a.c.Toast("歌词已加入草稿，按 Ctrl+S 保存")
 	}
 }
 func (d *lyricDesk) moveLine(ms int64) {

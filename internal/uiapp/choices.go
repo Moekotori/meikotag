@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"meikotag/internal/artwork"
+	"meikotag/internal/echo"
 	"meikotag/internal/lyrics"
 	"meikotag/internal/match"
 )
@@ -44,6 +45,7 @@ type toolChoices struct {
 	Follow, ByIndex, OffsetAll, OnlyProblems                    bool
 	ReviewTab                                                   int
 	EchoPath, EchoScope                                         string
+	EchoAnalysisWorkers                                         int
 }
 
 func loadChoices(raw string, columns []string) toolChoices {
@@ -80,10 +82,13 @@ func loadChoices(raw string, columns []string) toolChoices {
 	}
 	valid(&c.ThemeFamily, "全部", "简约", "渐变", "柔和", "纸感", "夜色", "工作室", "个性")
 	if !slices.Contains(columns, strings.TrimPrefix(c.Sort, "field/")) || !strings.HasPrefix(c.Sort, "field/") {
-		valid(&c.Sort, "", "title", "artist", "album", "format", "duration", "field/TRACKNUMBER")
+		valid(&c.Sort, "", "title", "artist", "album", "format", "duration", "field/TRACKNUMBER", "field/@FILE")
 	}
 	if c.ColumnPart < 0 || c.ColumnPart >= len(columns) {
 		c.ColumnPart = 0
+	}
+	if c.EchoAnalysisWorkers < 0 || c.EchoAnalysisWorkers > echo.MaxAnalysisWorkers {
+		c.EchoAnalysisWorkers = 0
 	}
 	if !trackStart.valid(c.Start) {
 		c.Start = defaults.Start
@@ -140,8 +145,8 @@ func choice[T comparable](a *App, dest *T) *ui.Signal[T] {
 	return s
 }
 
-func (a *App) restoreChoices() {
-	c := loadChoices(a.db.Preference(choicesKey), a.work.config.Columns)
+func (a *App) restoreChoices(pref func(string) string) {
+	c := loadChoices(pref(choicesKey), a.work.config.Columns)
 	if a.hideEcho.Peek() && c.Tab == "echo" {
 		c.Tab = "tags"
 	}
@@ -153,7 +158,7 @@ func (a *App) restoreChoices() {
 	a.tab.Set(c.Tab)
 	a.work.part.Set(c.ColumnPart)
 	for key, dest := range map[string]*recentRecipe{"lastRules": &a.work.lastRules, "lastFilter": &a.work.lastFilter} {
-		raw := a.db.Preference(key)
+		raw := pref(key)
 		var value recipe
 		if len(raw) == 0 || len(raw) > 128<<10 || json.Unmarshal([]byte(raw), &value) != nil {
 			continue

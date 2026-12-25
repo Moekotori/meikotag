@@ -119,7 +119,7 @@ func (c *Catalog) Details(ctx context.Context, ref Ref) (Detail, error) {
 	_ = c.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM liked_tracks WHERE track_id=?)", ref.ID).Scan(&d.Liked)
 	_ = c.db.QueryRowContext(ctx, `SELECT watch_enabled FROM catalog_folders
 			WHERE substr(replace(?1,'\','/'),1,length(rtrim(path,'/\'))+1)
-				= (replace(rtrim(path,'/\'),'\','/') || '/') COLLATE NOCASE
+				= (replace(rtrim(path,'/\'),'\','/') || '/')`+pathCollation()+`
 			ORDER BY length(path) DESC LIMIT 1`, ref.RawPath).Scan(&d.Watch)
 	var lines, text, override string
 	var offset int64

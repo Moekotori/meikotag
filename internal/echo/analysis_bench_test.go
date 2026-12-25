@@ -16,7 +16,7 @@ func BenchmarkAnalysisCommit(b *testing.B) {
 			if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
 				b.Fatal(err)
 			}
-			a, err := newAnalyzer(src, Scope{})
+			a, err := newAnalyzer(src, Scope{}, AnalysisOptions{BPM: true, Loudness: true})
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -24,7 +24,7 @@ func BenchmarkAnalysisCommit(b *testing.B) {
 			ctx := b.Context()
 			result := analysis.Result{BPM: 120, Confidence: .95, Loudness: &analysis.Loudness{Integrated: -16, Peak: .85}}
 			result.Loudness.Momentary[540] = 100
-			a.measure = func(context.Context, string, bool, bool) (analysis.Result, error) { return result, nil }
+			a.measure = func(context.Context, string, target) (analysis.Result, error) { return result, nil }
 			commit := func(bpm, loud bool) {
 				item, e := a.lookup(ctx, a.db, "7")
 				if e != nil {

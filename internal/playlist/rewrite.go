@@ -31,6 +31,7 @@ func Supported(path string) bool {
 type rewrite struct {
 	data   []byte
 	dir    string
+	output string // optional base of a relocated playlist
 	lookup Lookup
 	counts map[int64]int
 	out    bytes.Buffer
@@ -50,6 +51,19 @@ func (r *rewrite) replace(start, end int, value string) error {
 // Rewrite preserves the original encoding, line endings and all bytes outside
 // path tokens. Only complete paths resolving to an explicit move are edited.
 func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byte, map[int64]int, error) {
+	return rewriteAt(ctx, path, "", raw, lookup)
+}
+
+// Relocate updates selected references in a copy of a playlist. Unselected
+// relative paths must keep pointing to the original files from the new base.
+// Absolute paths from other volumes and non-file URLs remain usable.
+func Relocate(ctx context.Context, path, destination string, raw []byte, lookup Lookup) ([]byte, map[int64]int, error) {
+	if !filepath.IsAbs(path) || !filepath.IsAbs(destination) || !strings.EqualFold(filepath.Ext(path), filepath.Ext(destination)) {
+		return nil, nil, errors.New("歌单路径或格式不一致")
+	}
+	return rewriteAt(ctx, path, filepath.Dir(destination), raw, lookup)
+}
+func rewriteAt(ctx context.Context, path, output string, raw []byte, lookup Lookup) ([]byte, map[int64]int, error) {
 	if len(raw) > MaxBytes {
 		return nil, nil, errors.New("歌单超过 16 MiB")
 	}
@@ -57,7 +71,7 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 	if err != nil {
 		return nil, nil, err
 	}
-	r := rewrite{data: data, dir: filepath.Dir(path), lookup: lookup, counts: map[int64]int{}}
+	r := rewrite{data: data, dir: filepath.Dir(path), output: output, lookup: lookup, counts: map[int64]int{}}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
 	case ".cue":
@@ -83,7 +97,7 @@ func Rewrite(ctx context.Context, path string, raw []byte, lookup Lookup) ([]byt
 	if err != nil {
 		return nil, r.counts, err
 	}
-	if len(r.counts) == 0 {
+	if len(r.counts) == 0 && r.pos == 0 {
 		return raw, nil, nil
 	}
 	r.out.Write(data[r.pos:])
@@ -204,19 +218,54 @@ func (r *rewrite) reference(ref string, kind referenceKind) (string, bool) {
 			p = p[1:]
 		}
 		p = filepath.FromSlash(p)
-		if !filepath.IsAbs(p) {
+		relative := !filepath.IsAbs(p)
+		if relative {
 			if runtime.GOOS == "windows" && strings.HasPrefix(p, "\\") {
 				p = filepath.VolumeName(r.dir) + p
 			} else {
 				p = filepath.Join(r.dir, p)
 			}
 		}
-		leaf, id := r.lookup(filepath.Clean(p))
-		if id != 0 {
+		p = filepath.Clean(p)
+		leaf, id := r.lookup(p)
+		if r.output != "" {
+			// Test escaped references before treating a literal % as an
+			// unselected file. Do not decode CUE operands.
+			if id == 0 && !escaped && kind != cuePath && strings.Contains(rawPath, "%") {
+				if decoded, e := url.PathUnescape(p); e == nil {
+					if other, n := r.lookup(filepath.Clean(decoded)); n != 0 {
+						leaf, id = other, n
+					}
+				}
+			}
+			if id == 0 {
+				if !relative || isFile || r.output == r.dir {
+					return "", false
+				}
+				leaf = p
+			} else if !filepath.IsAbs(leaf) {
+				leaf = filepath.Join(filepath.Dir(p), leaf)
+			}
+			if !isFile {
+				if rel, err := RelativeEntry(r.output, leaf); err == nil {
+					if id != 0 {
+						r.counts[id]++
+					}
+					if uri {
+						u := url.URL{Path: rel}
+						return u.String() + tail, true
+					}
+					return rel, true
+				}
+			}
+		}
+		if id != 0 || r.output != "" && leaf != "" {
 			// A migrated playlist can reference a different volume. Leave the
 			// same-directory rename and its original spelling untouched.
 			if filepath.IsAbs(leaf) {
-				r.counts[id]++
+				if id != 0 {
+					r.counts[id]++
+				}
 				if isFile || uri {
 					dst := filepath.ToSlash(leaf)
 					if !strings.HasPrefix(dst, "/") {

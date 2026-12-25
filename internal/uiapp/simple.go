@@ -62,16 +62,19 @@ func (a *App) filenameOffer(e *editor) {
 		e.fields.Get()
 		return parsed.Get().blanks(e)
 	})
-	filenameCard(parsed, hint.Get, func(h filenameHint) { a.fillFilename(e, h) })
+	filenameCard(parsed, hint.Get, a.shortEditor, func(h filenameHint) { a.fillFilename(e, h) })
 }
+
+func (a *App) shortEditor() bool { return a.c.Size().Get().Height < 745 }
 
 // Share the exact same preview and swap controls with the practice song.
 // Only the caller decides where the accepted values go.
-func filenameCard(parsed *ui.Signal[filenameHint], hint func() filenameHint, accept func(filenameHint)) {
+func filenameCard(parsed *ui.Signal[filenameHint], hint func() filenameHint, compact func() bool, accept func(filenameHint)) {
 	ui.Show(func() bool { return hint() != (filenameHint{}) }, func() {
-		ui.Row().Style(s.Margin(10, 0, 0, 0), s.Radius(7), s.Padding(12, 13), s.Gap(12), s.NoShrink(true), s.Background(tint)).Children(func() {
+		ui.Row().Style(s.Margin(10, 0, 0, 0), s.Radius(7), s.Padding(12, 13), s.Gap(12), s.NoShrink(true), s.Background(tint),
+			s.When(compact, s.Margin(5, 0, 0, 0), s.Padding(5, 10), s.Gap(9))).Children(func() {
 			icon("file-text", 19).Style(s.TextColor(blue))
-			ui.Column().Style(grow, s.Gap(4)).Children(func() {
+			ui.Column().Style(grow, s.Gap(4), s.When(compact, s.Gap(2))).Children(func() {
 				ui.Text("从文件名识别").Style(subhead, s.FontSize(14))
 				ui.DynamicOn(hint, func(h filenameHint) {
 					line := func(name, value string) {
@@ -102,9 +105,9 @@ func filenameCard(parsed *ui.Signal[filenameHint], hint func() filenameHint, acc
 
 func (a *App) simpleTools(e *editor) {
 	a.filenameOffer(e)
-	ui.Box().Style(rule, s.Margin(17, 0, 4, 0))
+	ui.Box().Style(rule, s.Margin(17, 0, 4, 0), s.When(a.shortEditor, s.Margin(5, 0, 0, 0)))
 	row := func(glyph, name string, content func()) {
-		ui.Row().Style(s.Height(49), s.NoShrink(true), s.Gap(10)).Children(func() {
+		ui.Row().Style(s.Height(49), s.NoShrink(true), s.Gap(10), s.When(a.shortEditor, s.Height(37))).Children(func() {
 			icon(glyph, 17).Style(s.TextColor(muted))
 			ui.Text(name).Style(label, s.Width(60))
 			content()
@@ -133,7 +136,7 @@ func (a *App) simpleTools(e *editor) {
 		ui.Text(state).Style(caption, grow)
 		action("", label, ghost, func() { a.editSongLyrics(e.record.ID) }).Style(s.TextColor(blue))
 	})
-	ui.Box().Style(rule, s.Margin(4, 0))
+	ui.Box().Style(rule, s.Margin(4, 0), s.When(a.shortEditor, s.Margin(1, 0)))
 	row("sliders-horizontal", "更多标签", func() {
 		hidden := 0
 		for key := range e.patch.Tags {

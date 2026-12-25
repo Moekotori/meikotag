@@ -15,6 +15,7 @@ func (a *App) echoVisibilityChanged() {
 		return
 	}
 	a.openEcho.Set(false)
+	a.echoAnalysis.Set(nil)
 	if a.filter.Peek() == "echo" {
 		a.filter.Set("all")
 	}

@@ -70,7 +70,7 @@ func backupOf(path string) string {
 
 func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (RenamePlan, error) {
 	p := RenamePlan{ID: t.ID, From: t.Path, To: to, Stamp: t.Stamp, target: to}
-	if strings.EqualFold(t.Path, to) {
+	if pathKey(t.Path) == pathKey(to) {
 		return p, errors.New("文件名没有变化或仅大小写不同")
 	}
 	if filepath.Clean(to) != to || filepath.Dir(to) != filepath.Dir(t.Path) || filepath.Ext(to) != filepath.Ext(t.Path) || !filepath.IsLocal(filepath.Base(to)) || strings.ContainsAny(filepath.Base(to), ":*?") {
@@ -87,7 +87,7 @@ func (s *Store) planAudio(ctx context.Context, t media.Summary, to string) (Rena
 		return p, err
 	}
 	var occupied bool
-	if err = s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks WHERE path=?) OR EXISTS(SELECT 1 FROM history WHERE path=? COLLATE NOCASE)", to, to).Scan(&occupied); err != nil {
+	if err = s.db.QueryRowContext(ctx, occupiedPathSQL(), to, to).Scan(&occupied); err != nil {
 		return p, err
 	}
 	if occupied {
@@ -256,6 +256,21 @@ func (s *Store) RenameBatch(ctx context.Context, selected []RenamePlan) (err err
 		if p.companion != nil {
 			if err = moved.move(ctx, tagFrom, tagTo, p.companion); err != nil {
 				return err
+			}
+			// A rename can change the sidecar's Windows change time even
+			// when the bytes and last-write time are preserved.
+			info, e := os.Lstat(tagTo)
+			if e != nil {
+				return e
+			}
+			identity, e := media.MoveIdentity(tagTo, info)
+			if e != nil {
+				return e
+			}
+			if identity != "" {
+				if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO track_companions(track_id,identity) VALUES(?,?)", p.ID, identity); err != nil {
+					return err
+				}
 			}
 		}
 		if p.backup != nil {

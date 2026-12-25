@@ -30,7 +30,17 @@ func (a *App) missingTracksMenu(p *reviewPlan) {
 	action("list-checks", "缺曲清单", ghost, nil).Style(smallStyle).Tooltip("按当前配对列出曲目表剩余项。选区不完整时，请核对实际文件。").Menu(func(m *ui.Menu) {
 		items := p.unmatchedTracks()
 		if len(items) == 0 {
-			m.Item("曲目表已全部配对").Disabled(true)
+			pending := 0
+			for _, l := range p.links {
+				if !l.Trusted || l.Index < 0 {
+					pending++
+				}
+			}
+			if pending > 0 {
+				m.Item(fmt.Sprintf("返回曲目已分配，仍有 %d 份文件待核对", pending)).Disabled(true)
+			} else {
+				m.Item("来源返回的曲目已全部配对").Disabled(true)
+			}
 			return
 		}
 		m.Item(fmt.Sprintf("复制 %d 首未配对曲目", len(items))).OnClick(func() { a.c.Clipboard().SetText(strings.Join(items, "\r\n")); a.c.Toast("已复制缺曲清单") })

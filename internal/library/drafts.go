@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS drafts(
  fields BLOB NOT NULL,has_art INTEGER NOT NULL, art BLOB);
 CREATE TABLE IF NOT EXISTS draft_galleries(
  track_id INTEGER PRIMARY KEY REFERENCES drafts(track_id) ON DELETE CASCADE, pictures BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS draft_picture_bases(
+ track_id INTEGER PRIMARY KEY REFERENCES draft_galleries(track_id) ON DELETE CASCADE,base TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS draft_profiles(
  track_id INTEGER PRIMARY KEY REFERENCES drafts(track_id) ON DELETE CASCADE,profile TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lyric_recovery(
@@ -48,6 +50,8 @@ func (s *Store) DraftIDs() ([]int64, error) {
 func (s *Store) ReadDraft(ctx context.Context, id int64) (TableChange, error) {
 	return s.readDraft(ctx, id, true)
 }
+
+// Table exports need all text (including lyrics), but no image payloads.
 func (s *Store) readDraft(ctx context.Context, id int64, art bool) (TableChange, error) {
 	d := TableChange{ID: id}
 	columns := "has_art,art,g.pictures"
@@ -55,13 +59,24 @@ func (s *Store) readDraft(ctx context.Context, id int64, art bool) (TableChange,
 		columns = "0,NULL,NULL"
 	}
 	var raw, gallery []byte
-	e := s.db.QueryRowContext(ctx, "SELECT size,modified,revision,fields,"+columns+",coalesce(p.profile,'') FROM drafts d LEFT JOIN draft_galleries g USING(track_id) LEFT JOIN draft_profiles p USING(track_id) WHERE d.track_id=?", id).Scan(&d.Stamp.Size, &d.Stamp.Modified, &d.Revision, &raw, &d.Patch.ChangeCover, &d.Patch.Cover, &gallery, &d.Profile)
+	var version int64
+	var base string
+	e := s.db.QueryRowContext(ctx, "SELECT size,modified,revision,fields,"+columns+",coalesce(p.profile,''),coalesce(v.version,1),coalesce(b.base,'') FROM drafts d LEFT JOIN draft_picture_bases b USING(track_id) LEFT JOIN edit_versions v ON d.track_id=v.id LEFT JOIN draft_galleries g USING(track_id) LEFT JOIN draft_profiles p USING(track_id) WHERE d.track_id=?", id).Scan(&d.Stamp.Size, &d.Stamp.Modified, &d.Revision, &raw, &d.Patch.ChangeCover, &d.Patch.Cover, &gallery, &d.Profile, &version, &base)
+	if e == nil {
+		s.write.Lock()
+		stale := s.edits != nil && s.edits[id] != version
+		s.write.Unlock()
+		if stale {
+			return d, ErrEditChanged
+		}
+	}
 	if e == nil && gallery != nil {
 		if e = json.Unmarshal(gallery, &d.Patch.Pictures); e == nil {
 			if d.Patch.Pictures == nil {
 				return d, errors.New("草稿图片列表无效")
 			}
 			d.Patch = d.Patch.Pictures.Patch()
+			d.Patch.PictureBase = base
 			e = d.Patch.Validate()
 		}
 	}
@@ -85,7 +100,16 @@ func (s *Store) RecoveryHint() (sheet bool, remaining int, err error) {
 
 func (s *Store) Recovery(ctx context.Context) (Recovery, error) {
 	var r Recovery
-	err := s.db.QueryRowContext(ctx, "SELECT track_id,path,revision,data FROM lyric_recovery WHERE single=1").Scan(&r.TrackID, &r.Path, &r.Revision, &r.Data)
+	var version int64
+	err := s.db.QueryRowContext(ctx, "SELECT track_id,path,revision,data,coalesce((SELECT version FROM edit_versions WHERE id=0),1) FROM lyric_recovery WHERE single=1").Scan(&r.TrackID, &r.Path, &r.Revision, &r.Data, &version)
+	if err == nil {
+		s.write.Lock()
+		stale := s.edits != nil && s.edits[0] != version
+		s.write.Unlock()
+		if stale {
+			return Recovery{}, ErrEditChanged
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, errors.New("没有需要恢复的歌词工作台")
 	}
@@ -105,9 +129,19 @@ func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error
 		return e
 	}
 	defer tx.Rollback()
+	ids := make([]int64, 0, len(changes)+1)
+	for id := range changes {
+		ids = append(ids, id)
+	}
+	if sheet != nil {
+		ids = append(ids, 0)
+	}
+	if e = s.checkEdits(tx, ids); e != nil {
+		return e
+	}
 	if len(changes) > 0 {
 		put, e := tx.Prepare(`INSERT OR REPLACE INTO drafts(track_id,size,modified,revision,fields,has_art,art)
-   SELECT id,?,?,?,?,?,? FROM tracks WHERE id=?`)
+   SELECT id,?,?,?,?,?,? FROM tracks WHERE id=? AND (?='' OR path=?) AND (? IS NULL OR file_key IS NULL OR file_key=?)`)
 		if e != nil {
 			return e
 		}
@@ -127,8 +161,13 @@ func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error
 			if d.Patch.Pictures != nil {
 				cover = nil
 			}
-			if _, e = put.Exec(d.Stamp.Size, d.Stamp.Modified, d.Revision, raw, d.Patch.ChangeCover, cover, id); e != nil {
+			key := fileKeyArg(d.FileKey)
+			result, e := put.Exec(d.Stamp.Size, d.Stamp.Modified, d.Revision, raw, d.Patch.ChangeCover, cover, id, d.Path, d.Path, key, key)
+			if e != nil {
 				return e
+			}
+			if n, err := result.RowsAffected(); err != nil || n != 1 {
+				return ErrEditChanged
 			}
 			if d.Patch.Pictures != nil {
 				// A non-nil empty list means remove all pictures, not just the front cover.
@@ -138,6 +177,11 @@ func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error
 				}
 				if _, err = tx.Exec("INSERT INTO draft_galleries(track_id,pictures) VALUES(?,?)", id, data); err != nil {
 					return err
+				}
+				if d.Patch.PictureBase != "" {
+					if _, err = tx.Exec("INSERT INTO draft_picture_bases VALUES(?,?)", id, d.Patch.PictureBase); err != nil {
+						return err
+					}
 				}
 			}
 			if d.Profile != "" {
@@ -157,18 +201,5 @@ func (s *Store) StoreEdits(changes map[int64]TableChange, sheet *Recovery) error
 			return e
 		}
 	}
-	return tx.Commit()
-}
-func (s *Store) DiscardEdits() error {
-	s.write.Lock()
-	defer s.write.Unlock()
-	tx, e := s.db.Begin()
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if _, e = tx.Exec("DELETE FROM drafts; DELETE FROM lyric_recovery"); e != nil {
-		return e
-	}
-	return tx.Commit()
+	return s.commitEdits(tx, ids)
 }

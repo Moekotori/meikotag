@@ -57,7 +57,11 @@ func (j *draftJournal) queue(changes changeset) {
 		j.pending = make(map[int64]library.TableChange, len(changes))
 	}
 	for id, d := range changes {
-		j.pending[id] = library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Profile: d.filled, Patch: d.patch}
+		change := library.TableChange{ID: id, Stamp: d.stamp, Revision: d.revision, Profile: d.filled, Patch: d.patch}
+		if d.view != nil {
+			change.Path, change.FileKey = d.view.Track.Path, d.view.Track.FileKey
+		}
+		j.pending[id] = change
 	}
 	delay := 250 * time.Millisecond
 	if len(j.pending) >= 128 {

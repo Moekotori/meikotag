@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"weak"
@@ -79,9 +80,52 @@ func (a *App) pageFor(id int64, index int) *page {
 	return result
 }
 
+// Only two title groups can change on a single save. Snapshot just their
+// currently cached IDs on the window thread, then use the normal indexed
+// cross-page lookup on the save worker.
+func (a *App) affectedTitles(r media.Record, p media.Patch) []int64 {
+	if _, changed := p.Tags["TITLE"]; !changed {
+		return nil
+	}
+	old, next := first(r.Title, r.LibraryTitle), first(p.Tags.First("TITLE"), r.LibraryTitle)
+	if old == next {
+		return nil
+	}
+	ids := []int64{r.ID}
+	for _, page := range a.pages {
+		for id, row := range page.data.Peek() {
+			if id == r.ID {
+				continue
+			}
+			title := first(row.Title, row.LibraryTitle)
+			if title != "" && (strings.EqualFold(title, old) || strings.EqualFold(title, next)) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+func (a *App) refreshPeerPaths(ctx context.Context, ids []int64) (map[int64]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	result := make(map[int64]string, len(ids))
+	for chunk := range slices.Chunk(ids, 512) {
+		_, peers, err := a.db.DisplayPage(ctx, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range chunk {
+			result[id] = peers[id]
+		}
+	}
+	return result, nil
+}
+
 // A single save in an unfiltered list usually changes neither membership
 // nor ordering. Only reuse the page when both can be established locally.
-func (a *App) updateSavedRow(next media.Summary, counts library.Counts, snapshots bool) bool {
+func (a *App) updateSavedRow(next media.Summary, counts library.Counts, snapshots bool, peers map[int64]string) bool {
 	if a.querying.Peek() || a.filter.Peek() != "all" || a.search.Peek() != "" || counts.All != a.ids.Peek().Len() {
 		return false
 	}
@@ -94,7 +138,32 @@ func (a *App) updateSavedRow(next media.Summary, counts library.Counts, snapshot
 		if old.Path != next.Path || !sameSortValue(a.sort.Peek(), old, next) {
 			return false
 		}
+		if old.Title != next.Title && peers == nil {
+			return false
+		}
 		rows[next.ID] = next
+		if len(peers) > 0 {
+			for _, page := range a.pages {
+				data := page.data.Peek()
+				touched := false
+				for id := range data {
+					if peer, ok := peers[id]; ok && page.peers[id] != peer {
+						if peer == "" {
+							delete(page.peers, id)
+						} else {
+							if page.peers == nil {
+								page.peers = make(map[int64]string)
+							}
+							page.peers[id] = peer
+						}
+						touched = true
+					}
+				}
+				if touched && page != pg {
+					page.data.Set(data)
+				}
+			}
+		}
 		pg.data.Set(rows)
 		a.setCounts(counts)
 		a.snapshots.Set(snapshots)
@@ -123,8 +192,13 @@ func sameSortValue(key string, old, next media.Summary) bool {
 
 // A removed row's SQLite id can be reused by a different file.
 type artKey struct {
-	path  string
-	stamp media.Stamp
+	path      string
+	stamp     media.Stamp
+	companion string
+}
+
+func artworkKey(t media.Summary) artKey {
+	return artKey{path: t.Path, stamp: t.Stamp, companion: t.CompanionKey}
 }
 
 // Keep enough resolution for the 79 DIP inspector at 200% scaling.
@@ -206,7 +280,7 @@ func (c *artCache) cancelActive() {
 // the active track so list prefetch cannot queue in front of a selection.
 func (c *artCache) showActive(e *editor) {
 	c.cancelActive()
-	key := artKey{e.record.Path, e.record.Stamp}
+	key := artworkKey(e.record.Summary)
 	original := !e.patch.ChangeCover
 	data := e.art()
 	if e.externalArt() {
@@ -267,7 +341,7 @@ func (c *artCache) lookup(k artKey) (*ui.Bitmap, bool) {
 }
 
 func (c *artCache) thumbnail(t media.Summary, size float32) {
-	k := artKey{t.Path, t.Stamp}
+	k := artworkKey(t)
 	ui.DynamicOn(func() bool { return c.a.active.Get() == t.ID }, func(selected bool) {
 		if !selected {
 			c.inactiveThumbnail(t, k, size)

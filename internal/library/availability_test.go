@@ -7,11 +7,16 @@ import (
 	"testing"
 )
 
+func aliasWaveFixture() []byte {
+	audio := append([]byte("RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x80\x3e\x00\x00"), make([]byte, 16000)...)
+	binary.LittleEndian.PutUint32(audio[4:], uint32(len(audio)-8))
+	return audio
+}
+
 func TestMovedMissingAndReturn(t *testing.T) {
 	dir := t.TempDir()
 	s := newStore(t)
-	audio := append([]byte("RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x80\x3e\x00\x00"), make([]byte, 16000)...)
-	binary.LittleEndian.PutUint32(audio[4:], uint32(len(audio)-8))
+	audio := aliasWaveFixture()
 	first, last := filepath.Join(dir, "old.wav"), filepath.Join(dir, "new.wav")
 	if err := os.WriteFile(first, audio, 0600); err != nil {
 		t.Fatal(err)

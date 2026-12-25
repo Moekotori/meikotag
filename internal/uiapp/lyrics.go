@@ -56,6 +56,7 @@ func (a *App) editSongLyrics(id int64) {
 		}
 	}
 	a.tab.Set("lyrics")
+	a.focusLyrics.Set(id)
 }
 
 // Defer directory I/O until a lyrics surface needs it. All three surfaces
@@ -80,9 +81,13 @@ func (a *App) findSidecars(e *editor) {
 
 func sidecarMenu(m *ui.Menu, files []string, load func([]string)) {
 	if len(files) > 1 {
-		m.Item("按原文、翻译与罗马音载入").OnClick(func() { load(files) })
+		m.Item("全部载入").OnClick(func() { load(files) })
 		m.Separator()
 	}
+	sidecarItems(m, files, load)
+}
+
+func sidecarItems(m *ui.Menu, files []string, load func([]string)) {
 	for _, path := range files {
 		m.Item(filepath.Base(path)).OnClick(func() { load([]string{path}) })
 	}
@@ -93,14 +98,26 @@ func sidecarMenu(m *ui.Menu, files []string, load func([]string)) {
 func sidecarNotice(e *editor, load func([]string)) {
 	ui.Dynamic(func() {
 		files := e.sidecars.Get()
-		if len(files) == 0 {
+		// Suggest only missing lanes. Both menus still allow reloading.
+		// Re-evaluate on import/remount, never on each typed character.
+		if !slices.ContainsFunc(files, func(path string) bool {
+			return len(e.values(lyrics.CompanionIn(path, files))) == 0
+		}) {
 			return
 		}
 		ui.Row().Style(s.NoShrink(true), s.Padding(6, 9), s.Gap(8), s.Radius(8), s.Background(soft)).Children(func() {
 			icon("file-text", 15).Style(s.TextColor(blue))
+			if len(files) == 1 {
+				path := files[0]
+				ui.Text("同名歌词 · "+filepath.Base(path)).Style(label, grow, s.MaxLines(1)).Tooltip(path)
+				action("", "载入", ghost, func() { load(files) }).Style(smallStyle, s.TextColor(blue), s.Height(26)).
+					Tooltip("载入" + lyricName(lyrics.Companion(path)))
+				return
+			}
 			ui.Text(fmt.Sprintf("发现 %d 份同名歌词", len(files))).Style(label, grow)
-			action("", "载入", ghost, nil).Style(smallStyle, s.TextColor(blue), s.Height(26)).Menu(func(m *ui.Menu) {
-				sidecarMenu(m, files, load)
+			action("", "全部载入", ghost, func() { load(files) }).Style(smallStyle, s.TextColor(blue), s.Height(26))
+			action("chevron-down", "单独选择", ghost, nil).Style(smallStyle, s.Height(26)).Menu(func(m *ui.Menu) {
+				sidecarItems(m, files, load)
 			})
 		})
 	})
@@ -114,6 +131,10 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 	if key == "LYRICS" {
 		key = lyrics.Companion(path)
 	}
+	a.importLyricLane(e, path, charset, key)
+}
+
+func (a *App) importLyricLane(e *editor, path, charset, key string) {
 	go func() {
 		doc, err := lyrics.Open(path, charset)
 		a.c.Post(func() {
@@ -132,6 +153,11 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 				if a.current.Peek() != e || a.writing.Peek() {
 					return
 				}
+				if firstValue(e.values(key)) == doc.Text {
+					e.lyricKey.Set(key)
+					a.tab.Set("lyrics")
+					return
+				}
 				fill := func() {
 					if a.current.Peek() != e || a.writing.Peek() {
 						return
@@ -139,7 +165,6 @@ func (a *App) importLyrics(e *editor, path, charset string) {
 					a.apply(e, media.Patch{Tags: media.Tags{key: media.KeepOtherLyrics(e.values(key), doc.Text)}})
 					e.lyricKey.Set(key)
 					a.tab.Set("lyrics")
-					a.c.Toast(doc.Encoding + " 歌词已加入草稿")
 				}
 				if len(e.values(key)) > 0 {
 					a.ask("替换"+fieldName(key)+"？", filepath.Base(path)+" 将载入当前草稿。", "载入", fill)
@@ -197,11 +222,7 @@ func (a *App) writeTrack(e *editor, text, kind, key string, tags media.Tags) {
 		a.notice(err)
 		return
 	}
-	if err = lyrics.Export(path, out); err != nil {
-		a.notice(err)
-		return
-	}
-	a.c.Toast("已导出 " + filepath.Base(path))
+	a.exportLyricFile(path, out, nil)
 }
 func lyricName(k string) string {
 	switch k {
@@ -230,6 +251,13 @@ func lyricName(k string) string {
 }
 func (a *App) lyricEditor(e *editor) {
 	ui.Column().Style(grow, s.Padding(15, 20, 13, 20), s.Gap(12)).Children(func() {
+		load := func(files []string) {
+			if len(files) == 1 {
+				a.importLyricLane(e, files[0], "", lyrics.CompanionIn(files[0], e.sidecars.Peek()))
+			} else {
+				a.importCompanions(e, files)
+			}
+		}
 		keys := []string{"LYRICS", "LYRICS:TRANSLATION", "LYRICS:ROMANIZATION", "LYRICS:WORD", "LYRICS:KANA"}
 		if e.record.SupportsSYLT() {
 			keys = append(keys, "SYLT:und:")
@@ -252,14 +280,21 @@ func (a *App) lyricEditor(e *editor) {
 			action("upload", "导入", button, func() {
 				a.importLyrics(e, a.chooseFile("选择歌词文件", lyrics.Extensions), "")
 			}).Style(smallStyle, s.Height(33))
-			tool("download", "导出歌词", nil).Menu(func(m *ui.Menu) {
+			tool("download", "导出歌词", nil).Disabled(func() bool {
+				e.fields.Get()
+				return firstValue(e.values(e.lyricKey.Get())) == ""
+			}).Menu(func(m *ui.Menu) {
 				export := func(kind string) { a.exportLyrics(e, firstValue(e.values(e.lyricKey.Peek())), kind) }
 				m.Item("原文").OnClick(func() { export("原文") })
 				a.lyricFormatMenu(m, export)
 			})
 			tool("ellipsis", "歌词选项", nil).Menu(func(m *ui.Menu) {
-				current := firstValue(e.values(e.lyricKey.Peek()))
-				m.Item("精确偏移…").Subtitle("按毫秒调整当前轨道或全部轨道").OnClick(func() { a.timeEdit.Set(e) })
+				key := e.lyricKey.Peek()
+				current := firstValue(e.values(key))
+				_, changed := e.patch.Tags[key]
+				if files := e.sidecars.Peek(); len(files) > 0 {
+					m.Submenu("同名歌词", func(sub *ui.Menu) { sidecarMenu(sub, files, load) })
+				}
 				if !a.hideEcho.Peek() {
 					m.Item("合并为 ECHO 歌词…").Subtitle("原文、翻译、罗马音、假名与逐字信息").OnClick(func() {
 						document, err := lyrics.ExportEcho(e.allTags(), e.record.Millis)
@@ -299,8 +334,7 @@ func (a *App) lyricEditor(e *editor) {
 				m.Submenu("按编码导入", func(sub *ui.Menu) {
 					encodingMenu(sub, func(enc string) { a.importLyrics(e, a.chooseFile("导入 "+enc+" 歌词", lyrics.Extensions), enc) })
 				})
-				m.Item("清空此轨").OnClick(func() {
-					key := e.lyricKey.Peek()
+				m.Item("清空此轨").Disabled(len(e.values(key)) == 0).OnClick(func() {
 					clearTrack := func() { a.apply(e, media.Patch{Tags: media.Tags{key: nil}}) }
 					if n := len(e.values(key)); n > 1 {
 						a.ask(fmt.Sprintf("清空此轨的 %d 份歌词？", n), "其他轨道将保留。只想修改第一份时，请直接编辑文本。", "全部清空", clearTrack)
@@ -308,16 +342,10 @@ func (a *App) lyricEditor(e *editor) {
 						clearTrack()
 					}
 				})
-				m.Item("还原此轨").OnClick(func() { k := e.lyricKey.Peek(); a.apply(e, media.Patch{Tags: media.Tags{k: e.record.Tags[k]}}) })
+				m.Item("还原此轨").Disabled(!changed).OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{key: e.record.Tags[key]}}) })
 			})
 		})
-		sidecarNotice(e, func(files []string) {
-			if len(files) == 1 {
-				a.importLyrics(e, files[0], "")
-			} else {
-				a.importCompanions(e, files)
-			}
-		})
+		sidecarNotice(e, load)
 		ui.DynamicOn(e.lyricKey.Get, func(key string) {
 			// Keep the original tail across a clear followed by more typing.
 			initial := e.values(key)
@@ -366,8 +394,13 @@ func (a *App) lyricEditor(e *editor) {
 				area.SetTextSelection(to, to)
 				area.Focus()
 			}
+			format := ui.NewMemo(func() string { return lyrics.Detect(value.Get()) }).Get
+			noTiming := func() bool { return format() == "空白" || format() == "纯文本" }
+			otherLane := len(initial) > 1 || slices.ContainsFunc(keys, func(k string) bool {
+				return k != key && len(e.values(k)) > 0
+			})
 			canStamp := func() bool {
-				switch lyrics.Detect(value.Get()) {
+				switch format() {
 				case "纯文本", "空白", "LRC", "增强 LRC":
 					return true
 				}
@@ -379,23 +412,35 @@ func (a *App) lyricEditor(e *editor) {
 				}
 			})
 			ui.Row().Style(s.Gap(4), s.NoShrink(true)).Children(func() {
-				action("clock-3", "打轴", gentle, setTime).Style(smallStyle).Tooltip("纯文本和 LRC 可标记当前试听时间 · Ctrl+T").Disabled(func() bool { return !canStamp() })
-				action("", "−100 ms", ghost, func() { shift(-100) }).Style(smallStyle)
-				action("", "+100 ms", ghost, func() { shift(100) }).Style(smallStyle)
-				action("", "偏移…", ghost, func() { a.timeEdit.Set(e) }).Style(smallStyle).Tooltip("设置毫秒数或同时调整多轨")
+				action("clock-3", "打轴", gentle, setTime).Style(smallStyle).Tooltip(keyText("纯文本和 LRC 可标记当前试听时间 · Ctrl+T")).Disabled(func() bool { return !canStamp() })
+				action("", "−100 ms", ghost, func() { shift(-100) }).Style(smallStyle).Disabled(noTiming)
+				action("", "+100 ms", ghost, func() { shift(100) }).Style(smallStyle).Disabled(noTiming)
+				action("", "偏移…", ghost, func() { a.timeEdit.Set(e) }).Style(smallStyle).Tooltip("设置毫秒数或同时调整多轨").
+					Disabled(func() bool { return !otherLane && noTiming() })
 				ui.Spacer()
 				action("", "同步预览", ghost, func() { a.tab.Set("preview") }).Style(smallStyle, s.TextColor(blue))
 			})
 			area = ui.TextArea(value).OnChange(func() { update(value.Peek()) }).
 				Placeholder("在这里输入、粘贴或拖入歌词文件…")
 			area.Label("歌词文本").Style(grow, s.Background(mist), s.BorderWidth(1), s.BorderColor(line), s.Padding(14), s.FontSize(14), s.LineHeight(1.75), s.Radius(10), s.Focused(s.BorderColor(blue)))
+			// Only explicit Add/Edit actions request the caret. A regular
+			// track change must leave keyboard navigation in the list.
+			ui.Watch(a.focusLyrics.Get, func(id, _ int64) {
+				if id != 0 && id == e.record.ID && a.current.Peek() == e && a.tab.Peek() == "lyrics" && e.lyricKey.Peek() == key {
+					a.focusLyrics.Set(0)
+					area.AutoFocus()
+				}
+			})
 			ui.Row().Style(s.NoShrink(true), s.Gap(7)).Children(func() {
 				ui.Text(func() string {
-					return a.formatName(lyrics.Detect(value.Get())) + "  ·  " + strconv.Itoa(strings.Count(value.Get(), "\n")+1) + " 行"
+					if format() == "空白" {
+						return ""
+					}
+					return a.formatName(format()) + "  ·  " + strconv.Itoa(strings.Count(value.Get(), "\n")+1) + " 行"
 				}).Style(caption)
 				ui.Spacer()
-				action("captions", "详细编辑", gentle, func() { a.openDesk(e) }).Style(smallStyle).Tooltip("逐行与逐字打轴  ·  Ctrl+L")
-				tool("replace", "转换当前歌词", nil).Menu(func(m *ui.Menu) {
+				action("captions", "详细编辑", gentle, func() { a.openDesk(e) }).Style(smallStyle).Tooltip(keyText("逐行与逐字打轴  ·  Ctrl+L"))
+				tool("replace", "转换当前歌词", nil).Disabled(func() bool { return format() == "空白" }).Menu(func(m *ui.Menu) {
 					convert := func(format string) {
 						out, err := lyrics.Convert(value.Peek(), format)
 						if err != nil {

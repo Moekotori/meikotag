@@ -40,8 +40,10 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 						action("trash-2", "仅移除此条索引", ghost, func() { a.remove([]int64{a.active.Peek()}) })
 					}, func() {
 						ui.Show(func() bool { return a.active.Get() != 0 }, func() { ui.Spinner() }, func() {
-							icon("tags", 34).Style(s.TextColor(muted))
-							ui.Text("选择歌曲来编辑标签").Style(label)
+							ui.Show(func() bool { return a.ids.Get().Len() != 0 }, func() {
+								icon("tags", 34).Style(s.TextColor(muted))
+								ui.Text("选择歌曲来编辑标签").Style(label)
+							})
 						})
 					})
 				})
@@ -52,7 +54,7 @@ func (a *App) inspector(shown *ui.Signal[*editor]) {
 				a.trackHero(e)
 				ui.DynamicOn(func() bool { e.version.Get(); return len(e.echo) > 0 }, func(bool) { a.tabs(e) })
 				review := ui.NewSignal(false)
-				a.firstEditHint(e, review)
+				a.firstEditHint(e)
 				previous := tabIndex(a.tab.Peek())
 				ui.DynamicOn(func() string { return a.tab.Get() + "#" + strconv.Itoa(e.version.Get()) }, func(_ string) {
 					next := tabIndex(a.tab.Peek())
@@ -127,7 +129,7 @@ func (a *App) trackHero(e *editor) {
 			ui.Row().Style(s.Gap(3), s.Margin(3, 0, 0, 0), s.When(small, s.Margin(1, 0, 0, 0))).Children(func() {
 				ui.Row().Style(s.Radius(5), border, s.NoShrink(true),
 					s.When(func() bool { return !a.advanced() }, s.Background(tint), s.BorderColor(tint))).Children(func() {
-					ui.Button("").Label("联网补全").Tooltip("联网补全  ·  Ctrl+M").OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.Height(29)).Children(func() {
+					ui.Button("").Label("联网补全").Tooltip(keyText("联网补全  ·  Ctrl+M")).OnClick(a.matchCurrentTab).Style(ghost, s.Padding(0, 9), s.Gap(6), s.Height(29)).Children(func() {
 						icon("cloud-download", 16)
 						ui.Text(func() string {
 							if e.lyricsOnly {
@@ -298,32 +300,37 @@ func (a *App) editorActions(e *editor, review *ui.Signal[bool]) {
 	})
 	// Typing and erasing the first edit toggles this bar often. Keep
 	// its small controls mounted, out of layout and focus when hidden.
-	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel, soft), a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8)).Children(func() {
+	narrow := func() bool { return a.c.Size().Get().Width < 1260 }
+	ui.Row().Style(before, s.Height(69), a.wallFill(wallPanel, soft), a.wallBorder(), s.Padding(0, 18), s.NoShrink(true), s.Gap(8),
+		s.When(narrow, s.Padding(0, 12), s.Gap(4))).Children(func() {
 		ui.Button("").Label("打开所在位置").Tooltip(e.record.Path+"\n在文件夹中显示").OnClick(a.reveal).
 			Style(ghost, s.MinWidth(28), s.Height(34), s.Padding(0, 5), s.Gap(7), s.Justify(s.Start), s.TextColor(muted), s.When(clean, s.Grow(1))).Children(func() {
 			icon("folder-open", 16)
 			ui.Text(filepath.Base(e.record.Path)).Hidden(dirty).Style(grow, s.SingleLine(true), s.FontSize(12.5))
 		})
 		ui.Column().Hidden(clean).Style(s.Gap(1)).Children(func() {
-			ui.Button("").Label("查看修改").Tooltip("对比文件和草稿，按字段还原  ·  Ctrl+D").Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(showReview).Children(func() {
-				dot(amber, 6)
-				ui.Text(func() string { return fmt.Sprintf("已修改 %d 项", changes.Get()) }).Style(figures)
+			ui.Button("").Label("查看更改").Tooltip(keyText("查看更改  ·  Ctrl+D")).Style(ghost, s.TextColor(blue), s.Height(31), s.Padding(0, 6), s.Gap(5), feedback).OnClick(showReview).Children(func() {
+				ui.Text(func() string { return fmt.Sprintf("%d 项未保存", changes.Get()) }).Style(figures)
 				icon("chevron-right", 15)
 			})
-			ui.Text("尚未写入文件").Hidden(func() bool { return !a.backup.Get() || a.advanced() }).Style(caption, s.Padding(0, 6))
 			ui.Text("备份已关闭").Hidden(a.backup).Style(caption, s.TextColor(amber), s.Padding(0, 6))
 		})
 		ui.Spacer().Hidden(clean)
 		action("rotate-ccw", "放弃修改", ghost, a.reload).Hidden(clean).Style(smallStyle, s.Height(34)).Tooltip("放弃当前歌曲的草稿并重新读取")
 		ui.Text("备份已关闭").Hidden(func() bool { return a.backup.Get() || dirty() }).Style(caption, s.TextColor(amber), s.NoShrink(true))
-		action("save", "保存标签", primary, a.save).Style(s.Height(37), s.Padding(0, 15)).Disabled(func() bool { return !dirty() || e.stale || a.scanning.Get() || a.writing.Get() }).Tooltip(func() string {
+		ui.Button("").Label("保存当前歌曲").OnClick(a.save).Style(primary, s.Height(37), s.Padding(0, 14), s.NoShrink(true),
+			s.When(narrow, s.Padding(0, 10))).Disabled(func() bool { return !dirty() || e.stale || a.scanning.Get() || a.writing.Get() }).Tooltip(func() string {
 			if e.stale {
 				return "文件已更改，请先重新读取"
 			}
 			if !a.backup.Get() {
-				return "直接写入文件，不保留备份  ·  Ctrl+S"
+				return keyText("直接写入文件，不保留备份  ·  Ctrl+S")
 			}
-			return "写入文件并保留上一版备份  ·  Ctrl+S"
+			return keyText("写入文件并保留上一版备份  ·  Ctrl+S")
+		}).Children(func() {
+			icon("save", 16)
+			ui.Text("保存当前歌曲").Style(s.NoWrap(true))
+			ui.Text(keyText("Ctrl+S")).Hidden(narrow).Style(s.FontSize(11), s.Opacity(.8))
 		})
 	})
 	ui.Dialog(review, func(panel ui.Element) { a.reviewDraft(e, panel, func() { review.Set(false) }) })
@@ -424,12 +431,17 @@ func (a *App) fieldRow(e *editor, keys ...string) {
 	})
 }
 func (a *App) basic(e *editor) {
-	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(13, 22, 18, 22), s.When(func() bool { return a.c.Size().Get().Width < 1280 }, s.Padding(8, 16, 18, 16))).Children(func() {
+	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(13, 22, 18, 22),
+		s.When(func() bool { return a.c.Size().Get().Width < 1280 }, s.Padding(8, 16, 18, 16)),
+		s.When(a.shortEditor, s.Padding(4, 16, 5, 16))).Children(func() {
 		a.fieldRow(e, "TITLE")
 		a.fieldRow(e, "ARTIST")
 		a.fieldRow(e, "ALBUM")
 		ui.Show(a.advanced, func() {
 			a.fieldRow(e, "ALBUMARTIST")
+			ui.Show(func() bool { e.version.Get(); return e.record.Tags.CreditChange(e.patch.Tags) != "" }, func() {
+				ui.Text(func() string { e.version.Get(); return e.record.Tags.CreditChange(e.patch.Tags) }).Style(caption, s.TextColor(amber), s.MaxLines(2))
+			})
 			ui.Box().Style(s.Height(12), s.NoShrink(true))
 			a.fieldRow(e, "TRACKNUMBER", "DISCNUMBER")
 			a.fieldRow(e, "DATE", "GENRE")
@@ -444,10 +456,11 @@ func (a *App) moreFields(e *editor) {
 	query := ui.NewSignal("")
 	ui.Row().Style(s.Gap(10), s.NoShrink(true), s.Padding(16, 20, 0, 20)).Children(func() {
 		ui.TextInput(query).Label("查找标签字段").Placeholder("查找字段或标签名").Style(grow, fieldStyle, s.Height(32), s.FontSize(13))
+		tool("tags", keyText("物理标签 · Ctrl+Alt+I"), a.currentPhysical)
 		action("plus", "自定义标签", ghost, func() { add.Set(true) }).Style(smallStyle, s.TextColor(blue))
 	})
 	ui.ScrollView().Style(grow, s.Gap(0), s.Padding(6, 21, 22, 21)).Children(func() {
-		for _, key := range []string{"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "COMPILATION", "RELEASECOUNTRY", "DISCOGS_RELEASE_ID", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT"} {
+		for _, key := range []string{"MUSICBRAINZ_TRACKID", "MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_RELEASEGROUPID", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "ORIGINALDATE", "RELEASESTATUS", "COMPILATION", "RELEASECOUNTRY", "DISCOGS_RELEASE_ID", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT"} {
 			if !e.record.Tags.ConflictingValue(key) {
 				continue
 			}
@@ -462,6 +475,7 @@ func (a *App) moreFields(e *editor) {
 		ui.DynamicOn(query.Get, func(q string) {
 			q = strings.ToLower(strings.TrimSpace(q))
 			fields := slices.Clone(extraFields)
+			credits := []string{"ARTIST", "ARTISTS", "MUSICBRAINZ_ARTISTID", "ALBUMARTIST", "ALBUMARTISTS", "MUSICBRAINZ_ALBUMARTISTID"}
 			if q != "" {
 				fields = append(slices.Clone(mainFields), fields...)
 				for _, k := range classicalFields {
@@ -477,10 +491,12 @@ func (a *App) moreFields(e *editor) {
 				}
 			}
 			for _, k := range slices.Sorted(maps.Keys(custom)) {
-				if !slices.Contains(mainFields, k) && !slices.Contains(extraFields, k) && !(q != "" && slices.Contains(classicalFields, k)) && !media.IsLyrics(k) {
+				if !slices.Contains(mainFields, k) && !slices.Contains(credits, k) && !slices.Contains(extraFields, k) && !(q != "" && slices.Contains(classicalFields, k)) && !media.IsLyrics(k) {
 					fields = append([]string{k}, fields...)
 				}
 			}
+			fields = slices.DeleteFunc(fields, func(k string) bool { return slices.Contains(credits, k) })
+			fields = append(credits, fields...)
 			fields = slices.DeleteFunc(fields, func(k string) bool { return !strings.Contains(strings.ToLower(k+" "+fieldName(k)), q) })
 			if len(fields) == 0 {
 				ui.Text("未找到相关字段").Style(caption)
@@ -529,11 +545,18 @@ func (a *App) embedFolderCover(e *editor) {
 }
 
 func (a *App) artEditor(e *editor) {
-	ui.ScrollView().Style(grow, s.Padding(22), s.Gap(18), s.Align(s.Center)).Children(func() {
+	short := func() bool { return a.c.Size().Get().Height < 840 }
+	// Scale the existing bitmap, not the source artwork. Keep both action
+	// rows within reach without restarting the decode on each resize.
+	side := func() float32 { return min(285, max(124, a.c.Size().Get().Height-450)) }
+	ui.ScrollView().Style(grow, s.Padding(22), s.Gap(18), s.Align(s.Center),
+		s.When(short, s.Padding(10), s.Gap(8))).Children(func() {
 		ui.DynamicOn(e.cover.Get, func(b *ui.Bitmap) {
 			full := ui.NewSignal(b)
 			ui.DynamicOn(full.Get, func(preview *ui.Bitmap) {
-				albumImage(preview, 285, 5).Style(appear, s.Hover(s.Scale(1.015)), move).OnClick(func() { a.pickCover(e) }).Style(s.Cursor(s.CursorPointer)).Tooltip("选择本地封面")
+				ui.DynamicOn(side, func(size float32) {
+					albumImage(preview, size, 5).Style(s.Hover(s.Scale(1.015)), move).OnClick(func() { a.pickCover(e) }).Style(s.Cursor(s.CursorPointer)).Tooltip("选择本地封面")
+				})
 			})
 			text := "拖入图片或选择本地封面"
 			if b != nil {

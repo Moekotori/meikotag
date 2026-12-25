@@ -1,9 +1,11 @@
 package organize
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
+	"meikotag/internal/match"
 	"meikotag/internal/media"
 )
 
@@ -17,13 +19,16 @@ func (o TransferOptions) accepts(k string) bool {
 		return o.Lyrics
 	}
 	// Measured and container-specific values must belong to the new audio.
-	if validField(k, false) != nil || strings.HasPrefix(k, "REPLAYGAIN") || strings.HasPrefix(k, "R128_") || strings.HasPrefix(k, "ACOUSTID") || strings.HasPrefix(k, "MUSICBRAINZ") || strings.HasPrefix(k, "BWF") || strings.HasPrefix(k, "DSD") || strings.HasPrefix(k, "ITUN") {
+	if validField(k, false) != nil || strings.HasPrefix(k, "REPLAYGAIN") || strings.HasPrefix(k, "R128_") || strings.HasPrefix(k, "ACOUSTID") || strings.HasPrefix(k, "DISCOGS_") || strings.HasPrefix(k, "MUSICBRAINZ") || strings.HasPrefix(k, "BWF") || strings.HasPrefix(k, "DSD") || strings.HasPrefix(k, "ITUN") {
 		return false
 	}
+	if strings.HasPrefix(k, "PERFORMER:") {
+		return o.Text
+	}
 	switch k {
-	case "ENCODER", "ENCODEDBY", "ENCODING", "ENCODERSETTINGS", "LENGTH", "DURATION", "BITRATE", "SAMPLERATE", "ISRC", "BPM", "CUESHEET", "CDTOC", "WAVEFORMATEX", "MD5", "MD5SUM", "SOUNDCHECK":
+	case "ENCODER", "ENCODEDBY", "ENCODING", "ENCODERSETTINGS", "LENGTH", "DURATION", "BITRATE", "SAMPLERATE", "ISRC", "BPM", "INITIALKEY", "CUESHEET", "CDTOC", "WAVEFORMATEX", "MD5", "MD5SUM", "SOUNDCHECK":
 		return false
-	case "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "DATE", "YEAR", "COMPOSER", "CONDUCTOR", "PERFORMER", "LYRICIST", "ARRANGER", "LABEL", "PUBLISHER", "CATALOGNUMBER", "BARCODE", "COPYRIGHT", "ORIGINALDATE", "COMPILATION":
+	case "ARTISTS", "ALBUMARTISTS", "RELEASECOUNTRY", "RELEASETYPE", "RELEASESTATUS", "MEDIA", "DISCSUBTITLE", "ORIGINALALBUM", "ORIGINALARTIST", "ORIGINALYEAR", "EDITION", "VERSION", "WORK", "MOVEMENT", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "SHOWMOVEMENT", "TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL", "DATE", "YEAR", "COMPOSER", "CONDUCTOR", "PERFORMER", "LYRICIST", "ARRANGER", "LABEL", "PUBLISHER", "CATALOGNUMBER", "BARCODE", "COPYRIGHT", "ORIGINALDATE", "COMPILATION":
 		return o.Text
 	}
 	return o.Personal
@@ -33,6 +38,9 @@ func (o TransferOptions) accepts(k string) bool {
 // Do not mix synchronized lyrics with an existing, unrelated lyric bundle.
 func (o TransferOptions) Propose(src, dst media.Record, pending media.Patch) (media.Patch, error) {
 	p := media.Patch{Tags: media.Tags{}}
+	if why := match.EditionOf(dst.Tags).Conflict(match.EditionOf(src.Tags), false); why != "" {
+		return p, errors.New(why + "，已停止迁移")
+	}
 	keepLyrics := !o.Overwrite && dst.Tags.HasOriginal()
 	for k := range pending.Tags {
 		if media.IsLyrics(k) {
@@ -42,6 +50,9 @@ func (o TransferOptions) Propose(src, dst media.Record, pending media.Patch) (me
 	}
 	for k, vs := range src.Tags {
 		if _, locked := pending.Tags[k]; locked || len(vs) == 0 || !o.accepts(k) || slices.Equal(vs, dst.Tags[k]) {
+			continue
+		}
+		if src.Tags.ConflictingValue(k) || dst.Tags.ConflictingValue(k) {
 			continue
 		}
 		if media.IsLyrics(k) && keepLyrics {

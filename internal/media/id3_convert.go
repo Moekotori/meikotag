@@ -78,13 +78,13 @@ func (f idFrame) convertCustom(enc byte, push func(string, []byte)) bool {
 		return false
 	}
 	switch f.key {
-	case "TRACKNUMBER", "DISCNUMBER", "TRACKTOTAL", "DISCTOTAL", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "MUSICBRAINZ_TRACKID":
+	case "TRACKNUMBER", "DISCNUMBER", "TRACKTOTAL", "DISCTOTAL", "MOVEMENTNUMBER", "MOVEMENTTOTAL", "MUSICBRAINZ_TRACKID", "ORIGINALDATE":
 		return false
 	}
 	from := frameOrder(f.raw[10], f.raw[11:])
 	desc, rest := splitText(from, f.raw[11:])
 	payload := append([]byte{enc}, encodeText(enc, desc, true)...)
-	payload = append(payload, encodeText(enc, decodeText(from, rest), false)...)
+	payload = append(payload, encodeText(enc, strings.Join(decodeValues(from, rest), "\x00"), false)...)
 	push("TXXX", payload)
 	return true
 }
@@ -121,7 +121,7 @@ func PrepareID3(ctx context.Context, r Record, target byte) (Patch, string, erro
 	p := Patch{Tags: src.Tags, id3Target: target}
 	var multi []string
 	for key, vs := range src.Tags {
-		if src.Tags.ConflictingValue(key) {
+		if src.Tags.ConflictingValue(key) && !(key == "RATING" && src.popmCount == len(vs)) {
 			return fail(fmt.Errorf("%s 存在冲突，请先选择保留值", key))
 		}
 		if len(vs) > 1 {

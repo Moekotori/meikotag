@@ -27,8 +27,7 @@ func TestDeskSidecarGroup(t *testing.T) {
 	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText("发现 2 份同名歌词") })
 	d := a.studio.Peek()
 	tt.Advance(time.Second)
-	clickControl(t, tt, "载入")
-	clickControl(t, tt, "按原文、翻译与罗马音载入")
+	clickControl(t, tt, "全部载入")
 	eventually(t, tt, func() bool { return d.importing.Peek() != nil })
 	if d.changed() || len(d.importing.Peek().lanes) != 2 {
 		t.Fatal("group should await confirmation")
@@ -40,6 +39,126 @@ func TestDeskSidecarGroup(t *testing.T) {
 	clickControl(t, tt, "撤销上一步  ·  Ctrl+Z")
 	if d.changed() || d.selected().Text != "" {
 		t.Fatal("group not undone")
+	}
+}
+
+func TestQuickSidecarUsesOriginal(t *testing.T) {
+	path := tempWave(t)
+	file := strings.TrimSuffix(path, filepath.Ext(path)) + ".lrc"
+	text := "[00:00.100]夏天"
+	if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, path)
+	defer a.shutdown()
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	e := a.current.Peek()
+	a.c.Post(func() {
+		a.apply(e, media.Patch{Tags: media.Tags{lyrics.Trans: {"Summer"}}})
+		e.lyricKey.Set(lyrics.Trans)
+		a.tab.Set("lyrics")
+	})
+	eventually(t, tt, func() bool { return tt.HasText(filepath.Base(file)) })
+	clickControl(t, tt, "载入")
+	eventually(t, tt, func() bool { return a.prompt.Peek() != nil || len(e.values(lyrics.Main)) > 0 })
+	if a.prompt.Peek() != nil || e.lyricKey.Peek() != lyrics.Main || firstValue(e.values(lyrics.Main)) != text ||
+		firstValue(e.values(lyrics.Trans)) != "Summer" || tt.HasText(filepath.Base(file)) {
+		t.Fatal("single import used the wrong lane or left its banner visible", e.patch.Tags)
+	}
+	clickControl(t, tt, "歌词选项")
+	if err := tt.Hover("同名歌词"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !tt.HasText(filepath.Base(file)) {
+		t.Fatal("reimport should remain available from the menu")
+	}
+}
+
+func TestDeskLoadUndoAndSave(t *testing.T) {
+	path := tempWave(t)
+	sidecar := strings.TrimSuffix(path, filepath.Ext(path)) + ".lrc"
+	if err := os.WriteFile(sidecar, []byte("[00:00.100]山风\n[00:00.500]月色"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a, tt := newTestView(t, path)
+	defer a.shutdown()
+	tt.Resize(940, 580)
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	tt.Key(ui.Cmd, ui.KeyL)
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText(filepath.Base(sidecar)) })
+	d := a.studio.Peek()
+	tt.Advance(time.Second)
+	tt.Key(ui.Cmd, ui.KeyS)
+	if a.studio.Peek() != d || a.writing.Peek() {
+		t.Fatal("saving an unchanged song closed the editor")
+	}
+	for _, name := range []string{"导入", "导出", "歌词保存格式", "应用到草稿", "保存当前歌曲"} {
+		if box, ok := tt.Find(name); !ok || box.W <= 0 || box.X < 0 || box.X+box.W > 940 {
+			t.Fatal(name, box)
+		}
+	}
+	load := func() {
+		t.Helper()
+		clickControl(t, tt, "载入")
+		eventually(t, tt, func() bool { return d.changed() || d.importing.Peek() != nil })
+		if d.importing.Peek() != nil || d.selected().Text != "山风" || a.dirty.PeekLen() != 0 {
+			t.Fatal("single original should load only into the empty editor")
+		}
+	}
+	load()
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if d.changed() || d.selected().Text != "" {
+		t.Fatal("single import could not be undone")
+	}
+	load()
+	if tt.HasText(filepath.Base(sidecar)) {
+		t.Fatal("the loaded sidecar is still advertised")
+	}
+	clickControl(t, tt, "导入")
+	if err := tt.Hover("同名歌词"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	clickControl(t, tt, filepath.Base(sidecar))
+	eventually(t, tt, func() bool { return d.importing.Peek() != nil })
+	clickControl(t, tt, "取消")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "保存当前歌曲")
+	eventually(t, tt, func() bool { return a.studio.Peek() == nil && !a.writing.Peek() && a.current.Peek() != nil })
+	r, err := media.Read(path)
+	_, backup := a.db.Receipt(path)
+	if err != nil || !strings.Contains(r.Tags.First(lyrics.Main), "山风") || !backup || a.dirty.PeekLen() != 0 {
+		t.Fatal(r.Tags, err, backup)
+	}
+}
+
+func TestDeskBackKeepsDraft(t *testing.T) {
+	path := tempWave(t)
+	a, tt := newTestView(t, path)
+	defer a.shutdown()
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	tt.Key(ui.Cmd, ui.KeyL)
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil })
+	tt.Key(ui.Cmd, ui.KeyE)
+	tt.Advance(time.Second)
+	if !tt.Focused("多行歌词源文") {
+		t.Fatal("source should accept typing immediately")
+	}
+	tt.Type("[00:00.100]夏日")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	clickControl(t, tt, "返回曲库")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "取消")
+	if a.studio.Peek() == nil || a.studio.Peek().selected().Text != "夏日" {
+		t.Fatal("cancel lost the edit")
+	}
+	clickControl(t, tt, "返回曲库")
+	tt.Advance(time.Second)
+	clickControl(t, tt, "应用到草稿")
+	r, err := media.Read(path)
+	if err != nil || a.studio.Peek() != nil || a.dirty.PeekLen() != 1 || !strings.Contains(a.current.Peek().track().Tags.First(lyrics.Main), "夏日") || r.Tags.First(lyrics.Main) != "" {
+		t.Fatal("back should stage the changes and leave the file untouched", err)
 	}
 }
 
@@ -243,7 +362,7 @@ func TestDetailedLyrics(t *testing.T) {
 	if src, _ := media.Read(file); src.Tags.First(lyrics.Trans) != "" {
 		t.Fatal("premature disk write")
 	}
-	click("保存标签")
+	click("保存当前歌曲")
 	eventually(t, tt, func() bool { return !a.writing.Peek() && a.current.Peek() != nil && a.dirty.PeekLen() == 0 })
 	got, e := media.Read(file)
 	if e != nil || !strings.Contains(got.Tags.First(lyrics.Trans), "light and wind") || !strings.Contains(got.Tags.First(lyrics.Word), "<00:00.135>光") {

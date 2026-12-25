@@ -13,13 +13,22 @@ type Loudness struct {
 }
 
 type meterLog struct {
-	data                                             Loudness
-	line                                             []byte
-	overflow, summary, integrated, peak, lra, blocks bool
+	lines                                  meterLines
+	data                                   Loudness
+	summary, integrated, peak, lra, blocks bool
+}
+
+type meterLines struct {
+	line     []byte
+	overflow bool
+}
+
+func (m *meterLog) Write(p []byte) (int, error) {
+	return m.lines.write(p, m.parse)
 }
 
 // Bound individual lines even when the input has very large metadata.
-func (m *meterLog) Write(p []byte) (int, error) {
+func (m *meterLines) write(p []byte, parse func(string)) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
 		part, rest, end := bytes.Cut(p, []byte{'\n'})
@@ -31,7 +40,7 @@ func (m *meterLog) Write(p []byte) (int, error) {
 		}
 		if end {
 			if !m.overflow {
-				m.parse(strings.TrimSpace(string(m.line)))
+				parse(strings.TrimSpace(string(m.line)))
 			}
 			m.line = m.line[:0]
 			m.overflow = false

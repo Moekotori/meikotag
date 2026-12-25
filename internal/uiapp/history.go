@@ -23,7 +23,7 @@ func sameDraft(x, y draft) bool {
 	if x.onDisk && y.onDisk {
 		return true
 	}
-	return x.filled == y.filled && x.revision == y.revision && x.onDisk == y.onDisk && x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && x.patch.Pictures.Equal(y.patch.Pictures) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
+	return x.filled == y.filled && x.revision == y.revision && x.onDisk == y.onDisk && x.stamp == y.stamp && x.patch.ChangeCover == y.patch.ChangeCover && bytes.Equal(x.patch.Cover, y.patch.Cover) && x.patch.PictureBase == y.patch.PictureBase && x.patch.Pictures.Equal(y.patch.Pictures) && maps.EqualFunc(x.patch.Tags, y.patch.Tags, slices.Equal[[]string])
 }
 func (a *App) setDrafts(next changeset) {
 	for id, d := range next {
@@ -204,6 +204,11 @@ func (e *editor) changeArtwork(add media.Patch) {
 	}
 	if len(add.Pictures) == 0 && !e.record.HasCover {
 		add.Pictures = nil
+	}
+	if add.Pictures == nil {
+		e.patch.PictureBase = ""
+	} else if e.patch.Pictures == nil || e.patch.PictureBase == "" {
+		e.patch.PictureBase = add.PictureBase
 	}
 	e.patch.Pictures = add.Pictures
 	e.patch.ChangeCover = add.Pictures != nil || !bytes.Equal(add.Cover, e.record.Cover) || len(add.Cover) == 0 && e.record.HasCover

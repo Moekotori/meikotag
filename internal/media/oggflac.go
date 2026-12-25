@@ -228,6 +228,11 @@ func writePacket(dst io.Writer, b []byte, seq *uint32, serial uint32, buf []byte
 	}
 }
 func writeOggFLAC(ctx context.Context, dst, src *os.File, old Record, p Patch) error {
+	changes, e := commentEdits(old.Tags, p.Tags, false, old.performers)
+	if e != nil {
+		return e
+	}
+	p.Tags = changes
 	h, e := readHeaders(src)
 	if e != nil {
 		return e

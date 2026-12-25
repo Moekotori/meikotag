@@ -75,7 +75,7 @@ func (a *App) setColumns(keys []string) {
 	} else {
 		a.work.columns.Set(&columnLayout{keys})
 	}
-	if strings.HasPrefix(a.sort.Peek(), "field/") && !slices.Contains(keys, strings.TrimPrefix(a.sort.Peek(), "field/")) {
+	if k, ok := strings.CutPrefix(a.sort.Peek(), "field/"); ok && k != "@FILE" && k != "TRACKNUMBER" && !slices.Contains(keys, k) {
 		a.sort.Set("")
 		a.desc.Set(false)
 	}

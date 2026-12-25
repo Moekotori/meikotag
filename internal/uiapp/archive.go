@@ -17,12 +17,14 @@ import (
 	"meikotag/internal/organize"
 )
 
-const archiveMode = "目录归档预览"
+const archiveMode = "目录归档"
 const archivePattern = "{专辑艺术家|艺术家}/[{年份} - ]{专辑}/[CD {碟号:02}]/[{音轨号:02} - ]{曲名|文件名}"
 
 type archiveDisplay struct {
 	root string
 	rows []library.ArchiveImpact
+	move bool
+	plan *library.ArchivePlan
 }
 
 func (a *App) archiveDialog(w *organizer, panel ui.Element) {
@@ -33,10 +35,11 @@ func (a *App) archiveDialog(w *organizer, panel ui.Element) {
 		a.archiveReport(w, panel)
 		return
 	}
-	panel.Style(s.Width(756))
+	panel.Style(s.Width(756), s.Gap(12))
 	root, extra := ui.NewSignal(w.archive.root), ui.NewSignal(w.playlistDir)
 	text := ui.NewSignal(first(w.text, archivePattern))
-	ui.Text("只读检查所选曲目的拟归档路径。会合并现有草稿，不创建目录，不移动歌曲、附件或备份。").Style(caption, s.SingleLine(false), s.NoShrink(true))
+	move := ui.NewSignal(w.archive.move)
+	ui.Text("先检查目录与附件，确认后执行。模板可使用草稿字段，音频只带磁盘上已保存的标签。").Style(caption, s.SingleLine(false), s.NoShrink(true))
 	ui.TextInput(text).Label("归档目录模板").Style(fieldStyle)
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
 		for _, preset := range []struct{ name, value string }{
@@ -72,7 +75,13 @@ func (a *App) archiveDialog(w *organizer, panel ui.Element) {
 			ui.Show(func() bool { return v.value.Get() != "" }, func() { tool("x", "清除"+v.name, func() { v.value.Set("") }) })
 		})
 	}
-	ui.Text("自动检查歌曲目录、上一级和常用歌单文件夹。会列出对歌词、图片、备份与 ECHO 路径的影响。").Style(caption, s.SingleLine(false), s.NoShrink(true))
+	ui.Checkbox(move, "移动并保留备份（默认只复制）").Label("移动并保留备份")
+	ui.Text(func() string {
+		if move.Get() {
+			return "源文件将移入原目录的备份文件夹，更新曲库和已发现的歌单。关联 ECHO 的文件只允许复制。"
+		}
+		return "原件和曲库路径保持不变。一起复制外置歌词、独立标签、共享封面与引用到所选歌曲的歌单和 CUE。"
+	}).Style(caption, s.SingleLine(false), s.MaxLines(3), s.NoShrink(true))
 	ui.Row().Style(s.Gap(9), s.NoShrink(true)).Children(func() {
 		ui.Spacer()
 		action("", "取消", button, func() { a.organizer.Set(nil) })
@@ -83,6 +92,7 @@ func (a *App) archiveDialog(w *organizer, panel ui.Element) {
 				return
 			}
 			w.text, w.playlistDir, w.archive.root = text.Peek(), extra.Peek(), root.Peek()
+			w.archive.move = move.Peek()
 			a.checkArchive(w, template)
 		}, func() bool { return root.Get() == "" })
 	})
@@ -123,9 +133,12 @@ func (a *App) checkArchive(w *organizer, tpl *organize.ArchiveTemplate) {
 				return nil
 			})
 		}
-		var rows []library.ArchiveImpact
+		var plan *library.ArchivePlan
+		if err == nil && len(targets) != len(w.ids) {
+			err = errors.New("选区在检查过程中发生变化")
+		}
 		if err == nil {
-			rows, err = a.db.InspectArchive(ctx, w.archive.root, w.playlistDir, targets)
+			plan, err = a.db.PlanArchive(ctx, w.archive.root, w.playlistDir, targets, w.archive.move)
 		}
 		a.c.Post(func() {
 			a.writing.Set(false)
@@ -135,7 +148,8 @@ func (a *App) checkArchive(w *organizer, tpl *organize.ArchiveTemplate) {
 				return
 			}
 			if err == nil {
-				w.archive.rows = rows
+				w.archive.plan = plan
+				w.archive.rows = plan.Rows
 			} else if !errors.Is(err, context.Canceled) {
 				a.notice(err)
 			}
@@ -169,9 +183,13 @@ func (a *App) archiveReport(w *organizer, panel ui.Element) {
 			withIssue++
 		}
 	}
+	mode := "复制"
+	if w.archive.move {
+		mode = "移动"
+	}
 	only := ui.NewSignal(false)
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
-		ui.Text(fmt.Sprintf("只读报告  ·  共 %d 首，%d 首需核对", len(rows), withIssue)).Style(subhead, grow)
+		ui.Text(fmt.Sprintf("%s预览  ·  %d 首，%d 项文件操作，%d 首需核对", mode, len(rows), w.archive.plan.Count(), withIssue)).Style(subhead, grow)
 		ui.Checkbox(only, "只看需核对").Disabled(func() bool { return withIssue == 0 })
 	})
 	ui.DynamicOn(only.Get, func(filter bool) {
@@ -221,7 +239,11 @@ func (a *App) archiveReport(w *organizer, panel ui.Element) {
 		})
 	})
 	ui.Row().Style(s.Gap(9), s.NoShrink(true)).Children(func() {
-		action("arrow-left", "调整模板", ghost, func() { next := *w; next.archive = &archiveDisplay{root: w.archive.root}; a.organizer.Set(&next) })
+		action("arrow-left", "调整模板", ghost, func() {
+			next := *w
+			next.archive = &archiveDisplay{root: w.archive.root, move: w.archive.move}
+			a.organizer.Set(&next)
+		})
 		ui.Spacer()
 		action("table-2", "复制全部报告", button, func() {
 			go func() {
@@ -239,6 +261,7 @@ func (a *App) archiveReport(w *organizer, panel ui.Element) {
 				})
 			}()
 		})
-		action("", "关闭", primary, func() { a.organizer.Set(nil) })
+		action("", "关闭", ghost, func() { a.organizer.Set(nil) })
+		action("folder-input", "执行"+mode+"…", primary, func() { a.confirmArchive(w) }).Disabled(func() bool { return !w.archive.plan.Ready() || a.writing.Get() })
 	})
 }

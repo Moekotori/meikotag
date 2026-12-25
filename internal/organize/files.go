@@ -17,47 +17,6 @@ type Artwork struct {
 	Data []byte
 }
 
-// FolderCover only checks conventional names. Going up one level is
-// appropriate for CD1/Disc 2, never for an arbitrary library folder.
-func FolderCover(ctx context.Context, path string) (Artwork, error) {
-	dirs := []string{filepath.Dir(path)}
-	if FolderDisc(path) != "" {
-		dirs = append(dirs, filepath.Dir(dirs[0]))
-	}
-	var bad error
-	for _, dir := range dirs {
-		for _, name := range []string{"cover", "folder", "front", "album"} {
-			for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
-				if err := ctx.Err(); err != nil {
-					return Artwork{}, err
-				}
-				f := filepath.Join(dir, name+ext)
-				fi, err := os.Lstat(f)
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				if err != nil {
-					bad = err
-					continue
-				}
-				if !fi.Mode().IsRegular() || fi.Size() > media.MaxCover {
-					bad = errors.New("目录封面不是普通文件或超过 20 MiB")
-					continue
-				}
-				data, err := media.LoadCover(f)
-				if err == nil {
-					return Artwork{Path: f, Data: data}, nil
-				}
-				bad = err
-			}
-		}
-	}
-	if bad == nil {
-		bad = errors.New("未找到目录封面")
-	}
-	return Artwork{}, bad
-}
-
 func lyricSuffix(key, value string) string {
 	kind := lyrics.Detect(value)
 	switch key {

@@ -109,16 +109,18 @@ func TestEditSaveAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if err := tt.Focus("偏移毫秒数"); err != nil {
-		t.Fatal(err)
+	if !tt.Focused("偏移毫秒数") {
+		t.Fatal("offset dialog should accept a signed value directly")
 	}
-	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("-123")
+	if !tt.HasText("歌词提前 123 毫秒") {
+		t.Fatal("missing shift direction")
+	}
 	if err := tt.Click("应用到草稿"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if err := tt.Click("保存标签"); err != nil {
+	if err := tt.Click("保存当前歌曲"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, tt, func() bool {
@@ -269,6 +271,16 @@ func TestLyricsOnly(t *testing.T) {
 	if !tt.HasText("100%") {
 		t.Fatal("missing confidence")
 	}
+	area, ok := tt.Find("应用 歌词")
+	if !ok || area.W < 65 {
+		t.Fatal("check target should include the text label", area)
+	}
+	tt.ClickAt(ui.Point{X: area.X + 35, Y: area.Y + area.H/2})
+	tt.Frame()
+	if !tt.HasText("应用所选  ·  1 项") {
+		t.Fatal("clicking a field label must toggle only that field")
+	}
+	clickControl(t, tt, "应用 歌词")
 	if err := tt.Click("应用所选  ·  2 项"); err != nil {
 		t.Fatal(err)
 	}

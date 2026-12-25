@@ -79,7 +79,7 @@ func TestPracticeProtectsRealDraft(t *testing.T) {
 	}
 	tt.Type("真实草稿")
 	past := len(a.past)
-	if !tt.Focused("编辑曲名") || !tt.HasExactText("核对修改") {
+	if !tt.Focused("编辑曲名") || !tt.HasExactText("1 项未保存") || tt.HasExactText("核对修改") {
 		t.Fatal("draft hint stole input focus", tt.Texts())
 	}
 	tt.SetSystemMenus(false)
@@ -107,9 +107,9 @@ func TestPracticeProtectsRealDraft(t *testing.T) {
 		a.dirty.PeekLen() != 1 || len(a.past) != past || a.writing.Peek() || a.hideTips.Peek() {
 		t.Fatal("practice affected the real song")
 	}
-	clickControl(t, tt, "核对修改")
+	clickControl(t, tt, "查看更改")
 	tt.Advance(time.Second)
-	if !tt.HasText("检查修改") || !tt.HasText("只勾选要还原的项") {
+	if !tt.HasExactText("查看更改") || !tt.HasExactText("还原 曲名") || tt.HasText("只勾选要还原的项") {
 		t.Fatal("missing review guidance", tt.Texts())
 	}
 	clickControl(t, tt, "继续编辑")
@@ -117,7 +117,7 @@ func TestPracticeProtectsRealDraft(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(before, got) {
 		t.Fatal("real file changed in practice", err)
 	}
-	clickControl(t, tt, "保存标签")
+	clickControl(t, tt, "保存当前歌曲")
 	eventually(t, tt, func() bool { return !a.writing.Peek() && a.current.Peek() != nil && a.current.Peek() != e })
 	if !a.hideTips.Peek() || tt.HasText("看示例") || a.current.Peek().record.Title != "真实草稿" || a.current.Peek().receipt.Backup == "" {
 		t.Fatal("tips should retire on successful save", tt.Texts())
@@ -170,34 +170,34 @@ func TestGuideByTask(t *testing.T) {
 	a, tt := newTestView(t, path)
 	tt.SetTitleBar(ui.TitleBar{Height: 43, Right: 138})
 	tt.Resize(940, 580)
-	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText("改好后点「另存为」") })
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText(keyText("Ctrl+S 另存为新文件")) })
 	clickControl(t, tt, "返回曲库")
 	eventually(t, tt, func() bool { return a.studio.Peek() == nil && !a.loading.Peek() })
 	if !tt.DropFiles(ui.Point{X: 150, Y: 200}, tempWave(t)) {
 		t.Fatal("the normal workspace should accept music")
 	}
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
-	clickControl(t, tt, "批量编辑")
-	if !tt.HasText("先勾选列表中的歌曲") || tt.HasExactText("看示例") {
+	clickControl(t, tt, "选择歌曲")
+	if !tt.HasText("Ctrl+A 全选") || tt.HasExactText("看示例") {
 		t.Fatal("selection instructions", tt.Texts())
 	}
 	clickControl(t, tt, "全选")
-	if !tt.HasText("再预览差异") {
-		t.Fatal("no preview guidance after selecting a song")
+	if !tt.HasText("当前歌曲，多首请用「批量编辑」") {
+		t.Fatal("missing editor scope guidance after selecting a song", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	clickControl(t, tt, "封面")
-	if !tt.HasText("直接拖入图片") {
+	if !tt.HasText("拖入图片或选择本地封面") {
 		t.Fatal("no cover guidance")
 	}
 	clickControl(t, tt, "歌词")
-	if !tt.HasText("直接粘贴歌词") {
-		t.Fatal("no lyrics guidance")
+	if tt.HasText("直接粘贴歌词") || !tt.HasText("歌词文本") || !tt.HasText("导入") {
+		t.Fatal("missing lyric editor or duplicate guidance")
 	}
 	clickControl(t, tt, "详细编辑")
-	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText("改好后点「应用到草稿」") })
+	eventually(t, tt, func() bool { return a.studio.Peek() != nil && tt.HasText(keyText("Ctrl+Enter 应用到草稿")) })
 	clickControl(t, tt, "隐藏新手提示")
-	if tt.HasText("改好后点「应用到草稿」") || !tt.HasExactText("应用到草稿") {
+	if tt.HasText(keyText("Ctrl+Enter 应用到草稿")) || !tt.HasExactText("应用到草稿") || !tt.HasExactText("保存当前歌曲") {
 		t.Fatal("dismissing the hint hid real controls", tt.Texts())
 	}
 }

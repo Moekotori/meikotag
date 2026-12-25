@@ -210,7 +210,7 @@ func sidecarMatches(path string, found map[string]string) []string {
 	}
 	var matches []candidate
 	for suffix, name := range found {
-		rest, full := strings.CutPrefix(suffix, prefix)
+		rest, full := strings.CutPrefix(strings.ToLower(suffix), prefix)
 		rank := sidecarRank[rest]
 		if rank == 0 {
 			inner, _, _ := inputName(rest)

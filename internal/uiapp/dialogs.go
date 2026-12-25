@@ -14,18 +14,32 @@ func dialogTitle(ico, text string, dismiss func()) {
 		tool("x", "关闭", dismiss)
 	})
 }
+
+// Native menus and document events arrive outside the UI's shortcut scopes.
+// Keep those entry points out of the modal dialogs registered below.
+func (a *App) dialogOpen() bool {
+	return a.prompt.Get() != nil || a.quit.Get() || a.conflict.Get() != nil ||
+		a.work.dialog.Get() != nil || a.work.pictures.Get() != nil || a.organizer.Get() != nil ||
+		a.plan.Get() != nil || a.openEcho.Get() || a.echoAnalysis.Get() != nil ||
+		a.popMatch.Get() != nil || a.batch.Get() != nil || a.report.Get() != nil ||
+		a.tableReview.Get() != nil || a.timeEdit.Get() != nil || a.physical.Get() != nil ||
+		a.help.Get() || a.practice.Get() || a.updates.open.Get()
+}
+
 func (a *App) dialogs() {
 	ui.DialogFor(a.work.dialog, a.sheetDialog)
 	ui.DialogFor(a.work.pictures, a.picturesDialog)
 	ui.DialogFor(a.organizer, a.organizeDialog)
 	ui.DialogFor(a.plan, a.planDialog)
 	ui.Dialog(a.openEcho, a.echoPicker)
+	ui.DialogFor(a.echoAnalysis, a.echoAnalysisDialog)
 	ui.DialogFor(a.popMatch, a.matching)
 	ui.DialogFor(a.batch, a.batchDialog)
 	ui.DialogFor(a.report, a.jobDialog)
 	ui.DialogFor(a.tableReview, a.tableDialog)
 	ui.DialogFor(a.timeEdit, a.offsetDialog)
 	ui.DialogFor(a.conflict, a.conflictDialog)
+	ui.DialogFor(a.physical, a.physicalDialog)
 	ui.Dialog(a.help, a.shortcuts)
 	ui.Dialog(a.practice, a.practiceDialog)
 	ui.Dialog(a.updates.open, a.aboutDialog)

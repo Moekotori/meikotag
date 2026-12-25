@@ -80,6 +80,9 @@ func (src fieldSource) orderByField(ctx context.Context, ids library.Order, k st
 			}
 			return cmp.Compare(a.number, b.number)
 		}
+		if k == "@FILE" {
+			return compareFileNames(a.value, b.value)
+		}
 		return strings.Compare(a.value, b.value)
 	})
 	out := make([]int64, len(ranks))
@@ -87,4 +90,35 @@ func (src fieldSource) orderByField(ctx context.Context, ids library.Order, k st
 		out[i] = r.id
 	}
 	return library.IDs(out), ctx.Err()
+}
+
+// Compare digit runs by magnitude without parsing arbitrarily long track
+// numbers. Names differing only in zero padding keep their insertion order.
+func compareFileNames(a, b string) int {
+	digits := func(s string) int {
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		return i
+	}
+	for len(a) > 0 && len(b) > 0 {
+		if a[0] >= '0' && a[0] <= '9' && b[0] >= '0' && b[0] <= '9' {
+			i, j := digits(a), digits(b)
+			x, y := strings.TrimLeft(a[:i], "0"), strings.TrimLeft(b[:j], "0")
+			if len(x) != len(y) {
+				return cmp.Compare(len(x), len(y))
+			}
+			if x != y {
+				return strings.Compare(x, y)
+			}
+			a, b = a[i:], b[j:]
+			continue
+		}
+		if a[0] != b[0] {
+			return cmp.Compare(a[0], b[0])
+		}
+		a, b = a[1:], b[1:]
+	}
+	return cmp.Compare(len(a), len(b))
 }

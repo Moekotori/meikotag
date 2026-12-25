@@ -159,7 +159,7 @@ func (a *App) artworkDialog(req *sheetRequest, panel ui.Element) {
 	form.adjustments()
 	ui.DynamicOn(example.Get, artworkComparison)
 	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
-		ui.Text("先核对每首歌的差异，再暂存到草稿。").Style(caption, grow)
+		ui.Spacer()
 		action("", "取消", button, close)
 		dialogAction("table-2", "预览差异", func() {
 			settings := ui.Untrack(form.settings)

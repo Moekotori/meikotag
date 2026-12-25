@@ -15,12 +15,24 @@ import (
 	"meikotag/internal/media"
 )
 
+// Both entry points run this off the UI thread. A remembered path is
+// only a hint and must still pass the Steam database checks.
+func discoverEchoSources(lastPath string) ([]echo.Source, int) {
+	found := echo.Discover()
+	previous := slices.IndexFunc(found, func(s echo.Source) bool { return echo.SamePath(s.Path, lastPath) })
+	if previous < 0 && filepath.IsAbs(lastPath) && echo.IsSteamLibrary(lastPath) {
+		previous = len(found)
+		found = append(found, echo.Source{Path: lastPath, Name: filepath.Base(filepath.Dir(lastPath)) + " / " + filepath.Base(lastPath)})
+	}
+	return found, previous
+}
+
 func (a *App) echoPicker(panel ui.Element) {
 	panel.Style(s.Width(600), s.MaxWidth(600), s.Padding(26), s.Gap(15), s.Radius(18), enter)
 	dialogTitle("audio-lines", "ECHO 曲库", func() { a.openEcho.Set(false) })
 	ids := a.echoSelection
 	ui.OnCleanup(func() { a.echoSelection = nil })
-	ui.Text("仅支持 Steam 版 ECHO。导入只读，分析结果经确认后写回曲库。").Style(label)
+	ui.Text("Steam 版 ECHO · 导入只读，分析结果写回所选曲库").Style(label)
 	sources := ui.NewSignalFunc([]echo.Source(nil), nil)
 	current := ui.NewSignal(a.echoStart)
 	rangeList := ui.NewSignalFunc([]echo.Scope(nil), nil)
@@ -32,20 +44,13 @@ func (a *App) echoPicker(panel ui.Element) {
 	ui.OnCleanup(cancel)
 	lastPath := a.choices.EchoPath
 	go func() {
-		found := echo.Discover()
-		previous := slices.IndexFunc(found, func(s echo.Source) bool { return strings.EqualFold(s.Path, lastPath) })
-		if previous < 0 && filepath.IsAbs(lastPath) {
-			if echo.IsSteamLibrary(lastPath) {
-				previous = len(found)
-				found = append(found, echo.Source{Path: lastPath, Name: filepath.Base(filepath.Dir(lastPath)) + " / " + filepath.Base(lastPath)})
-			}
-		}
+		found, previous := discoverEchoSources(lastPath)
 		a.c.Post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			for _, manual := range sources.Peek() {
-				if !slices.ContainsFunc(found, func(s echo.Source) bool { return strings.EqualFold(s.Path, manual.Path) }) {
+				if !slices.ContainsFunc(found, func(s echo.Source) bool { return echo.SamePath(s.Path, manual.Path) }) {
 					found = append(found, manual)
 				}
 			}
@@ -80,7 +85,7 @@ func (a *App) echoPicker(panel ui.Element) {
 				if e != nil {
 					errText.Set(e.Error())
 					return
-				} else if !slices.ContainsFunc(sources.Peek(), func(s echo.Source) bool { return strings.EqualFold(s.Path, src.Path) }) {
+				} else if !slices.ContainsFunc(sources.Peek(), func(s echo.Source) bool { return echo.SamePath(s.Path, src.Path) }) {
 					sources.Set(append(slices.Clone(sources.Peek()), src))
 				}
 				clear(names)
@@ -90,7 +95,7 @@ func (a *App) echoPicker(panel ui.Element) {
 				rangeList.Set(choices)
 				if len(choices) > 0 {
 					id := scopeID(choices[0])
-					if len(ids) == 0 && strings.EqualFold(src.Path, a.choices.EchoPath) {
+					if len(ids) == 0 && echo.SamePath(src.Path, a.choices.EchoPath) {
 						if _, ok := names[a.choices.EchoScope]; ok {
 							id = a.choices.EchoScope
 						}
@@ -146,17 +151,18 @@ func (a *App) echoPicker(panel ui.Element) {
 				return name
 			}
 			return "正在载入…"
-		}).Label("导入范围").Style(grow, s.Height(40))
+		}).Label("曲库范围").Style(grow, s.Height(40))
 	})
 	ui.Show(func() bool { return errText.Get() != "" }, func() { ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger)) })
 	ui.Column().Style(s.Background(soft), s.Radius(10), s.Padding(14), s.Gap(7)).Children(func() {
 		if len(ids) > 0 {
-			ui.Text("关联所选歌曲").Style(subhead)
-			ui.Text("核对完整路径、文件大小和修改时间，仅关联唯一匹配项。关联保存在 MeikoTag，关联后会跳过模板重命名。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
+			ui.Text("关联歌曲或分析 BPM 和响度").Style(subhead)
+			ui.Text("按路径、大小和修改时间匹配。关联后的歌曲会跳过模板重命名。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
 			return
 		}
-		ui.Text("分析本地音频，不改动文件").Style(subhead)
-		ui.Text("自动查找 Steam 版自带的 FFmpeg，测量节拍、综合响度和真峰值。跳过远程、缺失、隐藏和 CUE 虚拟分轨。已完成的结果会保留，可随时停止。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
+		ui.Text("BPM 分析与响度分析").Style(subhead)
+		ui.Text("可直接补齐本地歌曲缺失的分析结果，无需先导入。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body)).
+			Tooltip("跳过音游、远程、缺失、隐藏的歌曲和 CUE 分轨")
 	})
 	disabled := func() bool { return len(rangeList.Get()) == 0 || a.scanning.Get() || a.writing.Get() }
 	ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
@@ -262,7 +268,7 @@ func (a *App) echoDetail(e *editor) {
 				ui.Text(first(d.Tags.First("BPM"), "—")+" BPM   ·   "+first(d.Loudness, "— LUFS")).Style(label, grow, figures)
 				action("audio-lines", "分析并回传…", gentle, func() {
 					a.confirmAnalysis(echo.Source{Name: d.Name, Path: d.Ref.Source}, echo.Scope{Name: filepath.Base(e.record.Path)}, []int64{e.record.ID})
-				}).Style(smallStyle).Disabled(d.Warning != "")
+				}).Style(smallStyle).Disabled(func() bool { return d.Warning != "" || d.Game != "" || e.lyricsOnly || a.scanning.Get() })
 			})
 			if d.Watch {
 				ui.Text("所在目录已开启 ECHO 监听").Style(caption, s.TextColor(green))

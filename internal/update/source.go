@@ -46,5 +46,5 @@ func (r Release) downloadURL(s Source) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return prefix + Releases + "/download/v" + r.Version + "/" + assetName, nil
+	return prefix + r.PackageURL(), nil
 }

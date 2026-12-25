@@ -22,6 +22,8 @@ type Query struct {
 	FromName                   bool
 }
 type Candidate struct {
+	// Multiple performances must be reviewed as intact work/movement pairs.
+	Works      []media.Tags
 	NumericID  string
 	Source, ID string
 	Query
@@ -48,6 +50,10 @@ var isrcPattern = lazyregexp.New(`^[a-z]{2}[a-z0-9]{3}[0-9]{7}$`)
 
 func FromTrack(r media.Record) Query {
 	q := Query{IDs: EditionOf(r.Tags), Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
+	if len(r.Tags["ISRC"]) > 1 {
+		q.ISRC = uniqueISRC(r.Tags["ISRC"], "")
+		q.IDs.Ambiguous = q.IDs.Ambiguous || q.ISRC == ""
+	}
 	if q.Artist == "" && q.Title != "" && r.Path != "" {
 		// Only trust the other half of a filename if the tagged title
 		// independently identifies which half is the song.

@@ -3,11 +3,10 @@ package media
 import (
 	"errors"
 	"os"
-	"path/filepath"
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"meikotag/internal/filemove"
 )
 
 // MoveFileEx cannot replace an open destination even when every reader
@@ -44,18 +43,7 @@ func mediaHandle(path string, access uint32) (windows.Handle, error) {
 	return h, nil
 }
 
-// os.Rename supports long music library paths. Use the same extended form
-// for direct Win32 calls, including the staged file and UNC shares.
-func mediaWinPath(path string) (string, error) {
-	path, err := filepath.Abs(path)
-	if err != nil || strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\\.\`) {
-		return path, err
-	}
-	if rest, unc := strings.CutPrefix(path, `\\`); unc {
-		return `\\?\UNC\` + rest, nil
-	}
-	return `\\?\` + path, nil
-}
+func mediaWinPath(path string) (string, error) { return filemove.WindowsPath(path) }
 
 func replaceOpenMedia(from, to string) error {
 	from, err := mediaWinPath(from)
@@ -96,3 +84,18 @@ func replaceOpenMedia(from, to string) error {
 	copy(unsafe.Slice(&info.name[0], len(name)), name)
 	return windows.SetFileInformationByHandle(src, windows.FileRenameInfoEx, &buf[0], uint32(len(buf)))
 }
+
+// Deny in-place writers while permitting the final rename and read-back.
+func pinStaged(path string) (*os.File, error) {
+	p, e := mediaWinPath(path)
+	if e != nil {
+		return nil, e
+	}
+	h, e := mediaHandle(p, windows.GENERIC_READ)
+	if e != nil {
+		return nil, e
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+func publishNew(from, to string) error { return filemove.New(from, to) }

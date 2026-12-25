@@ -163,16 +163,73 @@ func TestConcurrentStopResumeRetryAndSkip(t *testing.T) {
 	}
 	db.Close()
 	r = runIsolated(t, path, j, c, false)
-	if !slices.Equal(c.seen, []string{"Song0"}) || r.Skipped != 6 || r.Written != 1 {
+	if !slices.Equal(c.seen, []string{"Song0"}) || r.Skipped != 6 || r.Written != 1 || r.ToRepair != 0 {
 		t.Fatal(c.seen, r)
 	}
 	j.force = true
 	c = &simulatedCatalog{Client: match.NewClient()}
 	r = runIsolated(t, path, j, c, false)
-	if len(c.seen) != 7 || r.Skipped != 7 {
-		t.Fatal(c.seen, r)
+	slices.Sort(c.seen)
+	want := []string{"Song0", "Song1", "Song2", "Song3", "Song4", "Song5", "Song6"}
+	if !slices.Equal(c.seen, want) || r.Skipped != len(want) || r.Written != 0 {
+		rows, err := reviewOpen(t, path).ReportPage(t.Context(), r.Started, library.AnyState, 0)
+		t.Fatalf("forced searches=%v report=%+v rows=%+v err=%v", c.seen, r, rows, err)
 	}
 }
+
+func TestForceRematchOnlyFillsEmptyFields(t *testing.T) {
+	ctx := t.Context()
+	path, j := sampleJob(t, 1)
+	db := reviewOpen(t, path)
+	track, err := db.Track(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := media.Read(track.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ID = track.ID
+	r, receipt, err := media.Save(ctx, r, media.Patch{Tags: media.Tags{
+		"LYRICS": {"original"}, "LYRICS:WORD": {"word"}, "LYRICS:ROMANIZATION": {"reading"},
+	}, ChangeCover: true, Cover: solidPreview(t, 64, 25)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RecordSave(r.Summary, receipt); err != nil {
+		t.Fatal(err)
+	}
+	c := &simulatedCatalog{Client: match.NewClient()}
+	a := &App{ctx: ctx, db: db, online: c}
+	for _, scope := range []string{match.OnlyLyrics, match.OnlyCover} {
+		j.scope, j.force = scope, false
+		if !match.Covered(scope, r) {
+			t.Fatal("fixture missing", scope)
+		}
+		c.seen = nil
+		if p, err := a.propose(ctx, r, j); err != nil || len(c.seen) != 0 || !p.patch.Empty() {
+			t.Fatal("regular fill", scope, c.seen, p.note, err)
+		}
+		if err := db.MarkFilled(ctx, r, j.profile()); err != nil {
+			t.Fatal(err)
+		}
+		j.force = true
+		p, err := a.makePlan(ctx, planOptions{ids: []int64{track.ID}, batch: &j})
+		if err != nil || len(p.rows) != 1 || p.rows[0].selected || p.rows[0].problem != "" || !p.rows[0].proposal.Empty() || !slices.Equal(c.seen, []string{"Song0"}) {
+			t.Fatal("forced preview", scope, c.seen, err)
+		}
+		c.seen = nil
+		report := a.execute(ctx, j, func(string) {}, func(int64) {})
+		if !slices.Equal(c.seen, []string{"Song0"}) || report.Skipped != 1 || report.Written != 0 || report.Failed != 0 || report.Issue != "" {
+			t.Fatal("forced fill", scope, c.seen, report)
+		}
+	}
+	after, err := media.Read(r.Path)
+	if err != nil || r.FileKey != after.FileKey || r.Revision != after.Revision || r.Stamp != after.Stamp {
+		t.Fatal("existing lyrics or artwork changed", err)
+	}
+}
+
 func TestConcurrentFillThroughput(t *testing.T) {
 	path, j := sampleJob(t, maxParallel)
 	j.force = true

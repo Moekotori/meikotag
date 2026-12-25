@@ -134,6 +134,10 @@ func readList(path string) (*listSnapshot, []byte, error) {
 }
 
 func (files listPaths) match(ctx context.Context, plans []RenamePlan, stage func(*listSnapshot, []byte) error) error {
+	return files.checkLists(ctx, plans, stage, false)
+}
+
+func (files listPaths) checkLists(ctx context.Context, plans []RenamePlan, stage func(*listSnapshot, []byte) error, copyOnly bool) error {
 	if len(files) == 0 {
 		return nil
 	}
@@ -204,7 +208,7 @@ func (files listPaths) match(ctx context.Context, plans []RenamePlan, stage func
 		}
 		for id, count := range counts {
 			p := rows[id]
-			if snap.info.Mode().Perm()&0200 == 0 {
+			if !copyOnly && snap.info.Mode().Perm()&0200 == 0 {
 				p.Err = fmt.Errorf("歌单只读 · %s", path)
 			}
 			p.Playlists = append(p.Playlists, PlaylistChange{Path: path, Entries: count, source: snap})

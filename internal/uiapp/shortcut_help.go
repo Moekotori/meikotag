@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+var macSearchKeys = strings.NewReplacer("command", "⌘", "cmd", "⌘", "option", "⌥", "alt", "⌥", "ctrl", "⌃", "shift", "⇧", "+", "")
+
 type keyHint struct{ name, keys string }
 type hintGroup struct {
 	title string
@@ -32,17 +34,17 @@ func (a *App) keyHints() []hintGroup {
 		hints = append(hints, h)
 	}
 	hints = append(hints, hintGroup{"编辑页", []keyHint{
-		{"按可见顺序切换页签", "Ctrl+数字键"},
-		{"下一页签 / 上一页签", "Ctrl+Tab / Ctrl+Shift+Tab"},
+		{"按可见顺序切换页签", keyText("Ctrl+数字键")},
+		{"下一页签 / 上一页签", keyText("Ctrl+Tab / Ctrl+Shift+Tab")},
 	}})
 	if d == nil {
 		hints = append(hints, hintGroup{"曲目列表", []keyHint{
 			{"从搜索框进入结果", "Enter / ↓"},
 			{"移动当前行", "↑ / ↓ / Home / End"},
 			{"翻页", "PageUp / PageDown"},
-			{"勾选当前曲目", "Ctrl+Space"},
+			{"勾选当前曲目", ui.ShortcutText(checkModifiers(), ui.KeySpace)},
 			{"连续选择", "Shift+↑ / ↓"},
-			{"增选或连选曲目", "Ctrl / Shift + 点击"},
+			{"增选或连选曲目", keyText("Ctrl / Shift + 点击")},
 			{"编辑曲名", "F2"},
 			{"暂存并切换可编辑列", "Tab / Shift+Tab"},
 			{"暂存并切换歌曲", "↑ / ↓"},
@@ -50,24 +52,24 @@ func (a *App) keyHints() []hintGroup {
 			{"打开行菜单", "Shift+F10"},
 			{"从曲库移除（需确认）", "Delete"},
 		}}, hintGroup{"歌曲与批量窗口", []keyHint{
-			{"核对当前草稿", "Ctrl+D"},
-			{"在歌词中打轴", "Ctrl+T"},
-			{"筛选、应用布局、预览或暂存", "Ctrl+Enter"},
+			{"查看更改", keyText("Ctrl+D")},
+			{"在歌词中打轴", keyText("Ctrl+T")},
+			{"筛选、应用布局、预览或暂存", keyText("Ctrl+Enter")},
 		}})
 	} else {
 		hints = append(hints, hintGroup{"歌词控件", []keyHint{
 			{"查找框内下一个 / 上一个", "Enter / Shift+Enter"},
 			{"时间轴微调 10 ms", "← / →"},
 			{"时间轴微调 100 ms", "Shift+← / →"},
-			{"载入、替换或应用偏移", "Ctrl+Enter"},
+			{"载入、替换或应用偏移", keyText("Ctrl+Enter")},
 		}})
 	}
 	if d == nil || d.file == nil && d.main() {
 		hints = append(hints, hintGroup{"匹配窗口", []keyHint{
-			{"选中搜索词", "Ctrl+F"},
+			{"选中搜索词", keyText("Ctrl+F")},
 			{"重新搜索", "Enter"},
-			{"切换候选", "Alt+↑ / ↓"},
-			{"应用所选或整专配对", "Ctrl+Enter"},
+			{"切换候选", keyText("Alt+↑ / ↓")},
+			{"应用所选或整专配对", keyText("Ctrl+Enter")},
 		}})
 	}
 	return hints
@@ -78,10 +80,14 @@ func (a *App) shortcuts(panel ui.Element) {
 	panel.Style(s.Width(530), s.MaxWidth(s.Percent(94)), s.Height(760), s.MaxHeight(s.Percent(92)), s.Padding(21), s.Gap(12), s.Radius(12), enter)
 	dialogTitle("keyboard", "快捷键", func() { a.help.Set(false) })
 	query := ui.NewSignal("")
-	ui.TextInput(query).AutoFocus().Label("搜索快捷键").Placeholder("输入操作名称或按键，如 保存、Ctrl+S").Style(fieldStyle)
-	ui.Text("输入框优先处理文字编辑。关闭此窗口后，按 F6 回到列表。").Style(caption)
+	ui.TextInput(query).AutoFocus().Label("搜索快捷键").Placeholder(keyText("输入操作名称或按键，如 保存、Ctrl+S")).Style(fieldStyle)
 	ui.DynamicOn(query.Get, func(q string) {
 		q = strings.ToLower(strings.ReplaceAll(q, " ", ""))
+		if ui.Cmd == ui.Super {
+			q = macSearchKeys.Replace(q)
+			q = strings.ReplaceAll(q, "⌘⇧", "⇧⌘")
+			q = strings.ReplaceAll(q, "⌘⌥", "⌥⌘")
+		}
 		ui.ScrollView().Style(grow, s.Padding(0, 10, 0, 1)).Children(func() {
 			found := false
 			for _, group := range groups {

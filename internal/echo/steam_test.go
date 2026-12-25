@@ -27,7 +27,7 @@ func TestSteamRejectsCommunity(t *testing.T) {
 		if _, err = Open(src); !errors.Is(err, ErrUnsupportedLibrary) {
 			t.Fatal("read", err)
 		}
-		if _, err = newAnalyzer(src, Scope{}); !errors.Is(err, ErrUnsupportedLibrary) {
+		if _, err = newAnalyzer(src, Scope{}, AnalysisOptions{BPM: true}); !errors.Is(err, ErrUnsupportedLibrary) {
 			t.Fatal("write", err)
 		}
 	}

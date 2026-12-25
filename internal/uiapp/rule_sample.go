@@ -78,7 +78,7 @@ func (a *App) ruleSample(req *sheetRequest, f *ruleForm) {
 				})
 			}
 			ui.Text(func() string { return info.Get().head }).Style(caption, grow, s.TextColor(blue), s.When(func() bool { return info.Get().failed > 0 }, s.TextColor(amber)))
-			ui.Show(pending, func() { ui.Spinner().Style(s.Width(15), s.Height(15)) }, func() { ui.Text("仅供预览，尚未修改文件").Style(caption) })
+			ui.Show(pending, func() { ui.Spinner().Style(s.Width(15), s.Height(15)) })
 		})
 		ui.DynamicOn(info.Get, func(v *sampleResult) {
 			if v.problem != "" {

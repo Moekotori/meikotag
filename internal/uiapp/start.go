@@ -1,87 +1,132 @@
 package uiapp
 
 import (
-	"time"
+	"path/filepath"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"meikotag/internal/echo"
 )
 
-// The record only moves when the empty library opens or the user hovers.
-// It shares the existing jacket artwork and never needs a second bitmap.
-func drawRecord(p *ui.Painter, b ui.Rect) {
-	d := min(b.W, b.H)
-	circle := func(f float32) ui.Rect {
-		w := d * f
-		return ui.Rect{X: b.X + (b.W-w)/2, Y: b.Y + (b.H-w)/2, W: w, H: w}
-	}
-	p.Fill(circle(1), s.Hex("#191c26"), d/2)
-	p.Border(circle(.989), s.Hex("#383d4d"), 1, d/2)
-	for _, f := range []float32{.93, .913, .895, .818, .799, .745, .72, .695, .63, .614, .54, .52, .50, .48} {
-		p.Border(circle(f), s.Hex("#303544"), .85, d/2)
-	}
-	p.Fill(circle(.39), cobalt, d/2)
-	p.Border(circle(.33), onAccent.Alpha(.65), 1, d/2)
-	p.Fill(circle(.04), paper, d/2)
-}
-
 func (a *App) startPanel() {
-	small := func() bool { return a.c.Size().Get().Height < 715 }
-	ui.Row().Style(s.Gap(47), s.When(small, s.Gap(38))).Children(func() {
+	small := func() bool { return a.c.Size().Get().Height < 715 || a.c.Size().Get().Width < 1080 }
+	ui.Row().Style(s.Gap(62), s.When(small, s.Gap(42))).Children(func() {
 		ui.DynamicOn(small, func(short bool) {
-			size := float32(250)
+			size := float32(243)
 			if short {
-				size = 201
+				size = 205
 			}
-			over := ui.NewSignal(false)
-			sleeve := ui.Box().Style(s.Width(size*1.39), s.Height(size), s.NoShrink(true), s.Cursor(s.CursorPointer)).
-				Label("打开音乐文件").Role(ui.RoleButton).Focusable().OnHover(over.Set).OnClick(func() { a.pick(false) })
-			hot := func() bool { return over.Get() || sleeve.Focused() }
-			sleeve.Children(func() {
-				ui.Box().Style(s.Position(s.Absolute), s.Top(size*.028), s.Left(size*.43), s.Width(size*.944), s.Height(size*.944),
-					s.Enter(s.X(-size*.38)), s.When(hot, s.X(19)),
-					ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 350 * time.Millisecond, Ease: ui.EaseOut}, Pose: true})).
-					Draw(drawRecord)
-				// The jacket only belongs to the empty view. Size it for the
-				// current display and release it when the library takes over.
-				ui.DynamicOn(a.c.Scale().Get, func(scale float32) {
-					data, _ := assets.ReadFile("assets/sleeve.webp")
-					bitmap := decode(data, min(640, max(1, int(size*scale+.5))))
-					albumImage(bitmap, size, 3).Style(s.Shadow(s.BoxShadow{Y: 7, Blur: 20, Color: s.Hex("#161c3826")}),
-						s.When(hot, s.X(-3)), glide)
-				})
-			})
+			a.welcomeRecord(size)
 		})
-		ui.Column().Style(grow, s.Gap(6)).Children(func() {
-			ui.Text("打开音乐").Style(title, s.FontSize(32), s.LetterSpacing(-.7), s.When(small, s.FontSize(27)))
-			ui.Text("拖入歌曲、文件夹或歌词文件").Style(caption, s.FontSize(14), s.Margin(0, 0, 12, 0), s.When(small, s.Margin(0, 0, 4, 0)))
+		ui.Column().Style(grow, s.Gap(9), s.When(small, s.Gap(6))).Children(func() {
+			ui.Row().Style(s.Gap(7)).Children(func() {
+				ui.Text("打开音乐").Style(title, s.FontSize(32), s.When(small, s.FontSize(27)))
+				icon("cheer", 23).Style(s.TextColor(rgb(0xff91b1)), s.Y(-8))
+			})
+			ui.Text("把歌曲、文件夹或歌词文件拖到这里").Style(caption, s.FontSize(14), s.Margin(0, 0, 10, 0), s.When(small, s.Margin(0, 0, 4, 0)))
 			for i, item := range []struct {
 				icon, title, hint, key string
+				color                  s.Color
 				run                    func()
 			}{
-				{"file-plus-2", "选择音乐文件", "可选一首或多首", "Ctrl + O", func() { a.pick(false) }},
-				{"folder-plus", "添加文件夹", "包括子文件夹", "Ctrl + Shift + O", func() { a.pick(true) }},
-				{"captions", "打开歌词", "单独编辑歌词文件", "Ctrl + Shift + L", a.pickLyrics},
+				{"music-notes", "选择音乐文件", "可一次选择多首", keyText("Ctrl + O"), onAccent, func() { a.pick(false) }},
+				{"folder-plus", "添加文件夹", "包含子文件夹", keyText("Ctrl + Shift + O"), pair("#b96a13", "#ffca79"), func() { a.pick(true) }},
+				{"captions", "打开歌词", "单独编辑歌词", keyText("Ctrl + Shift + L"), pair("#9951ad", "#e1a3f9"), a.pickLyrics},
 			} {
-				look := ghost
-				keyColor := muted
+				look := s.Of(button, s.BorderColor(line), s.TextColor(ink), s.Hover(s.BorderColor(blue)))
+				hint := muted
 				if i == 0 {
-					look = primary
-					keyColor = onAccent
+					look = s.Of(primary, s.Shadow(s.BoxShadow{Y: 4, Blur: 10, Color: cobalt.Alpha(.16)}))
+					hint = onAccent
 				}
-				ui.Button("").Label(item.title).Tooltip(item.key).OnClick(item.run).Style(look, s.Height(42), s.Padding(0, 13), s.Gap(12), s.Justify(s.Start), s.When(small, s.Height(36))).Children(func() {
-					icon(item.icon, 18)
-					ui.Text(item.title).Style(s.FontSize(15), s.FontWeight(s.Medium))
+				ui.Button("").Label(item.title).Tooltip(item.key).OnClick(item.run).Style(look, s.Radius(15), s.Height(52), s.Padding(0, 16, 0, 10), s.Gap(12), s.Justify(s.Start), s.When(small, s.Height(44))).Children(func() {
+					welcomeIcon(item.icon, item.color, 32)
+					ui.Text(item.title).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 					ui.Spacer()
 					ui.Text(func() string {
 						if a.advanced() {
 							return item.key
 						}
 						return item.hint
-					}).Style(caption, figures, s.FontSize(12), s.TextColor(keyColor))
+					}).Style(caption, figures, s.FontSize(12), s.TextColor(hint))
+					icon("chevron-right", 16).Style(s.TextColor(hint))
 				})
 			}
 			ui.Show(a.showTips, a.practiceInvite)
 		})
+	})
+}
+
+func welcomeIcon(name string, color s.Color, size float32) {
+	ui.Box().Style(s.Width(size), s.Height(size), s.Radius(size*.35), s.Background(color.Alpha(.14)), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+		icon(name, size*.56).Style(s.TextColor(color))
+	})
+}
+
+func (a *App) welcomeEcho() {
+	sources := ui.NewSignalFunc([]echo.Source(nil), nil)
+	checking := ui.NewSignal(false)
+	disposed := false
+	ui.OnCleanup(func() { disposed = true })
+	var lastPath string
+	refresh := func() {
+		if checking.Peek() || len(sources.Peek()) > 0 && lastPath == a.choices.EchoPath {
+			return
+		}
+		checking.Set(true)
+		lastPath = a.choices.EchoPath
+		go func(path string) {
+			found, previous := discoverEchoSources(path)
+			// Preserve the active library and keep a remembered choice visible.
+			if previous >= 2 {
+				found[1] = found[previous]
+			}
+			a.c.Post(func() {
+				if disposed || a.hideEcho.Peek() || a.counts.Peek().All != 0 {
+					return
+				}
+				sources.Set(found[:min(len(found), 2)])
+				checking.Set(false)
+			})
+		}(lastPath)
+	}
+	refresh()
+	// Retry empty results when switching back from ECHO, without polling.
+	active := a.c.WindowActive()
+	ui.Watch(func() bool { return active.Get() && !a.openEcho.Get() && !a.inSettings() }, func(visible, _ bool) {
+		if visible {
+			refresh()
+		}
+	})
+	ui.Row().Style(s.Gap(15), s.MinHeight(72), s.Padding(12, 16), s.Radius(20), border, a.wallFill(wallPanel, paper)).Children(func() {
+		welcomeIcon("audio-lines", blue, 40)
+		ui.Text("ECHO 曲库").Style(subhead, s.FontSize(16))
+		vline(27)
+		ui.Column().Style(grow, s.Gap(4)).Children(func() {
+			ui.Dynamic(func() {
+				found := sources.Get()
+				if len(found) == 0 {
+					ui.Text(func() string {
+						if checking.Get() {
+							return "正在查找本机曲库…"
+						}
+						return "未找到本机曲库，可以手动选择 ECHO 数据库文件。"
+					}).Style(caption)
+					return
+				}
+				for _, src := range found {
+					ui.Button("").Label(src.Name).Tooltip(src.Path).OnClick(func() { a.openEchoFrom(src) }).
+						Style(ghost, s.Height(46), s.Radius(12), s.Gap(10)).Children(func() {
+						ui.Column().Style(grow, s.Gap(2)).Children(func() {
+							ui.Text(src.Name).Style(subhead)
+							ui.Text("本机  ·  "+filepath.Base(src.Path)).Style(caption, s.FontSize(12))
+						})
+						ui.Text("选择范围").Style(s.TextColor(blue), s.SingleLine(true))
+						icon("chevron-right", 16).Style(s.TextColor(blue))
+					})
+				}
+			})
+		})
+		action("folder-open", "选择曲库文件", gentle, func() { a.openEchoFrom(echo.Source{}) }).Style(s.Radius(12))
 	})
 }
