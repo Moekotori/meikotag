@@ -261,6 +261,45 @@ func previewMatch(a *App, scope string) *matchPanel {
 	a.popMatch.Set(p)
 	return p
 }
+
+func TestMatchSelectAllFields(t *testing.T) {
+	a, tt := newTestView(t, tempWave(t))
+	defer a.shutdown()
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() })
+	var p *matchPanel
+	a.c.Post(func() {
+		a.mode.Set(advancedMode)
+		p = previewMatch(a, match.All)
+		p.clearPicks()
+		p.detail.Peek().Cover = Logo()
+		p.automatic = true
+		other := &match.Resolved{Candidate: match.Candidate{Source: match.ITunes, ID: "other"}}
+		p.chooseField(other, media.Patch{Tags: media.Tags{"DISCNUMBER": {"2"}}}, "DISCNUMBER", true)
+	})
+	tt.Advance(time.Second)
+	clickControl(t, tt, "全选字段")
+	d := p.detail.Peek()
+	want := d.ForTrack(match.All, p.track(), false)
+	if !tt.Checked("全选字段") || !p.combined().ChangeCover || p.chosen.PeekLen() != len(want.Tags)+2 {
+		t.Fatal("incomplete selection", p.chosen.PeekKeys())
+	}
+	clickControl(t, tt, "应用 曲名")
+	if tt.Checked("全选字段") || p.using(d, "TITLE") {
+		t.Fatal("header did not follow the row")
+	}
+	clickControl(t, tt, "全选字段")
+	if !p.using(d, "TITLE") || !tt.Checked("全选字段") {
+		t.Fatal("partial selection should become complete")
+	}
+	clickControl(t, tt, "全选字段")
+	if p.chosen.PeekLen() != 1 || p.combined().Tags.First("DISCNUMBER") != "2" {
+		t.Fatal("clearing the candidate affected another source", p.chosen.PeekKeys())
+	}
+	if !p.manual || p.automatic || a.dirty.PeekLen() != 0 {
+		t.Fatal("selecting fields should wait for manual confirmation")
+	}
+}
+
 func TestLyricsOnly(t *testing.T) {
 	file := tempWave(t)
 	a, tt := newTestView(t, file)

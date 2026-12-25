@@ -3,7 +3,6 @@ package uiapp
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -32,6 +31,7 @@ type updatePanel struct {
 	phase                           *ui.Signal[updatePhase]
 	release                         *ui.Signal[*update.Release]
 	message                         *ui.Signal[string]
+	progress                        *ui.Signal[int]
 	cancel                          context.CancelFunc
 	checked, background, closeAfter bool
 }
@@ -51,7 +51,7 @@ func newUpdatePanel(pref func(string) string) *updatePanel {
 		open: ui.NewSignal(false), auto: ui.NewSignal(pref("autoUpdate") != "false"),
 		autoInstall: ui.NewSignal(update.CanInstall && pref("autoInstall") != "false"),
 		phase:       ui.NewSignal(updateIdle), release: ui.NewSignal[*update.Release](nil),
-		message: ui.NewSignal(notice),
+		message: ui.NewSignal(notice), progress: ui.NewSignal(0),
 	}
 }
 
@@ -118,11 +118,11 @@ func (a *App) checkUpdate(background bool) {
 				u.message.Set("已是最新版本")
 			default:
 				u.release.Set(r)
-				u.message.Set("发现新版本 v" + r.Version)
+				u.message.Set("")
 				if update.CanInstall && background && u.auto.Peek() && u.autoInstall.Peek() {
 					a.startUpdate(true)
 				} else if background && !a.aboutVisible() {
-					a.c.Toast("MeikoTag v" + r.Version + " 已发布，在「关于」中查看更新")
+					a.updateToast("MeikoTag v"+r.Version+" 已发布", "查看本次改进和下载选项")
 				}
 			}
 		})
@@ -142,21 +142,21 @@ func (a *App) startUpdate(background bool) {
 	source := update.Source{ID: u.source.Peek(), Prefix: u.mirror.Peek()}
 	if !source.Valid() {
 		u.message.Set("发现新版本，请先检查下载源的镜像前缀。")
+		if background && !a.aboutVisible() {
+			a.updateToast("自动更新未开始", "请检查下载源的镜像前缀")
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	u.cancel, u.background = cancel, background
+	u.progress.Set(0)
 	u.phase.Set(installing)
-	u.message.Set("正在下载 v" + r.Version + "…")
+	u.message.Set("")
 	go func() {
 		defer cancel()
 		err := r.Install(ctx, source, func(percent int) {
 			a.c.Post(func() {
-				if percent < 100 {
-					u.message.Set(fmt.Sprintf("正在下载更新 · %d%%", percent))
-				} else {
-					u.message.Set("正在校验并安装…")
-				}
+				u.progress.Set(percent)
 			})
 		})
 		a.c.Post(func() {
@@ -174,7 +174,7 @@ func (a *App) startUpdate(background bool) {
 				} else {
 					u.message.Set("安装失败，可切换下载源重试或打开发布页。")
 					if background && !a.aboutVisible() {
-						a.c.Toast("自动更新未完成，可在「关于」中重试")
+						a.updateToast("自动更新未完成", "可切换下载源后重试")
 					} else {
 						a.notice(err)
 					}
@@ -182,9 +182,8 @@ func (a *App) startUpdate(background bool) {
 				return
 			}
 			u.phase.Set(installed)
-			u.message.Set("已安装 v" + r.Version + "，下次启动生效。")
 			if !a.aboutVisible() {
-				a.c.Toast(u.message.Peek())
+				a.updateToast("MeikoTag v"+r.Version+" 已就绪", "下次启动生效，可以继续编辑")
 			}
 		})
 	}()

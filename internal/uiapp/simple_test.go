@@ -25,7 +25,7 @@ func TestSimpleFilenameAndModes(t *testing.T) {
 	a, tt := newTestView(t, file)
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
 	tt.Advance(time.Second)
-	if !tt.Checked("简单") || tt.HasText("扩展") || tt.HasExactText("编辑音轨号") || tt.HasText("整理与导出") ||
+	if tt.HasExactText("简单") || tt.HasExactText("进阶") || tt.HasText("扩展") || tt.HasExactText("编辑音轨号") || tt.HasText("整理与导出") ||
 		!tt.HasExactText("潮汐") || !tt.HasExactText("青空") || a.dirty.PeekLen() != 0 {
 		t.Fatal("unexpected first edit", tt.Texts())
 	}
@@ -51,7 +51,7 @@ func TestSimpleFilenameAndModes(t *testing.T) {
 	e, list := a.current.Peek(), a.list
 	tt.Key(ui.Cmd, ui.KeyA)
 	clickControl(t, tt, "切换到进阶")
-	if !tt.Checked("进阶") || !tt.HasText("扩展") || !tt.HasText("整理与导出") || !tt.HasExactText("编辑音轨号") {
+	if !tt.HasText("扩展") || !tt.HasText("整理与导出") || !tt.HasExactText("编辑音轨号") {
 		t.Fatal("advanced tools not visible", tt.Texts())
 	}
 	if err := tt.Focus("编辑发行日期"); err != nil {
@@ -59,7 +59,12 @@ func TestSimpleFilenameAndModes(t *testing.T) {
 	}
 	tt.Type("2026")
 	clickControl(t, tt, "扩展")
+	clickControl(t, tt, "偏好设置")
+	if !tt.Checked("进阶") {
+		t.Fatal("settings should reflect the active editing mode")
+	}
 	clickControl(t, tt, "简单")
+	clickControl(t, tt, "完成")
 	if a.tab.Peek() != "tags" || !tt.HasText("还有 1 项修改") || a.current.Peek() != e || a.list != list || !a.selectAll.Peek() {
 		t.Fatal("mode switch lost context", tt.Texts())
 	}
@@ -177,11 +182,16 @@ func TestSimpleBatchOptions(t *testing.T) {
 func TestEditingModeRestored(t *testing.T) {
 	a, tt := newTestView(t)
 	eventually(t, tt, func() bool { return !a.loading.Peek() && tt.HasText("选择音乐文件") })
-	if !tt.Checked("简单") || !tt.HasExactText("可一次选择多首") {
+	if tt.HasExactText("编辑模式") || !tt.HasExactText("可一次选择多首") {
+		t.Fatal(tt.Texts())
+	}
+	clickControl(t, tt, "偏好设置")
+	if !tt.Checked("简单") || !tt.HasText("音轨号") {
 		t.Fatal(tt.Texts())
 	}
 	clickControl(t, tt, "进阶")
-	if !tt.Checked("进阶") || !tt.HasExactText(keyText("Ctrl + O")) {
+	clickControl(t, tt, "完成")
+	if !tt.HasExactText(keyText("Ctrl + O")) {
 		t.Fatal(tt.Texts())
 	}
 	a.shutdown()

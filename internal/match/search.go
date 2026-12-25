@@ -40,10 +40,29 @@ var simplify = lazyregexp.New(`(?i)\s*(?:[（(\[][^()（）\[\]]{1,80}[）)\]]|(
 var primaryArtist = lazyregexp.New(`(?i)\s+(?:feat\.?|ft\.?|/)\s+|[；;、]`)
 
 func (c *Client) searchSource(ctx context.Context, name string, fn provider, q Query, more bool) ([]Candidate, SourceReport) {
-	return c.searchScored(ctx, name, fn, prepare(q), more)
+	return c.searchScored(ctx, name, fn, prepare(q), more, searchGoal{})
 }
 
-func (c *Client) searchScored(ctx context.Context, name string, fn provider, scoring scorer, more bool) ([]Candidate, SourceReport) {
+// The abbreviated query must still be judged against the original
+// track, with the same minimum and requested scope as the first lookup.
+type searchGoal struct {
+	scope   string
+	minimum int
+}
+
+func (g searchGoal) sufficient(source string, e Evidence) bool {
+	if e.Warning != "" || e.Total < g.minimum {
+		return false
+	}
+	if g.scope == OnlyLyrics {
+		return true
+	}
+	// Additional searches on a catalog without release IDs cannot
+	// supply those IDs. It may still provide recording-level lyrics.
+	return e.releaseIssue == "" && !e.otherRelease && (!e.unverifiedRelease || source != MusicBrainz)
+}
+
+func (c *Client) searchScored(ctx context.Context, name string, fn provider, scoring scorer, more bool, goal searchGoal) ([]Candidate, SourceReport) {
 	q := scoring.q
 	log := SourceReport{Name: name}
 	seen := map[string]bool{}
@@ -82,7 +101,7 @@ func (c *Client) searchScored(ctx context.Context, name string, fn provider, sco
 				similarity(simplify.ReplaceAllString(q.Title, ""), v.Title) < 90 {
 				continue
 			}
-			if evidence.Title >= 90 && (q.Artist == "" || evidence.Artist >= 80) && evidence.Warning == "" {
+			if evidence.Title >= 90 && (q.Artist == "" || evidence.Artist >= 80) && goal.sufficient(name, evidence) {
 				good = true
 			}
 			// Keep the evidence for this query on the value copy. Cached
@@ -115,6 +134,10 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 	if strings.TrimSpace(q.Title) == "" || utf8.RuneCountInString(q.Title)+utf8.RuneCountInString(q.Artist) > 512 {
 		return Result{Problems: []string{"请输入有效的曲名和艺术家"}}
 	}
+	return c.searchProviders(ctx, q, c.providers(scope, opt), opt, searchGoal{scope: scope}, retry, update)
+}
+
+func (c *Client) providers(scope string, opt Options) map[string]provider {
 	providers := map[string]provider{NetEase: c.netease}
 	if scope == OnlyLyrics || scope == All {
 		providers[LRCLib] = c.lrclib
@@ -135,9 +158,9 @@ func (c *Client) SearchWith(ctx context.Context, q Query, scope string, opt Opti
 			}
 		}
 	}
-	return c.searchProviders(ctx, q, providers, opt, retry, update)
+	return providers
 }
-func (c *Client) searchProviders(ctx context.Context, q Query, providers map[string]provider, opt Options, retry *Result, update func(Result)) Result {
+func (c *Client) searchProviders(ctx context.Context, q Query, providers map[string]provider, opt Options, goal searchGoal, retry *Result, update func(Result)) Result {
 	scoring := prepare(q)
 	out := Result{Total: len(providers)}
 	if retry != nil {
@@ -145,7 +168,7 @@ func (c *Client) searchProviders(ctx context.Context, q Query, providers map[str
 		// supplemental lookup failed. Retry may fail before returning any.
 		for _, v := range retry.List {
 			if providers[v.Source] != nil {
-				v.Score = scoring.compare(v.Query)
+				v.Score = scoring.assess(v)
 				out.List = append(out.List, v)
 			}
 		}
@@ -164,7 +187,7 @@ func (c *Client) searchProviders(ctx context.Context, q Query, providers map[str
 	jobs := make(chan part, len(providers))
 	for name, fn := range providers {
 		go func() {
-			list, report := c.searchScored(ctx, name, fn, scoring, opt.Smart)
+			list, report := c.searchScored(ctx, name, fn, scoring, opt.Smart, goal)
 			jobs <- part{list, report}
 		}()
 	}
@@ -226,6 +249,7 @@ func Group(list []Candidate) [][]Candidate {
 	type group struct {
 		first, count int
 		isrc         string
+		ids          EditionIDs
 	}
 	buckets := make(map[release][]int)
 	var groups []group
@@ -234,6 +258,7 @@ func Group(list []Candidate) [][]Candidate {
 		c := &list[i]
 		key := release{}
 		isrc := canonical(c.ISRC)
+		ids := c.Edition()
 		// A user needs to see the separate edition or position when
 		// automation requested that decision, even behind a leading hit
 		// from an unrelated catalogue with identical text.
@@ -247,7 +272,7 @@ func Group(list []Candidate) [][]Candidate {
 				g := &groups[j]
 				a := &list[g.first]
 				if a.Millis-c.Millis > 2000 || c.Millis-a.Millis > 2000 || variant(a.Title, c.Title) ||
-					isrc != "" && g.isrc != "" && g.isrc != isrc {
+					isrc != "" && g.isrc != "" && g.isrc != isrc || !g.ids.include(ids, false) {
 					continue
 				}
 				id = j
@@ -258,7 +283,7 @@ func Group(list []Candidate) [][]Candidate {
 			}
 		}
 		if id == len(groups) {
-			groups = append(groups, group{first: i})
+			groups = append(groups, group{first: i, ids: ids})
 		}
 		groups[id].count++
 		if isrc != "" {

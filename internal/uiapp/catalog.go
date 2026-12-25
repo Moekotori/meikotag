@@ -398,12 +398,12 @@ func (a *App) emptyResults() {
 					switch a.filter.Get() {
 					case "dirty":
 						return "没有未保存的草稿"
-					case "lyrics":
-						return "没有缺少歌词的曲目"
-					case "cover":
-						return "没有缺少封面的曲目"
-					case "tags":
-						return "没有标签不全的曲目"
+					case "hasLyrics":
+						return "还没有曲目包含歌词原文"
+					case "hasCover":
+						return "还没有曲目包含封面"
+					case "lyrics", "cover", "tags", "missingTitle", "missingArtist", "missingAlbum":
+						return "没有" + a.filterTitle() + "的曲目"
 					default:
 						return "当前列表为空"
 					}

@@ -90,6 +90,7 @@ func (c *Client) lyric(ctx context.Context, cand *Candidate) error {
 }
 
 type Resolved struct {
+	ambiguousFallback                         bool
 	WordSource                                string
 	Candidate                                 Candidate
 	Cover                                     []byte

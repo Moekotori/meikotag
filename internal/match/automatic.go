@@ -18,6 +18,9 @@ func Threshold(value int) int {
 // Only skip an unattended lookup when no remote result can pass compare.
 // Manual searches still run so the user can correct the query and choose.
 func (q Query) ReviewBeforeSearch(minimum int) string {
+	if q.IDs.recordingAmbiguous {
+		return "已有录音标识冲突，请先核对扩展标签"
+	}
 	if canonical(q.Title) == "" {
 		return "缺少曲名"
 	}
@@ -83,13 +86,21 @@ func Automatic(list []Candidate, threshold int, lyricsOnly bool) (Candidate, str
 	// A lead result without an ISRC must not hide two different ISRCs
 	// among its close competitors. Check the full duration spread, too.
 	isrc := a.ISRC
+	ids := a.Edition()
+	pins := a.Score.confirmed
+	if lyricsOnly {
+		pins &= recordingField
+	}
 	shortest, longest := a.Millis, a.Millis
 	for _, b := range list[1:] {
 		if a.Score.Total-b.Score.Total >= 4 {
 			break
 		}
+		if pins&b.Score.rejected != 0 {
+			continue
+		}
 		shortest, longest = min(shortest, b.Millis), max(longest, b.Millis)
-		if longest-shortest > 2500 || !samePressing(a, b, lyricsOnly) ||
+		if longest-shortest > 2500 || !ids.include(b.Edition(), lyricsOnly) || !samePressing(a, b, lyricsOnly) ||
 			isrc != "" && b.ISRC != "" && !sameText(isrc, b.ISRC) {
 			return Candidate{}, "多个相近版本"
 		}
@@ -101,7 +112,7 @@ func Automatic(list []Candidate, threshold int, lyricsOnly bool) (Candidate, str
 }
 
 func samePressing(a, b Candidate, lyricsOnly bool) bool {
-	if a.Edition().Conflict(b.Edition(), lyricsOnly) != "" || !lyricsOnly && b.Score.releaseIssue != "" {
+	if !lyricsOnly && b.Score.releaseIssue != "" {
 		return false
 	}
 	if a.Score.Version != b.Score.Version {

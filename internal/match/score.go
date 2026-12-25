@@ -31,7 +31,7 @@ type Candidate struct {
 	ArtURL                                        string
 	Lyrics, Translation, Romanization, WordLyrics string
 	Score                                         Evidence
-	deferred                                      *Query
+	deferred                                      *deferredSearch
 	ambiguousRelease, ambiguousPosition           bool
 }
 type Evidence struct {
@@ -42,6 +42,7 @@ type Evidence struct {
 	releaseIssue                          string
 	explicitRelease, unverifiedRelease    bool
 	ExactISRC                             bool
+	confirmed, rejected                   idFields
 }
 
 var trackIndex = lazyregexp.New(`^\s*(?:\d{1,2}[-.])?\d{1,3}[\s._-]+`)
@@ -52,7 +53,8 @@ func FromTrack(r media.Record) Query {
 	q := Query{IDs: EditionOf(r.Tags), Title: r.Title, Artist: r.Artist, Album: r.Album, Millis: r.Millis, ISRC: r.Tags.First("ISRC")}
 	if len(r.Tags["ISRC"]) > 1 {
 		q.ISRC = uniqueISRC(r.Tags["ISRC"], "")
-		q.IDs.Ambiguous = q.IDs.Ambiguous || q.ISRC == ""
+		q.IDs.recordingAmbiguous = q.IDs.recordingAmbiguous || q.ISRC == ""
+		q.IDs.Ambiguous = q.IDs.Ambiguous || q.IDs.recordingAmbiguous
 	}
 	if q.Artist == "" && q.Title != "" && r.Path != "" {
 		// Only trust the other half of a filename if the tagged title
@@ -298,6 +300,9 @@ func sortScored(list []Candidate) {
 				return -1
 			}
 			return 1
+		}
+		if n := cmp.Compare(b.Score.confirmed&recordingField, a.Score.confirmed&recordingField); n != 0 {
+			return n
 		}
 		if a.Score.ExactISRC != b.Score.ExactISRC {
 			if a.Score.ExactISRC {

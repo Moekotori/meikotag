@@ -36,7 +36,7 @@ func (p *reviewPlan) visibleRows(show int, workbench bool) []int {
 	return ids
 }
 
-func (p *reviewPlan) reviewList(which *ui.Signal[int], totals [3]int, workbench bool) {
+func (p *reviewPlan) reviewList(a *App, which *ui.Signal[int], totals [3]int, workbench bool) {
 	ui.Column().Style(s.Width(s.Percent(43)), s.Background(mist), s.BorderWidth(0, 1, 0, 0), s.BorderColor(line)).Children(func() {
 		ui.Row().Style(s.Height(41), s.NoShrink(true), s.Padding(0, 12), rowline).Children(func() {
 			if workbench {
@@ -73,6 +73,9 @@ func (p *reviewPlan) reviewList(which *ui.Signal[int], totals [3]int, workbench 
 			if !slices.Contains(ids, p.focus.Peek()) {
 				p.focus.Set(ids[0])
 			}
+			ui.Row().Style(s.Height(34), s.NoShrink(true), s.Padding(0, 11), rowline).Children(func() {
+				p.filteredSelection(a, ids)
+			})
 			list := ui.List(ids, func(i int) int { return i }, p.renderPlanRow)
 			list.RowHeight(62).Select(p.focus).SelectionColor(tint).Style(grow).Label("待处理文件")
 		})
@@ -83,7 +86,7 @@ func (p *reviewPlan) renderPlanRow(i int, row ui.ListRow) {
 	r := &p.rows[i]
 	name := filepath.Base(r.original.Path)
 	ui.Row().Style(s.Height(62), s.Padding(0, 11), s.Gap(9), rowline, s.When(row.Selected, s.Background(tint)), s.Hover(s.Background(hover))).Children(func() {
-		selected := ui.NewSignal(r.selected)
+		selected := ui.NewSignal(r.selected && r.ready())
 		ui.Watch(func() bool { p.rev.Get(); p.editing.Get(); return r.selected && r.ready() }, func(v, _ bool) { selected.Set(v) })
 		ui.Checkbox(selected, "").Label("勾选文件 " + name).OnChange(func() { p.choose(i, selected.Peek()) }).Disabled(func() bool { p.rev.Get(); p.editing.Get(); return !r.ready() })
 		ui.Column().Style(grow, s.Gap(4)).Children(func() {

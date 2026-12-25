@@ -122,7 +122,7 @@ func (r *planFile) ready() bool {
 		return true
 	}
 	for k := range r.proposal.Tags {
-		if !r.omitted[k] && !r.omitted[r.gainTargets[k]] {
+		if target := r.gainTargets[k]; !r.omitted[k] && (target == "" || !r.omitted[target]) {
 			return true
 		}
 	}

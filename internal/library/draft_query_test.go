@@ -53,6 +53,10 @@ func TestDraftMembership(t *testing.T) {
 	check(Query{Text: "归途", Filter: "cover"}, 2)
 	check(Query{Text: "星海", Filter: "cover"}, 3)
 	check(Query{Filter: "lyrics", Desc: true}, 3, 2)
+	check(Query{Filter: "hasLyrics"}, 1)
+	check(Query{Filter: "hasCover", Text: "星海"}, 1)
+	check(Query{Filter: "missingArtist", Text: "归途"}, 2)
+	check(Query{Filter: "missingAlbum"})
 	check(Query{Filter: "tags"}, 2)
 	if s.FTS() {
 		check(Query{Text: "CAFE 明灯 MP3"}, 1)
@@ -61,4 +65,38 @@ func TestDraftMembership(t *testing.T) {
 	check(Query{Text: "星海"}, 1, 3)
 	check(Query{Text: "暮色"})
 	check(Query{Filter: "dirty", Text: "主唱 夜"}, 1)
+}
+
+func TestSidebarTagFilters(t *testing.T) {
+	s := newStore(t)
+	data := []media.Summary{
+		{ID: 1, Path: "a.mp3", LibraryTitle: "来自曲库", Artist: "甲", Album: "春", HasLyrics: true},
+		{ID: 2, Path: "b.mp3", Title: "月", Album: "夏", HasCover: true},
+		{ID: 3, Path: "c.mp3", Title: "夜", Artist: "乙"},
+	}
+	if err := s.Put(data); err != nil {
+		t.Fatal(err)
+	}
+	// Still incomplete, but the missing field changes from title to album.
+	view := ProjectDraft(data[0], media.Tags{"TITLE": {"星"}, "ALBUM": nil}, true, false)
+	for _, tc := range []struct {
+		filter        string
+		saved, edited []int64
+	}{
+		{"missingTitle", []int64{1}, nil},
+		{"missingArtist", []int64{2}, []int64{2}},
+		{"missingAlbum", []int64{3}, []int64{3, 1}},
+		{"hasLyrics", []int64{1}, []int64{1}},
+		{"hasCover", []int64{2}, []int64{2}},
+	} {
+		q := Query{Filter: tc.filter, Desc: true}
+		r, err := s.Query(t.Context(), q)
+		if err != nil || !slices.Equal(r.IDs.All(), tc.saved) {
+			t.Fatalf("%s saved: %v, %v", tc.filter, r.IDs.All(), err)
+		}
+		r, err = s.QueryWithDrafts(t.Context(), q, []int64{1}, view)
+		if err != nil || !slices.Equal(r.IDs.All(), tc.edited) {
+			t.Fatalf("%s edited: %v, %v", tc.filter, r.IDs.All(), err)
+		}
+	}
 }

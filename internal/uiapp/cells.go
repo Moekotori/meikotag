@@ -142,6 +142,8 @@ func (a *App) gridDialog(w *organizer, panel ui.Element) {
 	}
 	ui.Row().Style(s.Gap(12), s.NoShrink(true)).Children(func() {
 		ui.Text(fmt.Sprintf("剪贴板 %d 行 × %d 列", len(g.rows), len(g.columns))).Style(subhead, grow)
+		selectAllFlags("全部跳过", g.skip).Tooltip("勾选跳过所有列，取消勾选启用所有列")
+		action("", "全部启用", ghost, func() { setFlags(g.skip, false) }).Style(smallStyle)
 		ui.Checkbox(g.header, "首行为列名")
 		action("table-2", "按首行映射", ghost, func() {
 			g.header.Set(true)

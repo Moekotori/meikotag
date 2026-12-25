@@ -103,6 +103,11 @@ func TestSameStampConflictingDraft(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyS)
 	eventually(t, tt, func() bool { return a.conflict.Peek() != nil && tt.HasText("Gamma") })
 	tt.Advance(time.Second)
+	clickControl(t, tt, "保留全部草稿")
+	if !tt.Checked("曲名") || !tt.Checked("专辑") {
+		t.Fatal("conflict fields not selected")
+	}
+	clickControl(t, tt, "保留全部草稿")
 	if e = tt.Click("曲名"); e != nil {
 		t.Fatal(e)
 	}

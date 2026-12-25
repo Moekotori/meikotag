@@ -8,6 +8,10 @@ import (
 )
 
 func (a *App) showAbout() {
+	a.c.CloseToast("version-update")
+	if a.aboutVisible() {
+		return
+	}
 	a.updates.open.Set(true)
 }
 
@@ -16,8 +20,10 @@ func (a *App) aboutVisible() bool {
 }
 
 func (a *App) aboutDialog(panel ui.Element) {
-	panel.Style(s.Width(496), s.MaxHeight(s.Percent(94)), s.Padding(23), s.Gap(19), s.Radius(13), enter)
-	a.aboutContent(true)
+	panel.Style(s.Width(520), s.MaxWidth(s.Percent(94)), s.MaxHeight(s.Percent(94)), s.Padding(0), s.Radius(16), enter)
+	ui.ScrollView().Style(s.MinHeight(0), s.Padding(23), s.Gap(16)).Children(func() {
+		a.aboutContent(true)
+	})
 }
 
 func (a *App) aboutContent(dialog bool) {
@@ -51,44 +57,9 @@ func (a *App) aboutContent(dialog bool) {
 			ui.Text(workshopUpdateNotice).Style(label, s.FontSize(13), s.TextColor(muted))
 			return
 		}
-		ui.Row().Style(s.Gap(9)).Children(func() {
-			ui.Text("版本更新").Style(subhead)
-			ui.Spacer()
-			action("", "发布页", ghost, func() {
-				if r := u.release.Peek(); r != nil {
-					open(r.Page())
-					return
-				}
-				open(update.Releases)
-			}).Style(smallStyle, s.TextColor(blue))
-		})
-		ui.Text(u.message).Style(label, s.FontSize(13), s.TextColor(muted))
+		a.updateCard(open)
 		a.downloadSource()
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.Checkbox(u.auto, "启动时自动检查更新").OnChange(a.autoUpdateChanged)
-			ui.Spacer()
-			ui.Dynamic(func() {
-				switch u.phase.Get() {
-				case checking, installing:
-					ui.Spinner()
-					action("", "取消", button, func() { u.cancel() })
-				case installed:
-					action("refresh-cw", "立即重启", primary, a.restartUpdated)
-				default:
-					if r := u.release.Get(); r != nil {
-						if !update.CanInstall {
-							action("download", "浏览器下载", primary, func() { open(r.PackageURL()) })
-							return
-						}
-						action("download", "下载并安装", primary, a.installUpdate).Disabled(func() bool {
-							return u.source.Get() == update.Custom && !validMirror(u.mirror.Get())
-						})
-					} else {
-						action("refresh-cw", "检查更新", button, func() { a.checkUpdate(false) })
-					}
-				}
-			})
-		})
+		ui.Checkbox(u.auto, "启动时自动检查更新").OnChange(a.autoUpdateChanged)
 		a.autoInstallChoice()
 	})
 	ui.Show(a.echoVisible, func() {

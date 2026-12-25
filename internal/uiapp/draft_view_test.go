@@ -34,7 +34,14 @@ func TestDraftListAndCounts(t *testing.T) {
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.counts.Peek() == before })
 	a.c.Post(func() { a.draftHistory(true) })
 	eventually(t, tt, func() bool { return a.current.Peek() != nil && a.counts.Peek() == after })
-	for _, f := range []string{"lyrics", "cover", "tags"} {
+	for _, name := range []string{"有歌词", "有封面"} {
+		clickControl(t, tt, name)
+		eventually(t, tt, func() bool { return !a.querying.Peek() && a.ids.Peek().Len() == 1 })
+		if ui.Untrack(a.filterTitle) != name || ui.Untrack(func() int { return a.navCount(a.filter.Peek()) }) != 1 {
+			t.Fatal("draft missing from sidebar", name)
+		}
+	}
+	for _, f := range []string{"lyrics", "cover", "tags", "missingTitle", "missingArtist", "missingAlbum"} {
 		a.c.Post(func() { a.filter.Set(f) })
 		tt.Frame()
 		eventually(t, tt, func() bool { return a.filter.Peek() == f && !a.querying.Peek() && a.ids.Peek().Len() == 0 })

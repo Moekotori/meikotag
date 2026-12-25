@@ -111,13 +111,27 @@ func (c *Client) RoutedPatch(ctx context.Context, r media.Record, results Result
 func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Result, scope string, opt Options, threshold int, emptyOnly bool) (RoutedProposal, error) {
 	var missing []string
 	out := media.Patch{Tags: media.Tags{}}
-	if emptyOnly && Covered(scope, r) {
-		return RoutedProposal{Patch: out, Approved: true}, nil
-	}
 	scope, opt = opt.ForFill(scope, r, emptyOnly)
+	// A working tags provider can mask an outage on the selected lyrics
+	// or artwork provider. Keep the item retryable, without changing routes.
+	for _, report := range results.Reports {
+		if report.Error == "" || report.Count != 0 {
+			continue
+		}
+		for _, kind := range opt.Routes.categories(scope) {
+			if report.Name != "" && opt.Routes.source(kind) == report.Name && supports(report.Name, kind, opt) {
+				return RoutedProposal{}, fmt.Errorf("%s · %s", report.Name, report.Error)
+			}
+		}
+	}
 	picks, reason := opt.Routes.pick(results.List, scope, opt, threshold)
 	if reason != "" {
 		return RoutedProposal{Note: reason}, nil
+	}
+	if emptyOnly && Covered(scope, r) {
+		// A forced search still checks the chosen recording, but need not
+		// download content the user explicitly protected.
+		return RoutedProposal{Patch: out, Approved: true}, nil
 	}
 	// Resolving cover art already loads the recording's album metadata.
 	// Reuse that result for tags when both routes chose this exact item.
@@ -141,7 +155,8 @@ func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Resu
 		return RoutedProposal{}, err
 	}
 	if shared {
-		resultsByKind[OnlyTags] = &Resolved{Candidate: resultsByKind[OnlyCover].Candidate}
+		d := resultsByKind[OnlyCover]
+		resultsByKind[OnlyTags] = &Resolved{Candidate: d.Candidate, detailProblem: d.detailProblem}
 	}
 	var notes []string
 	for _, kind := range kinds {
@@ -161,6 +176,19 @@ func (c *Client) ProposeRouted(ctx context.Context, r media.Record, results Resu
 		}
 		if opt.Routes.source(kind) == "" {
 			d = c.Complete(ctx, d, results.List, kind, threshold, r, emptyOnly)
+			if d.ambiguousFallback {
+				return RoutedProposal{Note: supplementConflict}, nil
+			}
+			// A replacement for an unpinned category must still agree with
+			// every other selected source, including earlier replacements.
+			if picked := picks[kind]; picked.ID != d.Candidate.ID || picked.Source != d.Candidate.Source {
+				for other, peer := range picks {
+					if other != kind && !sameRecording(peer, d.Candidate) {
+						return RoutedProposal{Note: supplementConflict}, nil
+					}
+				}
+				picks[kind] = d.Candidate
+			}
 		}
 		if m := d.Missing(kind, r, emptyOnly); m != "" && !(kind == OnlyLyrics && d.WordSource == AMLL && d.Candidate.WordLyrics != "") {
 			missing = append(missing, m)

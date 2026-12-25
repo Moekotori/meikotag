@@ -69,7 +69,12 @@ func (j job) profile() string {
 	if j.source != webSource || j.scope == "" {
 		return ""
 	}
-	profile := "web/1/" + j.scope + "/" + strconv.FormatBool(j.emptyOnly)
+	// Version 1 did not record the acceptance threshold. An old result
+	// cannot establish that this song passed the user's current minimum.
+	profile := "web/2/" + j.scope + "/" + strconv.FormatBool(j.emptyOnly) + "/" + strconv.Itoa(match.Threshold(j.threshold))
+	if j.hideEcho {
+		profile += "/no-echo"
+	}
 	if j.skipInstrumental {
 		profile += "/skip-instrumental"
 	}

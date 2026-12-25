@@ -30,16 +30,17 @@ const (
 )
 
 type Client struct {
-	http      *http.Client
-	mu        sync.Mutex
-	last      map[string]time.Time
-	lanes     map[string]*hostLane
-	slots     chan struct{}
-	pending   map[requestKey]*pendingRead
-	cache     map[string]entry
-	covers    []coverEntry
-	bodies    map[requestKey]bodyEntry
-	bodyBytes int
+	http          *http.Client
+	mu            sync.Mutex
+	last          map[string]time.Time
+	lanes         map[string]*hostLane
+	slots         chan struct{}
+	pending       map[requestKey]*pendingRead
+	cache         map[string]entry
+	covers        []coverEntry
+	bodies        map[requestKey]bodyEntry
+	bodyBytes     int
+	portraitRetry time.Time
 }
 type entry struct {
 	until time.Time
@@ -66,7 +67,7 @@ func NewClient() *Client {
 }
 func allowed(host string) bool {
 	switch host {
-	case "c.y.qq.com", "y.gtimg.cn", "raw.githubusercontent.com", "i.discogs.com", "i.discogsusercontent.com":
+	case "api.deezer.com", "cdn-images.dzcdn.net", "c.y.qq.com", "y.gtimg.cn", "raw.githubusercontent.com", "i.discogs.com", "i.discogsusercontent.com":
 		return true
 	case "music.163.com", "lrclib.net", "musicbrainz.org", "itunes.apple.com", "coverartarchive.org", "archive.org":
 		return true

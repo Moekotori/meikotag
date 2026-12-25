@@ -1,6 +1,7 @@
 package uiapp
 
 import (
+	"context"
 	"strconv"
 
 	s "github.com/egoist/mygo/style"
@@ -8,12 +9,18 @@ import (
 	"meikotag/internal/echo"
 )
 
-// Freeze the destination and selection before leaving the picker. A nil
-// selection means the ECHO scope, never the current MeikoTag search results.
+// A nil selection always means the ECHO scope, never the current MeikoTag
+// search results. Only the whole-library shortcut starts without a source.
 type echoAnalysisRequest struct {
 	src   echo.Source
 	scope echo.Scope
 	ids   []int64
+}
+
+const wholeEchoTip = "分析整个 ECHO 曲库的 BPM 和响度，逐首写回，无需先导入"
+
+func (a *App) analyzeWholeEcho() {
+	a.confirmAnalysis(echo.Source{}, echo.Scope{Kind: "all", Name: "全部本地音乐"}, nil)
 }
 
 func (a *App) confirmAnalysis(src echo.Source, scope echo.Scope, ids []int64) {
@@ -23,14 +30,62 @@ func (a *App) confirmAnalysis(src echo.Source, scope echo.Scope, ids []int64) {
 	a.echoAnalysis.Set(&echoAnalysisRequest{src: src, scope: scope, ids: ids})
 }
 
+// Skip the playlist, folder and album queries for the fixed all-tracks scope.
+func (a *App) wholeEchoSource(ready *ui.Signal[echo.Source]) {
+	ctx, cancel := context.WithCancel(a.ctx)
+	ui.OnCleanup(cancel)
+	current, remember := a.echoSourceField(ctx, echo.Source{})
+	errText := ui.NewSignal("")
+	ui.Watch(current.Get, func(src, _ echo.Source) {
+		ready.Set(echo.Source{})
+		errText.Set("")
+		if src.Path == "" {
+			return
+		}
+		check, stop := context.WithCancel(ctx)
+		ui.OnCleanup(stop)
+		go func() {
+			c, err := echo.Open(src)
+			if err == nil {
+				c.Close()
+			}
+			a.c.Post(func() {
+				if check.Err() != nil || current.Peek() != src || a.hideEcho.Peek() {
+					return
+				}
+				if err != nil {
+					errText.Set(err.Error())
+					return
+				}
+				remember(src)
+				ready.Set(src)
+			})
+		}()
+	})
+	ui.Show(func() bool { return errText.Get() != "" }, func() {
+		ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger))
+	})
+}
+
 func (a *App) echoAnalysisDialog(req *echoAnalysisRequest, panel ui.Element) {
 	closeDialog := func() { a.echoAnalysis.Set(nil) }
 	panel.Style(s.Width(510), s.MaxWidth(s.Percent(93)), s.Padding(24), s.Gap(16), s.Radius(16), enter)
-	dialogTitle("audio-lines", "分析并写回 ECHO", closeDialog)
-	ui.Column().Style(s.Gap(5)).Children(func() {
-		ui.Text(req.scope.Name).Style(subhead).Tooltip(req.scope.Name)
-		ui.Text(req.src.Path).Style(caption, s.SingleLine(false), s.MaxLines(2)).Tooltip(req.src.Path)
-	})
+	source := ui.NewSignal(req.src)
+	whole := req.src.Path == "" && req.scope.Kind == "all" && req.ids == nil
+	if whole {
+		dialogTitle("audio-lines", "分析整个 ECHO 曲库", closeDialog)
+		ui.Column().Style(s.Gap(7)).Children(func() {
+			a.wholeEchoSource(source)
+		})
+		ui.Text("全部本地音乐 · 不受当前选曲和筛选影响").Style(subhead).
+			Tooltip("跳过音游、远程、缺失、隐藏的歌曲和 CUE 分轨")
+	} else {
+		dialogTitle("audio-lines", "分析并写回 ECHO", closeDialog)
+		ui.Column().Style(s.Gap(5)).Children(func() {
+			ui.Text(req.scope.Name).Style(subhead).Tooltip(req.scope.Name)
+			ui.Text(req.src.Path).Style(caption, s.SingleLine(false), s.MaxLines(2)).Tooltip(req.src.Path)
+		})
+	}
 	bpm, loud := ui.NewSignal(true), ui.NewSignal(true)
 	workers := ui.NewSignal(strconv.Itoa(a.choices.EchoAnalysisWorkers))
 	ui.Column().Style(s.Background(soft), s.Padding(15), s.Gap(12), s.Radius(10)).Children(func() {
@@ -53,6 +108,9 @@ func (a *App) echoAnalysisDialog(req *echoAnalysisRequest, panel ui.Element) {
 		}
 	})
 	note := "只补缺失项，不改动音乐文件和草稿。停止后保留已写回的结果。"
+	if whole {
+		note = "无需导入，逐首将缺失的结果写回 ECHO。不改动音乐文件和草稿。停止后保留已写回的结果。"
+	}
 	if req.ids != nil {
 		note += "未关联的歌曲按完整路径匹配，关联保存在 MeikoTag。"
 	}
@@ -64,12 +122,17 @@ func (a *App) echoAnalysisDialog(req *echoAnalysisRequest, panel ui.Element) {
 		ui.Spacer()
 		action("", "取消", button, closeDialog)
 		action("", "开始分析", primary, func() {
+			run := *req
+			run.src = source.Peek()
+			if run.src.Path == "" {
+				return
+			}
 			n, _ := strconv.Atoi(workers.Peek())
 			opts := echo.AnalysisOptions{BPM: bpm.Peek(), Loudness: loud.Peek(), Workers: n}
 			closeDialog()
-			a.runEchoAnalysis(req, opts)
+			a.runEchoAnalysis(&run, opts)
 		}).Disabled(func() bool {
-			return !bpm.Get() && !loud.Get() || a.scanning.Get() || a.writing.Get() || a.hideEcho.Get()
+			return source.Get().Path == "" || !bpm.Get() && !loud.Get() || a.echoBusy()
 		})
 	})
 }

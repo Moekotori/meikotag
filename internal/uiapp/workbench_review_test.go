@@ -136,6 +136,14 @@ func TestWorkbenchRuleChoices(t *testing.T) {
 	tt.Advance(time.Second)
 	clickControl(t, tt, "拆分流派并去重")
 	eventually(t, tt, func() bool { return tt.HasText("多值去重") })
+	clickControl(t, tt, "全部停用")
+	if tt.Checked("启用操作 1") || tt.Checked("启用操作 2") {
+		t.Fatal("steps not disabled")
+	}
+	clickControl(t, tt, "全部启用")
+	if !tt.Checked("启用操作 1") || !tt.Checked("启用操作 2") {
+		t.Fatal("steps not enabled")
+	}
 	clickControl(t, tt, "存为预设")
 	if err := tt.Focus("预设名称"); err != nil {
 		t.Fatal(err)
@@ -176,6 +184,17 @@ func TestWorkbenchSingleReview(t *testing.T) {
 	if ui.Untrack(a.plan.Peek().selectedCount) > 0 {
 		t.Fatal("clear was preselected")
 	}
+	clickControl(t, tt, "全选字段")
+	tt.Advance(time.Second)
+	if a.prompt.Peek() == nil || tt.Checked("全选字段") {
+		t.Fatal("clearing a field needs confirmation")
+	}
+	clickControl(t, tt, "勾选全部字段")
+	tt.Advance(time.Second)
+	if !tt.Checked("保留修改 流派") || !tt.Checked("保留修改 专辑") {
+		t.Fatal("select all did not update the single-song review")
+	}
+	clickControl(t, tt, "全选字段")
 	clickControl(t, tt, "保留修改 专辑")
 	clickControl(t, tt, "暂存所选")
 	eventually(t, tt, func() bool { return len(a.drafts) == 1 })

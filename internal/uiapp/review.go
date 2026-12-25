@@ -125,12 +125,18 @@ func (a *App) reviewDraft(e *editor, panel ui.Element, close func()) {
 		v.show(panel, func() { full.Set(nil) })
 	})
 	dialogTitle("pen-line", "查看更改", close)
-	ui.Text(func() string {
-		if n := pending.Len(); n > 0 {
-			return e.record.DisplayTitle() + "  ·  将还原 " + count(n) + " 项，保留 " + count(len(keys)-n) + " 项"
-		}
-		return e.record.DisplayTitle() + "  ·  " + count(len(keys)) + " 项未保存"
-	}).Style(label).Tooltip(e.record.Path)
+	ui.Row().Style(s.Gap(10), s.NoShrink(true)).Children(func() {
+		ui.Text(func() string {
+			if n := pending.Len(); n > 0 {
+				return e.record.DisplayTitle() + "  ·  将还原 " + count(n) + " 项，保留 " + count(len(keys)-n) + " 项"
+			}
+			return e.record.DisplayTitle() + "  ·  " + count(len(keys)) + " 项未保存"
+		}).Style(label, grow).Tooltip(e.record.Path)
+		action("rotate-ccw", "全部还原", ghost, func() { pending.Replace(keys...) }).
+			Style(smallStyle).Disabled(func() bool { return pending.Len() == len(keys) }).Tooltip("先标记全部字段，确认后还原")
+		action("", "撤销全部还原", ghost, func() { pending.Clear() }).
+			Style(smallStyle).Disabled(func() bool { return pending.Len() == 0 })
+	})
 	cols := s.Of(s.Padding(0, 10), s.Gap(14), s.NoShrink(true))
 	ui.Row().Style(cols, s.Height(32), rowline).Children(func() {
 		ui.Text("字段").Style(caption, s.Width(108))

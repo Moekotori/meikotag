@@ -15,58 +15,34 @@ import (
 	"meikotag/internal/media"
 )
 
-// Both entry points run this off the UI thread. A remembered path is
-// only a hint and must still pass the Steam database checks.
-func discoverEchoSources(lastPath string) ([]echo.Source, int) {
-	found := echo.Discover()
-	previous := slices.IndexFunc(found, func(s echo.Source) bool { return echo.SamePath(s.Path, lastPath) })
-	if previous < 0 && filepath.IsAbs(lastPath) && echo.IsSteamLibrary(lastPath) {
-		previous = len(found)
-		found = append(found, echo.Source{Path: lastPath, Name: filepath.Base(filepath.Dir(lastPath)) + " / " + filepath.Base(lastPath)})
-	}
-	return found, previous
-}
-
 func (a *App) echoPicker(panel ui.Element) {
-	panel.Style(s.Width(600), s.MaxWidth(600), s.Padding(26), s.Gap(15), s.Radius(18), enter)
+	browseAlbums := ui.NewSignal(false)
+	panel.Style(s.Width(600), s.MaxWidth(600), s.Padding(26), s.Gap(15), s.Radius(18), enter,
+		s.When(func() bool { return browseAlbums.Get() && a.c.Size().Get().Height < 760 }, s.Padding(18, 24), s.Gap(9)))
 	dialogTitle("audio-lines", "ECHO 曲库", func() { a.openEcho.Set(false) })
 	ids := a.echoSelection
 	ui.OnCleanup(func() { a.echoSelection = nil })
-	ui.Text("Steam 版 ECHO · 导入只读，分析结果写回所选曲库").Style(label)
-	sources := ui.NewSignalFunc([]echo.Source(nil), nil)
-	current := ui.NewSignal(a.echoStart)
+	ui.Text("头像显示在 ECHO「艺术家」页，点右上角「…」开启「头像优先」。").Style(label)
 	rangeList := ui.NewSignalFunc([]echo.Scope(nil), nil)
 	selected := ui.NewSignal("")
+	album := ui.NewSignal(echo.Album{})
 	scopeID := func(s echo.Scope) string { return s.Kind + "/" + s.Key }
-	names := map[string]string{}
+	scopes := map[string]echo.Scope{}
 	errText := ui.NewSignal("")
 	ctx, cancel := context.WithCancel(a.ctx)
 	ui.OnCleanup(cancel)
-	lastPath := a.choices.EchoPath
-	go func() {
-		found, previous := discoverEchoSources(lastPath)
-		a.c.Post(func() {
-			if ctx.Err() != nil {
-				return
-			}
-			for _, manual := range sources.Peek() {
-				if !slices.ContainsFunc(found, func(s echo.Source) bool { return echo.SamePath(s.Path, manual.Path) }) {
-					found = append(found, manual)
-				}
-			}
-			sources.Set(found)
-			if current.Peek().Path == "" && len(found) > 0 {
-				current.Set(found[max(0, previous)])
-			}
-		})
-	}()
+	current, remember := a.echoSourceField(ctx, a.echoStart)
 	ui.Watch(current.Get, func(src, _ echo.Source) {
+		album.Set(echo.Album{})
+		clear(scopes)
 		errText.Set("")
 		rangeList.Set(nil)
 		selected.Set("")
 		if src.Path == "" {
 			return
 		}
+		ctx, stop := context.WithCancel(ctx)
+		ui.OnCleanup(stop)
 		go func() {
 			c, e := echo.Open(src)
 			var choices []echo.Scope
@@ -85,18 +61,16 @@ func (a *App) echoPicker(panel ui.Element) {
 				if e != nil {
 					errText.Set(e.Error())
 					return
-				} else if !slices.ContainsFunc(sources.Peek(), func(s echo.Source) bool { return echo.SamePath(s.Path, src.Path) }) {
-					sources.Set(append(slices.Clone(sources.Peek()), src))
 				}
-				clear(names)
+				remember(src)
 				for _, v := range choices {
-					names[scopeID(v)] = v.Name
+					scopes[scopeID(v)] = v
 				}
 				rangeList.Set(choices)
 				if len(choices) > 0 {
 					id := scopeID(choices[0])
 					if len(ids) == 0 && echo.SamePath(src.Path, a.choices.EchoPath) {
-						if _, ok := names[a.choices.EchoScope]; ok {
+						if _, ok := scopes[a.choices.EchoScope]; ok {
 							id = a.choices.EchoScope
 						}
 					}
@@ -115,66 +89,65 @@ func (a *App) echoPicker(panel ui.Element) {
 			a.savePrefsSoon()
 		}
 	})
-	ui.Row().Style(s.Gap(12)).Children(func() {
-		ui.Text("曲库").Style(label, s.Width(52))
-		ui.Button("").Style(button, grow, s.Height(40)).Label("选择 ECHO 曲库").Children(func() {
-			ui.Text(func() string { return first(current.Get().Name, "请选择数据库") }).Style(grow, s.SingleLine(true))
-			icon("chevron-down", 15)
-		}).Menu(func(m *ui.Menu) {
-			for _, src := range sources.Peek() {
-				m.Item(src.Name).Subtitle(src.Path).Radio(src == current.Peek()).OnClick(func() { current.Set(src) })
-			}
-			if len(sources.Peek()) == 0 {
-				m.Item("未发现默认曲库，请点浏览").Disabled(true)
+	ui.Show(browseAlbums, func() {
+		a.echoAlbums(current, album, func() { browseAlbums.Set(false) })
+	}, func() {
+		ui.Row().Style(s.Gap(12)).Children(func() {
+			ui.Text("范围").Style(label, s.Width(52))
+			ui.SelectNamed(selected, func() []string {
+				var names []string
+				for _, choice := range rangeList.Get() {
+					names = append(names, scopeID(choice))
+				}
+				return names
+			}, func(key string) string {
+				if name := scopes[key].Name; name != "" {
+					return name
+				}
+				return "正在载入…"
+			}).Label("曲库范围").Style(grow, s.Height(40))
+			if len(ids) == 0 {
+				action("album", "专辑列表", gentle, func() { browseAlbums.Set(true) }).
+					Disabled(func() bool { return current.Get().Path == "" })
 			}
 		})
-		action("folder-open", "浏览", button, func() {
-			path := a.chooseFile("选择 Steam 版 ECHO 的 library.sqlite", []string{"sqlite"})
-			if path == "" {
+		ui.Show(func() bool { return errText.Get() != "" }, func() { ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger)) })
+		ui.Column().Style(s.Background(soft), s.Radius(10), s.Padding(14), s.Gap(7)).Children(func() {
+			if len(ids) > 0 {
+				ui.Text("关联歌曲、补全艺人头像或分析歌曲").Style(subhead)
+				ui.Text("按路径、大小和修改时间匹配。关联后的歌曲会跳过模板重命名。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
 				return
 			}
-			src := echo.Source{Name: filepath.Base(filepath.Dir(path)) + " / " + filepath.Base(path), Path: path}
-			current.Set(src)
+			ui.Text("只补缺失的头像、BPM 和响度").Style(subhead)
+			ui.Text("按艺人名查询网易云音乐和 Deezer，已有头像会保留。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body)).
+				Tooltip("跳过音游、远程、缺失、隐藏的歌曲和 CUE 分轨")
 		})
 	})
-	ui.Text(func() string { return current.Get().Path }).Style(caption)
-	ui.Row().Style(s.Gap(12)).Children(func() {
-		ui.Text("范围").Style(label, s.Width(52))
-		ui.SelectNamed(selected, func() []string {
-			var names []string
-			for _, choice := range rangeList.Get() {
-				names = append(names, scopeID(choice))
+	choice := func() echo.Scope {
+		if browseAlbums.Get() {
+			x := album.Get()
+			if x.Local == 0 || x.ID == "" {
+				return echo.Scope{}
 			}
-			return names
-		}, func(key string) string {
-			if name := names[key]; name != "" {
-				return name
-			}
-			return "正在载入…"
-		}).Label("曲库范围").Style(grow, s.Height(40))
-	})
-	ui.Show(func() bool { return errText.Get() != "" }, func() { ui.Text(errText).Style(s.FontSize(13), s.TextColor(danger)) })
-	ui.Column().Style(s.Background(soft), s.Radius(10), s.Padding(14), s.Gap(7)).Children(func() {
-		if len(ids) > 0 {
-			ui.Text("关联歌曲或分析 BPM 和响度").Style(subhead)
-			ui.Text("按路径、大小和修改时间匹配。关联后的歌曲会跳过模板重命名。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body))
-			return
+			return echo.Scope{Kind: "album", Key: x.ID, Name: echoAlbumName(x)}
 		}
-		ui.Text("BPM 分析与响度分析").Style(subhead)
-		ui.Text("可直接补齐本地歌曲缺失的分析结果，无需先导入。").Style(s.FontSize(13), s.LineHeight(1.55), s.TextColor(body)).
-			Tooltip("跳过音游、远程、缺失、隐藏的歌曲和 CUE 分轨")
-	})
-	disabled := func() bool { return len(rangeList.Get()) == 0 || a.scanning.Get() || a.writing.Get() }
+		return scopes[selected.Get()]
+	}
+	disabled := func() bool { return choice().Kind == "" || a.scanning.Get() || a.writing.Get() }
 	ui.Row().Style(s.Gap(10), s.Justify(s.End)).Children(func() {
 		action("", "取消", button, func() { a.openEcho.Set(false) })
+		action("artist", "补全艺人头像", gentle, func() {
+			if scope := choice(); scope.Kind != "" {
+				src := current.Peek()
+				a.openEcho.Set(false)
+				a.fillPortraits(src, scope, ids)
+			}
+		}).Disabled(disabled).Tooltip(portraitTip)
 		action("audio-lines", "分析并回传…", gentle, func() {
-			for _, choice := range rangeList.Peek() {
-				if scopeID(choice) == selected.Peek() {
-					src := current.Peek()
-					a.openEcho.Set(false)
-					a.confirmAnalysis(src, choice, ids)
-					return
-				}
+			if scope := choice(); scope.Kind != "" {
+				src := current.Peek()
+				a.openEcho.Set(false)
+				a.confirmAnalysis(src, scope, ids)
 			}
 		}).Disabled(disabled)
 		if len(ids) > 0 {
@@ -186,12 +159,9 @@ func (a *App) echoPicker(panel ui.Element) {
 			return
 		}
 		action("arrow-right", "导入到曲库", primary, func() {
-			for _, choice := range rangeList.Peek() {
-				if scopeID(choice) == selected.Peek() {
-					a.openEcho.Set(false)
-					a.importEcho(current.Peek(), choice)
-					return
-				}
+			if scope := choice(); scope.Kind != "" {
+				a.openEcho.Set(false)
+				a.importEcho(current.Peek(), scope)
 			}
 		}).Disabled(disabled)
 	})

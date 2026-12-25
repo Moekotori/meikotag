@@ -101,6 +101,14 @@ func (a *App) rulesDialog(req *sheetRequest, panel ui.Element) {
 				ui.Text("依次执行").Style(subhead)
 				ui.Text("上一步的结果会传给下一步").Style(caption)
 				ui.Spacer()
+				if len(f.steps) > 1 {
+					flags := make([]*ui.Signal[bool], len(f.steps))
+					for i := range f.steps {
+						flags[i] = f.steps[i].on
+					}
+					selectAllFlags("全部启用", flags).Tooltip("启用或停用全部操作，保留匹配条件")
+					action("", "全部停用", ghost, func() { setFlags(flags, false) }).Style(smallStyle)
+				}
 				action("plus", "添加操作", ghost, func() {
 					f.steps = append(f.steps, lineFor("TITLE", "trim", "", "", false))
 					f.rev.Update(inc)

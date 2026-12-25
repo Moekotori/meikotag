@@ -277,9 +277,14 @@ func (a *App) lyricEditor(e *editor) {
 				}
 				return n
 			}).Label("歌词轨道").Style(grow, s.Height(34), s.FontSize(13))
-			action("upload", "导入", button, func() {
+			importFile := func() {
 				a.importLyrics(e, a.chooseFile("选择歌词文件", lyrics.Extensions), "")
-			}).Style(smallStyle, s.Height(33))
+			}
+			ui.Show(func() bool { return a.c.Size().Get().Width < 1240 }, func() {
+				tool("upload", "导入", importFile).Tooltip("导入歌词")
+			}, func() {
+				action("upload", "导入", button, importFile).Style(smallStyle, s.Height(34))
+			})
 			tool("download", "导出歌词", nil).Disabled(func() bool {
 				e.fields.Get()
 				return firstValue(e.values(e.lyricKey.Get())) == ""
@@ -344,6 +349,8 @@ func (a *App) lyricEditor(e *editor) {
 				})
 				m.Item("还原此轨").Disabled(!changed).OnClick(func() { a.apply(e, media.Patch{Tags: media.Tags{key: e.record.Tags[key]}}) })
 			})
+			action("eye", "预览歌词", primary, func() { a.tab.Set("preview") }).
+				Label("预览当前歌词").Style(lyricViewButton).Tooltip("查看当前草稿，带时间的歌词会随播放滚动")
 		})
 		sidecarNotice(e, load)
 		ui.DynamicOn(e.lyricKey.Get, func(key string) {
@@ -417,8 +424,6 @@ func (a *App) lyricEditor(e *editor) {
 				action("", "+100 ms", ghost, func() { shift(100) }).Style(smallStyle).Disabled(noTiming)
 				action("", "偏移…", ghost, func() { a.timeEdit.Set(e) }).Style(smallStyle).Tooltip("设置毫秒数或同时调整多轨").
 					Disabled(func() bool { return !otherLane && noTiming() })
-				ui.Spacer()
-				action("", "同步预览", ghost, func() { a.tab.Set("preview") }).Style(smallStyle, s.TextColor(blue))
 			})
 			area = ui.TextArea(value).OnChange(func() { update(value.Peek()) }).
 				Placeholder("在这里输入、粘贴或拖入歌词文件…")

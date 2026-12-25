@@ -15,6 +15,7 @@ import (
 )
 
 type onlineClient interface {
+	ArtistPortrait(context.Context, string) ([]byte, error)
 	SearchWith(context.Context, match.Query, string, match.Options, *match.Result, func(match.Result)) match.Result
 	ResolveWith(context.Context, match.Candidate, string, match.Options) match.Resolved
 	ProposeRouted(context.Context, media.Record, match.Result, string, match.Options, int, bool) (match.RoutedProposal, error)
@@ -431,7 +432,11 @@ func (a *App) acceptOnline(p *matchPanel, auto bool) {
 	}
 	profile := ""
 	if auto && !p.manual && p.editor.patch.Empty() && !p.editor.stale && d.Missing(p.scope.Peek(), p.track(), a.emptyOnly.Peek()) == "" {
-		profile = (job{source: webSource, options: p.options, emptyOnly: a.emptyOnly.Peek(), batchPanel: batchPanel{scope: p.scope.Peek()}}).profile()
+		profile = (job{
+			source: webSource, options: p.options, threshold: a.threshold.Peek(),
+			hideEcho: a.hideEcho.Peek(), emptyOnly: a.emptyOnly.Peek(),
+			batchPanel: batchPanel{scope: p.scope.Peek()},
+		}).profile()
 	}
 	a.applyProfile(p.editor, values, profile)
 	if p.scope.Peek() == match.OnlyLyrics {
@@ -657,8 +662,10 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		ui.Text("该结果没有可应用的差异").Style(label)
 		return
 	}
+	keys := slices.Sorted(maps.Keys(patch.Tags))
+	slices.SortStableFunc(keys, func(k, l string) int { return priorityField(k) - priorityField(l) })
 	ui.Row().Style(s.Gap(8), s.NoShrink(true)).Children(func() {
-		ui.Text("字段").Style(caption, s.Width(114))
+		p.selectAllFields(d, patch, keys)
 		ui.Text("当前值").Style(caption, grow)
 		ui.Text("联网结果").Style(caption, grow)
 		if p.editor != nil && !p.editor.lyricsOnly && p.desk == nil && p.editor.record.Path != "" {
@@ -696,8 +703,6 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 				ui.Row().Style(grow).Children(func() { albumImage(p.image, 56, 7) })
 			})
 		}
-		keys := slices.Sorted(maps.Keys(patch.Tags))
-		slices.SortStableFunc(keys, func(k, l string) int { return priorityField(k) - priorityField(l) })
 		for _, k := range keys {
 			old := fieldText(k, r.Tags[k])
 			next := fieldText(k, patch.Tags[k])
@@ -714,6 +719,31 @@ func (a *App) matchDiff(p *matchPanel, d *match.Resolved) {
 		}
 	})
 }
+
+func (p *matchPanel) selectAllFields(d *match.Resolved, patch media.Patch, keys []string) {
+	if patch.ChangeCover {
+		keys = append(keys, coverChange)
+	}
+	selectAllBox("全选字段", func() (int, int) {
+		p.pickRev.Get()
+		selected := 0
+		for _, k := range keys {
+			if p.using(d, k) {
+				selected++
+			}
+		}
+		return selected, len(keys)
+	}, func(on bool) {
+		p.manual, p.automatic = true, false
+		p.reason.Set("")
+		for _, k := range keys {
+			if p.using(d, k) != on {
+				p.chooseField(d, patch, k, on)
+			}
+		}
+	}).Style(caption, s.Width(114), s.Height(31)).Tooltip("全选或取消当前候选的所有差异，包括已有内容")
+}
+
 func priorityField(k string) int {
 	if media.IsLyrics(k) {
 		return 30

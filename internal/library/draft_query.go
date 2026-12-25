@@ -133,8 +133,18 @@ func (s *Store) draftMatches(ctx context.Context, q Query, views []*DraftView) (
 			delta = v.Delta.Missing
 		case "cover":
 			delta = v.Delta.Cover
+		case "hasCover":
+			delta = -v.Delta.Cover
 		case "lyrics":
 			delta = v.Delta.Lyrics
+		case "hasLyrics":
+			delta = -v.Delta.Lyrics
+		case "missingTitle":
+			delta = int(v.titleDelta)
+		case "missingArtist":
+			delta = int(v.artistDelta)
+		case "missingAlbum":
+			delta = int(v.albumDelta)
 		}
 		if delta != 0 {
 			filter.put(v.Track.ID, delta > 0)

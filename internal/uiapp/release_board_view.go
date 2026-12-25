@@ -222,6 +222,31 @@ func (b *releaseBoard) releaseResults(a *App, w *organizer, busy *ui.Signal[bool
 		if len(b.skipped) > 0 {
 			ui.Text(count(len(b.skipped))+" 项未读取").Style(caption, s.TextColor(amber)).Tooltip(strings.Join(b.skipped[:min(6, len(b.skipped))], "\n"))
 		}
+		selectAllBox("全选可用发行", func() (int, int) {
+			update.Get()
+			if busy.Get() || changed() {
+				return 0, 0
+			}
+			selected, total := 0, 0
+			for i := range b.groups {
+				v := &b.groups[i]
+				if v.ready() && v.staged == 0 {
+					total++
+					if v.checked {
+						selected++
+					}
+				}
+			}
+			return selected, total
+		}, func(on bool) {
+			for i := range b.groups {
+				v := &b.groups[i]
+				if v.ready() && v.staged == 0 {
+					v.checked = on
+				}
+			}
+			update.Update(inc)
+		}).Tooltip("选择已取得曲目表且尚未暂存的发行，预览时仍需核对配对")
 		action("", "取消全选", ghost, func() {
 			for i := range b.groups {
 				b.groups[i].checked = false

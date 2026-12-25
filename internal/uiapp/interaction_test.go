@@ -224,6 +224,11 @@ func TestReviewRestoresOnlyChosenFields(t *testing.T) {
 	for _, cancel := range []bool{true, false} {
 		clickControl(t, tt, "查看更改")
 		tt.Advance(time.Second)
+		clickControl(t, tt, "全部还原")
+		if !tt.HasExactText("还原 3 项") || len(e.patch.Tags) != 2 || !e.patch.ChangeCover {
+			t.Fatal("marking all must leave the draft intact")
+		}
+		clickControl(t, tt, "撤销全部还原")
 		clickControl(t, tt, "还原 曲名")
 		clickControl(t, tt, "还原 封面")
 		if !tt.HasExactText("撤销还原 曲名") || !tt.HasExactText("撤销还原 封面") {

@@ -43,13 +43,6 @@ func (p *reviewPlan) matchTabs(which *ui.Signal[int]) {
 	})
 }
 
-func reviewReason(result match.Result, reason string) string {
-	if len(result.List) == 0 {
-		return reason
-	}
-	return reviewPrefix + reason
-}
-
 type manualMatch struct {
 	plan    *reviewPlan
 	row     int

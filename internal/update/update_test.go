@@ -128,3 +128,13 @@ func TestPortableUpdate(t *testing.T) {
 		t.Fatal(err, files)
 	}
 }
+
+func TestReleaseHighlights(t *testing.T) {
+	input := "- 跳过前言\r\n### 更新亮点\r\n\r\n- 第一条\r\n- [下载](url)\n- " + strings.Repeat("字", 53) + "\n- 第二条\n- 第三条\n- 第四条"
+	if got := strings.Join(highlights(input), "/"); got != "第一条/第二条/第三条" {
+		t.Fatal(got)
+	}
+	if len(highlights("### 更新亮点\n### 下载\n- 其他内容")) != 0 {
+		t.Fatal("read past section")
+	}
+}

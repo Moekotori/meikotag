@@ -201,7 +201,7 @@ func TestPreview(t *testing.T) {
 		tt.Resize(1600, 900)
 		tt.SetScale(scale)
 		tt.Frame()
-		if e := tt.Click("ECHO 曲库"); e != nil {
+		if e := tt.Click("浏览曲库"); e != nil {
 			t.Fatal(e)
 		}
 		for range 6 {

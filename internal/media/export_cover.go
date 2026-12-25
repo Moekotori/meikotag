@@ -14,6 +14,19 @@ import (
 // ExportCover replaces only a confirmed, unchanged, regular destination.
 // Keep the existing image intact until the complete sibling is durable.
 func ExportCover(ctx context.Context, path string, data []byte) error {
+	return exportCover(ctx, path, data, nil)
+}
+
+// ExportNewCover publishes only into an empty slot, after a final caller
+// check against the library that owns the image.
+func ExportNewCover(ctx context.Context, path string, data []byte, guard func() error) error {
+	if guard == nil {
+		return os.ErrInvalid
+	}
+	return exportCover(ctx, path, data, guard)
+}
+
+func exportCover(ctx context.Context, path string, data []byte, guard func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -26,6 +39,9 @@ func ExportCover(ctx context.Context, path string, data []byte) error {
 	}
 	mode := os.FileMode(0644)
 	if previous != nil {
+		if guard != nil {
+			return os.ErrExist
+		}
 		if !previous.Mode().IsRegular() || previous.Mode().Perm()&0200 == 0 {
 			return errors.New("请选择可写的普通图片文件")
 		}
@@ -86,6 +102,11 @@ func ExportCover(ctx context.Context, path string, data []byte) error {
 			return errors.New("导出图片回读不一致")
 		}
 		data = data[len(block):]
+	}
+	if guard != nil {
+		if err = guard(); err != nil {
+			return err
+		}
 	}
 	if err = check(); err != nil {
 		return err

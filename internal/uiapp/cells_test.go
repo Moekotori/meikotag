@@ -48,6 +48,12 @@ func TestPasteGridDraftUndo(t *testing.T) {
 		t.Fatal("13 rows accepted for 12 tracks")
 	}
 	click("按首行映射")
+	click("全部跳过")
+	g := a.organizer.Peek().grid
+	if !g.skip[0].Peek() || !g.skip[1].Peek() {
+		t.Fatal("columns not skipped")
+	}
+	click("全部启用")
 	click("预览粘贴")
 	eventually(t, tt, func() bool { return a.plan.Peek() != nil && !a.writing.Peek() })
 	p := a.plan.Peek()

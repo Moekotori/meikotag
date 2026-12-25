@@ -77,7 +77,11 @@ func (a *App) replaceDraft(id int64, d draft) {
 }
 
 func draftFilter(filter string) bool {
-	return filter == "tags" || filter == "lyrics" || filter == "cover"
+	switch filter {
+	case "tags", "missingTitle", "missingArtist", "missingAlbum", "lyrics", "hasLyrics", "cover", "hasCover":
+		return true
+	}
+	return false
 }
 
 func (a *App) usesDrafts() bool {

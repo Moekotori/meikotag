@@ -328,6 +328,12 @@ func (c *Catalog) constraint(scope Scope) (string, []any, error) {
 	case "playlist":
 		constraint = "t.id IN (SELECT track_id FROM playlist_tracks WHERE playlist_id=?)"
 		args = append(args, scope.Key)
+	case "album":
+		if !c.hasAlbums() || scope.Key == "" {
+			return "", nil, errAlbumIndex
+		}
+		constraint = "t.id IN (SELECT track_id FROM local_album_tracks WHERE album_id=?)"
+		args = append(args, scope.Key)
 	case "personal":
 		constraint = "t.id IN (SELECT target_id FROM local_personal_tag_items WHERE tag_id=? AND kind='track')"
 		args = append(args, scope.Key)
@@ -382,25 +388,8 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 		if e = rows.Scan(&item.Ref.ID, &item.Ref.RawPath, &r.Size, &r.Modified, &r.Title, &r.Artist, &r.Album, &seconds, &r.HasLyrics, &r.HasCover, &remote, &cue, &hidden, &r.Rate, &r.Bits, &r.Kbps, &game); e != nil {
 			return stats, e
 		}
-		stats.Seen++
-		path := item.Ref.RawPath
-		switch {
-		case isRemote(path, remote):
-			stats.Remote++
-			continue
-		case isCue(path, cue):
-			stats.Cue++
-			continue
-		case hidden:
-			stats.Hidden++
-			continue
-		case game || media.RhythmPath(filepath.Dir(Canonical(path))):
-			stats.Game++
-			continue
-		}
-		r.Path = filepath.Clean(Canonical(path))
-		if !filepath.IsAbs(r.Path) || !media.Supported(r.Path) || strings.ContainsRune(r.Path, 0) {
-			stats.Unsupported++
+		r.Path = stats.importPath(item.Ref.RawPath, remote, cue, hidden, game)
+		if r.Path == "" {
 			continue
 		}
 		r.Format = strings.ToUpper(strings.TrimPrefix(filepath.Ext(r.Path), "."))
@@ -416,6 +405,28 @@ func (c *Catalog) Stream(ctx context.Context, scope Scope, emit func(Item) error
 		stats.Local++
 	}
 	return stats, rows.Err()
+}
+
+// Album previews and the import stream must agree on which paths are usable.
+func (s *Stats) importPath(path string, remote, cue, hidden, game bool) string {
+	s.Seen++
+	switch {
+	case isRemote(path, remote):
+		s.Remote++
+	case isCue(path, cue):
+		s.Cue++
+	case hidden:
+		s.Hidden++
+	case game || media.RhythmPath(filepath.Dir(Canonical(path))):
+		s.Game++
+	default:
+		path = filepath.Clean(Canonical(path))
+		if filepath.IsAbs(path) && media.Supported(path) && !strings.ContainsRune(path, 0) {
+			return path
+		}
+		s.Unsupported++
+	}
+	return ""
 }
 
 func (c *Catalog) Check(ctx context.Context, ref Ref) error {

@@ -70,6 +70,31 @@ func TestLyricPreviewSeparateWords(t *testing.T) {
 	}
 }
 
+func TestLyricPreviewFromEditor(t *testing.T) {
+	a, tt := newTestView(t, tempWave(t))
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() })
+	tt.Resize(940, 580)
+	tt.Advance(time.Second)
+	clickControl(t, tt, "预览歌词")
+	clickControl(t, tt, "返回编辑")
+	if err := tt.Focus("歌词文本"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("[00:00.10]未保存的歌词")
+	tt.Advance(time.Second)
+	preview, ok := tt.Find("预览当前歌词")
+	track, found := tt.Find("歌词轨道")
+	if !ok || !found || preview.X < track.X+track.W || preview.X+preview.W > 940 || preview.Center().Y != track.Center().Y {
+		t.Fatal("preview must fit beside the track selector", track, preview)
+	}
+	clickControl(t, tt, "预览当前歌词")
+	eventually(t, tt, func() bool { return tt.HasExactText("未保存的歌词") })
+	clickControl(t, tt, "收起预览")
+	if a.tab.Peek() != "lyrics" || a.current.Peek().track().Tags.First(lyrics.Main) != "[00:00.10]未保存的歌词" {
+		t.Fatal("closing preview should return to the lyric draft")
+	}
+}
+
 func TestLyricPreviewSidecar(t *testing.T) {
 	file := tempWave(t)
 	var raw strings.Builder

@@ -14,6 +14,8 @@ import (
 )
 
 func TestEchoAnalysisSelection(t *testing.T) {
+	isolatedEchoRoot(t)
+	t.Setenv("ECHO_GPUI_PROFILE_ROOT", "")
 	decoder, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip(err)
@@ -58,6 +60,7 @@ func TestEchoAnalysisSelection(t *testing.T) {
 	tt.SetScale(1.6)
 	defer tt.Close()
 	eventually(t, tt, func() bool { return app.current.Peek() != nil })
+	captureWorkbench(t, tt, "echo-sidebar")
 	// The library picker can analyze a scope without importing it. Cancelling
 	// must not leave a selection, link or write behind.
 	app.c.Post(func() { app.openEchoFrom(src) })
@@ -180,20 +183,50 @@ func TestEchoAnalysisSelection(t *testing.T) {
 		t.Fatal("link wrote analysis", err, n)
 	}
 
-	// Start a scope analysis from the compact window. A saved limit belongs
-	// only to ECHO analysis, never to online matching or the current draft.
+	// Track 3 is neither imported nor selected. A remembered scope and the
+	// open editor must not narrow the whole-library shortcut.
+	second := filepath.Join(dir, "other.wav")
+	if out, err := exec.Command(decoder, "-v", "error", "-f", "lavfi", "-i", `aevalsrc=0.65*sin(2*PI*100*t)*exp(-35*mod(t\,0.5)):s=44100:d=12`, "-ac", "2", second).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	fi, err = os.Stat(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO tracks(id,path,file_size,modified_ms,duration,title) VALUES(3,?,?,?,12,'other')", second, fi.Size(), fi.ModTime().Round(time.Millisecond).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 	parallel := app.parallel.Peek()
-	app.c.Post(func() { app.confirmAnalysis(src, echo.Scope{Name: "全部本地音乐"}, nil) })
-	eventually(t, tt, func() bool { return tt.HasText("开始分析") })
+	app.c.Post(func() { app.choices.EchoPath, app.choices.EchoScope = src.Path, "liked/" })
 	tt.Advance(time.Second)
+	clickControl(t, tt, "全库分析")
+	eventually(t, tt, func() bool {
+		start, ok := tt.AccessNamed("开始分析")
+		return ok && !start.Disabled && tt.HasText(src.Path)
+	})
+	if req := app.echoAnalysis.Peek(); req == nil || req.scope.Kind != "all" || req.ids != nil || app.openEcho.Peek() {
+		t.Fatal("shortcut did not directly target the whole library", req)
+	}
+	tt.Advance(time.Second)
+	for _, name := range []string{"浏览", "BPM 分析", "响度分析", "开始分析"} {
+		if b, ok := tt.Find(name); !ok || b.X < 0 || b.Y < 0 || b.X+b.W > 990 || b.Y+b.H > 640 {
+			t.Fatal("clipped whole-library control", name, b)
+		}
+	}
 	clickControl(t, tt, "并发分析数量")
 	tt.Advance(time.Second)
 	clickControl(t, tt, "4 首")
 	tt.Advance(time.Second)
 	clickControl(t, tt, "开始分析")
 	eventually(t, tt, func() bool { return !app.scanning.Peek() && app.choices.EchoAnalysisWorkers == 4 })
-	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness WHERE track_id=2").Scan(&n); err != nil || n != 1 {
-		t.Fatal("missing scope write", err, n)
+	if err = db.QueryRow("SELECT count(*) FROM local_track_loudness WHERE track_id IN (2,3)").Scan(&n); err != nil || n != 2 {
+		t.Fatal("missing whole-library write", err, n)
+	}
+	if err = db.QueryRow("SELECT bpm,integrated_lufs FROM tracks JOIN local_track_loudness ON track_id=id WHERE id=3").Scan(&bpm, &lufs); err != nil || bpm < 119.9 || bpm > 120.1 || lufs >= -5 || lufs < -35 {
+		t.Fatal("missing analysis for the unimported song", err, bpm, lufs)
+	}
+	if app.counts.Peek().All != 1 || app.choices.EchoScope != "liked/" {
+		t.Fatal("whole-library analysis imported songs or overwrote the remembered scope")
 	}
 	if app.parallel.Peek() != parallel || app.current.Peek() != editor || editor.track().Title != "未保存标题" {
 		t.Fatal("analysis affected other tools or the draft")

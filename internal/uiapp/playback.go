@@ -362,6 +362,12 @@ func (a *App) listenBar(shown *ui.Signal[*editor]) {
 			a.player.transport(e, false)
 			vline(16)
 			previous := "lyrics"
+			// The editor and the player can both open the preview.
+			ui.Watch(a.tab.Get, func(tab, from string) {
+				if tab == "preview" && from != "" {
+					previous = from
+				}
+			})
 			previewing := func() bool { return a.tab.Get() == "preview" }
 			name := func() string {
 				if previewing() {
@@ -376,9 +382,11 @@ func (a *App) listenBar(shown *ui.Signal[*editor]) {
 				return "随试听进度滚动歌词"
 			}).OnClick(func() {
 				if a.tab.Peek() == "preview" {
+					if previous == "extra" && a.mode.Peek() == simpleMode {
+						previous = "tags"
+					}
 					a.tab.Set(previous)
 				} else {
-					previous = a.tab.Peek()
 					a.tab.Set("preview")
 				}
 			}).Style(ghost, smallStyle, s.Height(34), s.FontSize(13), s.When(a.tightList, s.Padding(0, 4)),

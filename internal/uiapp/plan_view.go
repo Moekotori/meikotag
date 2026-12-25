@@ -119,7 +119,7 @@ func (a *App) planDialog(p *reviewPlan, panel ui.Element) {
 
 	a.planToolbar(p, close)
 	ui.Row().Style(grow, border, s.Radius(8), s.Align(s.Stretch), s.Overflow(s.Clip)).Children(func() {
-		p.reviewList(which, totals, workbench)
+		p.reviewList(a, which, totals, workbench)
 		ui.Column().Style(grow, s.Gap(12), s.Padding(16)).Children(func() {
 			ui.DynamicOn(func() [2]int { return [2]int{p.focus.Get(), p.rev.Get()} }, func(state [2]int) {
 				i := state[0]
@@ -197,16 +197,16 @@ func (a *App) planToolbar(p *reviewPlan, close func()) {
 		action("check-check", "勾选可用项", ghost, func() {
 			for i := range p.rows {
 				r := &p.rows[i]
-				r.selected = r.ready() && r.caution == "" && r.rename.Warning == "" && (len(p.links) == 0 || p.links[i].Trusted)
+				r.selected = p.selectableRow(i)
 			}
 			p.rev.Update(inc)
-		}).Style(smallStyle).Tooltip("跳过有冲突和配对不确定的行")
+		}).Style(smallStyle).Tooltip("重新勾选整批可用项，跳过有冲突和配对不确定的行")
 		action("x", "取消全选", ghost, func() {
 			for i := range p.rows {
 				p.rows[i].selected = false
 			}
 			p.rev.Update(inc)
-		}).Style(smallStyle)
+		}).Style(smallStyle).Tooltip("取消整批勾选，包括筛选外的歌曲")
 	})
 }
 
@@ -362,16 +362,20 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 	if !workbench && len(p.links) == 0 && r.note != "" {
 		ui.Text(r.note).Style(caption, s.MaxLines(2)).Tooltip(r.note)
 	}
-	ui.Row().Style(s.Gap(9), rowline, s.Height(31), s.NoShrink(true)).Children(func() {
-		ui.Text("字段").Style(caption, s.Width(108))
-		ui.Text("原值").Style(caption, grow)
-		ui.Text("新值").Style(caption, grow)
-	})
 	keys := slices.Sorted(maps.Keys(r.proposal.Tags))
 	slices.SortStableFunc(keys, func(k, l string) int { return priorityField(k) - priorityField(l) })
 	if r.proposal.ChangeCover {
 		keys = append(keys, coverChange)
 	}
+	ui.Row().Style(s.Gap(9), rowline, s.Height(31), s.NoShrink(true)).Children(func() {
+		if saving {
+			ui.Text("字段").Style(caption, s.Width(108))
+		} else {
+			p.fieldSelection(a, i, keys)
+		}
+		ui.Text("原值").Style(caption, grow)
+		ui.Text("新值").Style(caption, grow)
+	})
 	ui.ScrollView().Style(grow, s.Gap(9)).Children(func() {
 		for _, k := range keys {
 			name := fieldName(k)
@@ -393,27 +397,9 @@ func (a *App) planDetails(p *reviewPlan, i int) {
 				ui.Row().Style(s.Gap(6), s.Width(108), s.NoShrink(true)).Children(func() {
 					if !saving {
 						on := ui.NewSignal(!r.omitted[k])
+						ui.Watch(func() bool { p.rev.Get(); return !r.omitted[k] }, func(v, _ bool) { on.Set(v) })
 						ui.Checkbox(on, "").Label("保留修改 " + name).OnChange(func() {
-							if r.omitted == nil {
-								r.omitted = map[string]bool{}
-							}
-							r.omitted[k] = !on.Peek()
-							for old, dest := range r.gainTargets {
-								if dest == k && r.omitted[k] {
-									r.omitted[old] = true
-								}
-							}
-							if dest := r.gainTargets[k]; dest != "" && on.Peek() {
-								r.omitted[dest] = false
-							}
-							if workbench {
-								if len(p.rows) == 1 {
-									r.selected = r.ready()
-								}
-								p.rev.Update(inc)
-							} else {
-								p.choose(i, r.selected || on.Peek() && r.caution == "")
-							}
+							p.chooseFields(i, []string{k}, on.Peek())
 						})
 					}
 					ui.Text(name).Style(label, grow).Tooltip(k)

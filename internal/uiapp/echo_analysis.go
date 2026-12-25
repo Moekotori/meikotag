@@ -46,6 +46,9 @@ func (a *App) runEchoAnalysis(req *echoAnalysisRequest, opts echo.AnalysisOption
 		opts.Workers = min(opts.Workers, len(req.ids))
 	}
 	status := "ECHO 分析"
+	if req.ids == nil && req.scope.Kind == "all" {
+		status = "ECHO 全库分析"
+	}
 	if opts.Workers > 1 {
 		status += " · 最多 " + count(opts.Workers) + " 首并发"
 	}

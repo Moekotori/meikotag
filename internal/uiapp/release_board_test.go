@@ -75,6 +75,12 @@ func TestDirectoryReview(t *testing.T) {
 	if b.groups[j].checked || len(b.groups[j].options) != 1 {
 		t.Fatal(b.groups[j])
 	}
+	tt.Advance(time.Second)
+	clickControl(t, tt, "取消全选")
+	clickControl(t, tt, "全选可用发行")
+	if b.groups[j].checked || !b.groups[1-j].checked {
+		t.Fatal("only resolved releases should be selected")
+	}
 	if err := b.retry(t.Context(), client, j, b.groups[j].query, b.groups[j].options[0]); err != nil {
 		t.Fatal(err)
 	}

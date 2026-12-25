@@ -504,13 +504,13 @@ func (a *App) requestedPatch(ctx context.Context, r media.Record, j job) (propos
 		if j.options.Routes != (match.Routes{}) {
 			routed, err := a.online.ProposeRouted(ctx, r, result, j.scope, j.options, j.threshold, j.emptyOnly)
 			if err == nil && !routed.Approved && routed.Note != "" {
-				routed.Note = reviewReason(result, routed.Note)
+				routed.Note = reviewPrefix + routed.Note
 			}
 			return proposal{patch: routed.Patch, note: routed.Note, partial: routed.Missing, matched: routed.Approved}, err
 		}
 		d, reason := a.online.ResolveBatch(ctx, result.List, j.scope, j.threshold, r, j.emptyOnly)
 		if reason != "" {
-			return proposal{note: reviewReason(result, reason)}, nil
+			return proposal{note: reviewPrefix + reason}, nil
 		}
 		winner := d.Candidate
 		if ctx.Err() != nil {

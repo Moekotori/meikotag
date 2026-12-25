@@ -618,6 +618,9 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, vi
 	}
 	echoOrder := q.Filter == "echo" && len(search) == 0 && sort == "id"
 	var args []any
+	// A single missing field is a subset of need_tags. Its exact size
+	// isn't maintained, even when every track is missing some tag.
+	partialTags := false
 	switch q.Filter {
 	case "dirty":
 		capacity = min(len(drafts), c.All)
@@ -652,12 +655,23 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, vi
 	case "lyrics":
 		capacity = c.Lyrics
 		clauses = append(clauses, "lyrics=0")
+	case "hasLyrics":
+		capacity = c.All - c.Lyrics
+		clauses = append(clauses, "lyrics=1")
 	case "tags":
 		capacity = c.Missing
 		clauses = append(clauses, "missing=1")
+	case "missingTitle", "missingArtist", "missingAlbum":
+		partialTags = true
+		capacity = c.Missing
+		column := map[string]string{"missingTitle": "title", "missingArtist": "artist", "missingAlbum": "album"}[q.Filter]
+		clauses = append(clauses, "missing=1 AND "+column+"=''")
 	case "cover":
 		capacity = c.Cover
 		clauses = append(clauses, "cover=0")
+	case "hasCover":
+		capacity = c.All - c.Cover
+		clauses = append(clauses, "cover=1")
 	}
 	if filterEdits.changed() {
 		// Saved counts are no longer an exact bound (including zero).
@@ -668,7 +682,7 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, vi
 	if capacity == 0 {
 		return out, nil
 	}
-	if capacity == c.All && q.Filter != "echo" && q.Filter != "dirty" && !filterEdits.changed() {
+	if capacity == c.All && q.Filter != "echo" && q.Filter != "dirty" && !partialTags && !filterEdits.changed() {
 		clauses = nil
 	}
 	if hidden {
@@ -710,7 +724,7 @@ func (s *Store) QueryWithDrafts(ctx context.Context, q Query, drafts []int64, vi
 	}
 	var first, last int64
 	natural := sort == "id" || sort == "rowid"
-	sparse := len(search) > 0 || filterEdits.changed()
+	sparse := len(search) > 0 || partialTags || filterEdits.changed()
 	canPage := !sparse && natural && q.Filter != "echo" && q.Filter != "dirty"
 	canPromote := sparse && natural && capacity >= membershipMin
 	if canPromote || canPage && (len(clauses) == 0 || capacity >= membershipMin) {

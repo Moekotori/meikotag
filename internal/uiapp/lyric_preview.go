@@ -15,6 +15,8 @@ import (
 
 type previewSource struct{ key, path string }
 
+var lyricViewButton = s.Of(s.NoShrink(true), s.Height(34), s.Padding(0, 11), s.Gap(6))
+
 func (src previewSource) label() string {
 	if src.path != "" {
 		return filepath.Base(src.path)
@@ -54,7 +56,7 @@ func (a *App) previewLyrics(e *editor) {
 			choice.Set(previewSource{path: path})
 		}
 	}
-	ui.Column().Style(grow, s.Padding(12, 16), s.Gap(10)).Children(func() {
+	ui.Column().Style(grow, s.Padding(15, 20, 13, 20), s.Gap(10)).Children(func() {
 		ui.Row().Style(s.NoShrink(true), s.Gap(6)).Children(func() {
 			ui.Button("").Label("预览来源").Style(button, grow, s.Height(32)).Children(func() {
 				icon("captions", 16).Style(s.TextColor(blue))
@@ -72,7 +74,7 @@ func (a *App) previewLyrics(e *editor) {
 				m.Item("选择其他歌词文件…").OnClick(choose)
 			})
 			tool("folder-open", "预览本地歌词文件", choose)
-			action("", "返回编辑", ghost, func() { a.tab.Set("lyrics") }).Style(smallStyle, s.TextColor(blue))
+			action("pen-line", "返回编辑", gentle, func() { a.tab.Set("lyrics") }).Style(lyricViewButton)
 		})
 		ui.DynamicOn(source.Get, func(src previewSource) {
 			if src == (previewSource{}) {

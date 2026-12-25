@@ -49,7 +49,7 @@ func (a *App) settingsOverview(compact func() bool) {
 	})
 	column := s.Of(grow, s.Basis(0), s.Gap(30), s.When(compact, s.Gap(20)))
 	section := func(glyph, name string, controls func()) {
-		ui.Column().Style(s.NoShrink(true), s.Gap(17), s.When(compact, s.Gap(12))).Children(func() {
+		ui.Column().Style(s.NoShrink(true), s.Gap(17), s.When(compact, s.Gap(9))).Children(func() {
 			ui.Row().Style(s.Gap(9), rowline, s.Padding(0, 0, 12, 0)).Children(func() {
 				icon(glyph, 18).Style(s.TextColor(blue))
 				ui.Text(name).Style(subhead, s.FontSize(17))
@@ -92,6 +92,21 @@ func (a *App) appearanceSettings() {
 }
 
 func (a *App) generalSettings() {
+	ui.Column().Style(s.Gap(6)).Children(func() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Text("编辑模式").Style(label)
+			ui.Text("F4").Style(caption).Tooltip("在曲库中切换编辑模式")
+			ui.Spacer()
+			modes := ui.Segmented(a.mode, "简单", "进阶")
+			modes.Label("编辑模式").Style(s.Height(32))
+			for i := range 2 {
+				modes.Choice(i).Style(s.Width(64), s.Cursor(s.CursorPointer), s.FontSize(13),
+					s.TextColor(muted), s.Checked(s.TextColor(blue), s.FontWeight(s.Semibold)), wash)
+			}
+		})
+		ui.Text("简单模式显示曲名、艺术家和专辑。\n进阶模式增加音轨号、发行日期、扩展标签和「整理与导出」。").
+			Style(s.FontSize(13), s.LineHeight(1.45), s.TextColor(muted))
+	})
 	ui.Checkbox(a.hideEcho, "屏蔽 ECHO 相关内容").OnChange(a.echoVisibilityChanged).
 		Tooltip("隐藏推荐和曲库联动，保留已导入的歌曲和写入冲突检查。任务结束后可切换。").
 		Disabled(func() bool { return a.scanning.Get() || a.writing.Get() })

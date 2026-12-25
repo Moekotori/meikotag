@@ -15,6 +15,8 @@ type DraftView struct {
 	Track media.Summary
 	Delta Counts
 	Names bool
+	// A draft may fill one field and clear another without changing Delta.Missing.
+	titleDelta, artistDelta, albumDelta int8
 }
 
 func missing(s media.Summary) bool {
@@ -43,8 +45,13 @@ func ProjectDraft(t media.Summary, tags media.Tags, lyrics, cover bool) *DraftVi
 		v.Album = tags.First("ALBUM")
 	}
 	v.HasLyrics, v.HasCover = lyrics, cover
-	return &DraftView{Track: v, Names: v.Title != t.Title || v.Artist != t.Artist || v.Album != t.Album,
-		Delta: Counts{Missing: difference(missing(t), missing(v)), Lyrics: difference(!t.HasLyrics, !lyrics), Cover: difference(!t.HasCover, !cover)}}
+	return &DraftView{
+		Track: v, Names: v.Title != t.Title || v.Artist != t.Artist || v.Album != t.Album,
+		Delta:       Counts{Missing: difference(missing(t), missing(v)), Lyrics: difference(!t.HasLyrics, !lyrics), Cover: difference(!t.HasCover, !cover)},
+		titleDelta:  int8(difference(t.Title == "", v.Title == "")),
+		artistDelta: int8(difference(t.Artist == "", v.Artist == "")),
+		albumDelta:  int8(difference(t.Album == "", v.Album == "")),
+	}
 }
 
 // DraftViews restores only the list projection on the query worker. SQLite

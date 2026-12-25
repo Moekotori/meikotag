@@ -146,16 +146,8 @@ func (a *App) workspaceActions() {
 		})
 	})
 	ui.Spacer()
-	ui.Show(func() bool { return a.updates.release.Get() != nil }, func() {
-		tool("arrow-up", "查看版本更新", a.showAbout).Style(s.TextColor(blue), s.Background(tint))
-	})
+	a.updateBadge()
 	ui.Show(func() bool { return a.studio.Get() == nil }, func() {
-		modes := ui.Segmented(a.mode, "简单", "进阶")
-		modes.Label("编辑模式").Style(s.Height(31), s.Margin(0, 6))
-		for i, tip := range []string{"编辑曲名、艺术家、专辑、歌词和封面", "显示更多标签、组合筛选和整理工具"} {
-			modes.Choice(i).Tooltip(tip).Style(s.Width(53), s.Padding(0, 6), s.Cursor(s.CursorPointer),
-				s.FontSize(13), s.TextColor(muted), s.Checked(s.TextColor(blue), s.FontWeight(s.Semibold)), wash)
-		}
 		action("", "使用指南", ghost, nil).Style(smallStyle, s.TextColor(muted), s.FontSize(13)).Menu(a.guideMenu).Tooltip("常用操作与快捷键")
 	}, func() {
 		tool("keyboard", "快捷键  ·  F1", func() { a.help.Set(true) })
@@ -194,7 +186,10 @@ type navItem struct{ id, icon, text string }
 
 var navs = []navItem{
 	{"all", "list-music", "全部曲目"}, {"dirty", "pen-line", "未保存"},
-	{"tags", "tags", "标签不全"}, {"lyrics", "mic-vocal", "缺少歌词"}, {"cover", "image", "缺少封面"}, {"lost", "folder-input", "文件缺失"},
+	{"tags", "tags", "标签不全"}, {"missingTitle", "type", "缺少曲名"}, {"missingArtist", "artist", "缺少艺术家"}, {"missingAlbum", "disc", "缺少专辑"},
+	{"lyrics", "mic-vocal", "缺少歌词"}, {"cover", "image", "缺少封面"},
+	{"hasLyrics", "captions", "有歌词"}, {"hasCover", "album", "有封面"},
+	{"lost", "folder-input", "文件缺失"},
 }
 
 func (a *App) navCount(id string) int {
@@ -208,16 +203,22 @@ func (a *App) navCount(id string) int {
 		return c.All
 	case "lyrics":
 		return c.Lyrics
+	case "hasLyrics":
+		return c.All - c.Lyrics
 	case "cover":
 		return c.Cover
+	case "hasCover":
+		return c.All - c.Cover
 	case "lost":
 		return c.Lost
-	default:
+	case "tags":
 		return c.Missing
 	}
+	return 0
 }
 func (a *App) navigation() {
 	compact := func() bool { return a.c.Size().Get().Width < 1160 }
+	short := func() bool { return a.c.Size().Get().Height < 800 }
 	ui.Column().Style(s.Width(func() s.Length {
 		w := a.c.Size().Get().Width
 		if w < 1160 {
@@ -226,14 +227,14 @@ func (a *App) navigation() {
 		return s.Px(min(216, max(184, w*.131)))
 	}), s.NoShrink(true), a.wallFill(wallSidebar, mist), s.Padding(9, 9, 10, 9), s.Gap(3)).Children(func() {
 		separate := func() {
-			ui.Box().Style(rule, s.Margin(10, 10, 9, 10))
+			ui.Box().Style(rule, s.Margin(10, 10, 9, 10), s.When(short, s.Margin(5, 10)))
 		}
 		nav := func(item navItem, counter bool, fn func()) ui.Element {
 			active := func() bool { return a.filter.Get() == item.id }
 			return ui.Button("").Label(item.text).Tooltip(item.text).OnClick(fn).
 				Style(ghost, s.Justify(s.Start), s.Padding(0, 11), s.Gap(10), s.Height(38), s.Radius(5), s.NoShrink(true), s.FontSize(14), s.FontWeight(s.Regular), s.TextColor(body),
 					s.Hover(s.Background(hover)), a.rowFill(active, navTint, cobalt.Alpha(.18)), s.When(active, s.TextColor(blue), s.FontWeight(s.Semibold)),
-					s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
+					s.When(short, s.Height(32)), s.When(compact, s.Justify(s.Center), s.Padding(0))).Children(func() {
 				selectionMark(active, 9)
 				ui.Show(compact, func() {
 					switch item.id {
@@ -246,14 +247,19 @@ func (a *App) navigation() {
 							ui.Text(name).Style(s.FontSize(12), s.NoWrap(true))
 							ui.Text(func() string { return count(a.navCount(item.id)) }).Style(figures, s.FontSize(11), s.NoWrap(true))
 						})
-					case "edit":
+					case "edit", "connect", "analysis", "echo":
 						ui.Text(item.text).Style(s.FontSize(12), s.NoWrap(true))
+					case "portraits":
+						ui.Text("补全头像").Style(s.FontSize(12), s.NoWrap(true))
 					default:
 						icon(item.icon, 17)
 					}
 				}, func() {
 					icon(item.icon, 17)
 					ui.Text(item.text).Style(s.SingleLine(true), grow)
+					if item.id == "analysis" {
+						ui.Text("BPM · 响度").Style(caption, s.FontSize(11), s.NoShrink(true))
+					}
 					if counter {
 						ui.Text(func() string {
 							n := a.navCount(item.id)
@@ -273,27 +279,28 @@ func (a *App) navigation() {
 				})
 			})
 		}
-		for i, item := range navs {
-			if i == 2 {
-				separate()
+		ui.ScrollView().Style(grow, s.Gap(3), s.When(short, s.Gap(1))).Children(func() {
+			for _, item := range navs {
+				if item.id == "tags" || item.id == "lyrics" {
+					separate()
+				}
+				show := func() {
+					counter := item.id != "missingTitle" && item.id != "missingArtist" && item.id != "missingAlbum"
+					nav(item, counter, func() { a.selectFilter(item.id) })
+				}
+				if item.id == "lost" {
+					ui.Show(func() bool { return a.counts.Get().Lost > 0 || a.filter.Get() == "lost" }, show)
+				} else {
+					show()
+				}
+				if item.id == "dirty" {
+					ui.Show(a.echoVisible, func() {
+						separate()
+						a.echoNavigation(nav, compact)
+					})
+				}
 			}
-			show := func() {
-				nav(item, true, func() { a.selectFilter(item.id) })
-			}
-			if item.id == "lost" {
-				ui.Show(func() bool { return a.counts.Get().Lost > 0 || a.filter.Get() == "lost" }, show)
-			} else {
-				show()
-			}
-		}
-		ui.Show(a.echoVisible, func() {
-			separate()
-			nav(navItem{"connect", "audio-lines", "ECHO 曲库"}, false, func() { a.openEchoFrom(echo.Source{}) })
-			ui.Show(a.lastEcho, func() {
-				nav(navItem{"echo", "history", "上次导入"}, false, func() { a.filter.Set("echo") })
-			})
 		})
-		ui.Spacer()
 		ui.Box().Style(rule, s.Margin(0, 9, 5, 9))
 		ui.DynamicOn(func() bool { return a.numChecked() > 0 }, func(checked bool) {
 			name := "选择歌曲"
@@ -306,6 +313,20 @@ func (a *App) navigation() {
 			Tooltip(func() string {
 				return "保存全部草稿（" + count(a.navCount("save")) + keyText("）  ·  Ctrl+Shift+S")
 			})
+	})
+}
+
+func (a *App) echoNavigation(nav func(navItem, bool, func()) ui.Element, compact func() bool) {
+	ui.Text("ECHO 曲库").Style(caption, s.FontWeight(s.Semibold), s.NoWrap(true), s.Margin(0, 11, 3, 11),
+		s.When(compact, s.Margin(0, 0, 3, 0), s.FontSize(11), s.TextAlign(s.Center)))
+	nav(navItem{"connect", "folder-open", "浏览曲库"}, false, func() { a.openEchoFrom(echo.Source{}) }).
+		Tooltip("选择 ECHO 曲库和范围，导入歌曲或按范围分析")
+	nav(navItem{"analysis", "audio-lines", "全库分析"}, false, a.analyzeWholeEcho).
+		Tooltip(wholeEchoTip).Disabled(a.echoBusy)
+	nav(navItem{"portraits", "artist", "补全艺人头像"}, false, func() { a.wholePortraits(echo.Source{}) }).
+		Tooltip(portraitTip).Disabled(a.echoBusy)
+	ui.Show(a.lastEcho, func() {
+		nav(navItem{"echo", "history", "上次导入"}, false, func() { a.filter.Set("echo") })
 	})
 }
 

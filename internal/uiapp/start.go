@@ -100,33 +100,46 @@ func (a *App) welcomeEcho() {
 	})
 	ui.Row().Style(s.Gap(15), s.MinHeight(72), s.Padding(12, 16), s.Radius(20), border, a.wallFill(wallPanel, paper)).Children(func() {
 		welcomeIcon("audio-lines", blue, 40)
-		ui.Text("ECHO 曲库").Style(subhead, s.FontSize(16))
+		ui.Column().Style(s.Gap(3)).Children(func() {
+			ui.Text("ECHO 曲库").Style(subhead, s.FontSize(16))
+			ui.Text("头像 · BPM · 响度").Style(caption, s.FontSize(12))
+		})
 		vline(27)
 		ui.Column().Style(grow, s.Gap(4)).Children(func() {
 			ui.Dynamic(func() {
 				found := sources.Get()
 				if len(found) == 0 {
-					ui.Text(func() string {
-						if checking.Get() {
-							return "正在查找本机曲库…"
-						}
-						return "未找到本机曲库，可以手动选择 ECHO 数据库文件。"
-					}).Style(caption)
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Text(func() string {
+							if checking.Get() {
+								return "正在查找本机曲库…"
+							}
+							return "未找到本机曲库，请手动选择曲库文件。"
+						}).Style(caption, grow, s.SingleLine(false), s.MaxLines(2))
+						a.portraitAction(echo.Source{}).Style(s.Height(34), s.Radius(10), s.NoShrink(true))
+					})
 					return
 				}
 				for _, src := range found {
-					ui.Button("").Label(src.Name).Tooltip(src.Path).OnClick(func() { a.openEchoFrom(src) }).
-						Style(ghost, s.Height(46), s.Radius(12), s.Gap(10)).Children(func() {
-						ui.Column().Style(grow, s.Gap(2)).Children(func() {
-							ui.Text(src.Name).Style(subhead)
-							ui.Text("本机  ·  "+filepath.Base(src.Path)).Style(caption, s.FontSize(12))
+					ui.Row().Style(s.Gap(6)).Children(func() {
+						ui.Button("").Label(src.Name).Tooltip(src.Path).OnClick(func() { a.openEchoFrom(src) }).
+							Style(ghost, grow, s.Height(46), s.Radius(12), s.Gap(10)).Children(func() {
+							ui.Column().Style(grow, s.Gap(2)).Children(func() {
+								ui.Text(src.Name).Style(subhead)
+								ui.Text("本机  ·  "+filepath.Base(src.Path)).Style(caption, s.FontSize(12))
+							})
+							ui.Text("选择范围").Style(s.TextColor(blue), s.SingleLine(true))
+							icon("chevron-right", 16).Style(s.TextColor(blue))
 						})
-						ui.Text("选择范围").Style(s.TextColor(blue), s.SingleLine(true))
-						icon("chevron-right", 16).Style(s.TextColor(blue))
+						a.portraitAction(src).Style(s.Height(34), s.Radius(10), s.NoShrink(true))
 					})
 				}
 			})
 		})
-		action("folder-open", "选择曲库文件", gentle, func() { a.openEchoFrom(echo.Source{}) }).Style(s.Radius(12))
+		ui.Column().Style(s.Gap(3), s.NoShrink(true)).Children(func() {
+			action("audio-lines", "分析 ECHO 全库", gentle, a.analyzeWholeEcho).Style(s.Radius(10), s.Height(34)).
+				Disabled(a.echoBusy).Tooltip(wholeEchoTip)
+			action("folder-open", "选择曲库文件", ghost, func() { a.openEchoFrom(echo.Source{}) }).Style(s.Radius(10), s.Height(30))
+		})
 	})
 }

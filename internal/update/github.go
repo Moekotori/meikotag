@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -62,9 +63,38 @@ func (r Release) PackageURL() string { return Releases + "/download/v" + r.Versi
 var ErrNoRelease = errors.New("GitHub 暂无正式版")
 
 type Release struct {
-	Version string
-	size    int64
-	digest  [sha256.Size]byte
+	Version    string
+	Highlights []string
+	size       int64
+	digest     [sha256.Size]byte
+}
+
+func (r Release) Size() int64 { return r.size }
+
+// Only display the short, plain-text list maintained in our release notes.
+// Links and download targets always come from the fixed repository above.
+func highlights(body string) []string {
+	var items []string
+	active := false
+	for line := range strings.Lines(body) {
+		line = strings.TrimSpace(line)
+		if !active {
+			active = line == "### 更新亮点"
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			break
+		}
+		item, ok := strings.CutPrefix(line, "- ")
+		if !ok || utf8.RuneCountInString(item) > 52 || strings.ContainsAny(item, "[]<>`*") {
+			continue
+		}
+		items = append(items, strings.Clone(item))
+		if len(items) == 3 {
+			break
+		}
+	}
+	return items
 }
 
 func (r Release) Page() string { return Releases + "/tag/v" + r.Version }
@@ -129,6 +159,7 @@ func Check(ctx context.Context, current string) (*Release, error) {
 func parseRelease(body io.Reader, current string) (*Release, error) {
 	var info struct {
 		Tag               string `json:"tag_name"`
+		Body              string
 		Draft, Prerelease bool
 		Assets            []struct {
 			Name, Digest string
@@ -152,7 +183,7 @@ func parseRelease(body io.Reader, current string) (*Release, error) {
 		if !ok || err != nil || len(sum) != sha256.Size || asset.Size <= 0 || asset.Size > maxArchive {
 			return nil, errors.New("更新包缺少有效的大小或 SHA-256 校验值")
 		}
-		return &Release{Version: info.Tag[1:], size: asset.Size, digest: [sha256.Size]byte(sum)}, nil
+		return &Release{Version: info.Tag[1:], Highlights: highlights(info.Body), size: asset.Size, digest: [sha256.Size]byte(sum)}, nil
 	}
 	return nil, fmt.Errorf("该版本缺少 %s", assetName)
 }

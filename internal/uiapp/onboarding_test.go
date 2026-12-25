@@ -147,7 +147,7 @@ func TestGuideDismissAndReopen(t *testing.T) {
 	if !view.HasText("用示例练习") {
 		t.Fatal("cannot reopen tips")
 	}
-	clickControl(t, view, "进阶")
+	view.Key(0, ui.KeyF4)
 	if view.HasText("跳过引导") || !view.HasText("Ctrl + O") {
 		t.Fatal("advanced workspace should remain uncluttered")
 	}

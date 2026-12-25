@@ -60,7 +60,7 @@ func TestAboutEchoVisibility(t *testing.T) {
 	}
 	click("返回偏好设置")
 	click("完成")
-	if tt.HasText("ECHO 曲库") || !tt.HasText("打开音乐") {
+	if tt.HasText("ECHO 曲库") || tt.HasText("分析 ECHO 全库") || !tt.HasText("打开音乐") {
 		t.Fatal(tt.Texts())
 	}
 	a.prefs.writes.Wait()
@@ -136,4 +136,50 @@ func TestEchoVisibilityWhileEditing(t *testing.T) {
 	if !tt.HasText("同名歌词") || tt.HasText("ECHO 曲库") {
 		t.Fatal(tt.Texts())
 	}
+}
+
+func TestUpdateCard(t *testing.T) {
+	a, tt := newTestView(t, tempWave(t))
+	eventually(t, tt, func() bool { return a.current.Peek() != nil && !a.scanning.Peek() && !a.querying.Peek() })
+	tt.Resize(1600, 900)
+	u := a.updates
+	a.c.Post(func() {
+		u.release.Set(&update.Release{Version: "0.5.0", Highlights: []string{
+			"按专辑浏览 ECHO 曲库，补全缺失的艺人头像",
+			"无需导入歌曲，即可分析全库 BPM 和响度",
+			"在歌词页直接预览草稿，随时返回编辑",
+		}})
+		u.message.Set("")
+		a.updateToast("MeikoTag v0.5.0 已发布", "查看本次改进和下载选项")
+	})
+	tt.Advance(time.Second)
+	if !tt.HasText("新版 v0.5.0") {
+		t.Fatal(tt.Texts())
+	}
+	captureTagReview(t, tt, "update-badge")
+	clickControl(t, tt, "查看版本更新")
+	if !tt.HasText("发现新版本") || !tt.HasText("在歌词页直接预览草稿，随时返回编辑") {
+		t.Fatal(tt.Texts())
+	}
+	captureTagReview(t, tt, "update-card")
+	if !update.CanInstall {
+		return
+	}
+	a.c.Post(func() { u.phase.Set(installing); u.progress.Set(64) })
+	tt.Advance(time.Second)
+	if !tt.HasText("下载中 64%") || !tt.HasText("取消") {
+		t.Fatal(tt.Texts())
+	}
+	captureTagReview(t, tt, "update-progress")
+	a.c.Post(func() { u.progress.Set(100) })
+	tt.Frame()
+	if !tt.HasText("校验并安装中") {
+		t.Fatal(tt.Texts())
+	}
+	a.c.Post(func() { u.phase.Set(installed) })
+	tt.Advance(time.Second)
+	if !tt.HasText("立即重启") || !tt.HasText("下次启动生效，可以继续编辑。") {
+		t.Fatal(tt.Texts())
+	}
+	captureTagReview(t, tt, "update-ready")
 }

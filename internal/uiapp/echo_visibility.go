@@ -4,6 +4,10 @@ import "meikotag/internal/lyrics"
 
 func (a *App) echoVisible() bool { return !a.hideEcho.Get() }
 
+func (a *App) echoBusy() bool {
+	return a.scanning.Get() || a.writing.Get() || a.hideEcho.Get()
+}
+
 // Keep file formats and links intact. Only optional lookups and UI change.
 func (a *App) echoVisibilityChanged() {
 	a.savePrefs()
